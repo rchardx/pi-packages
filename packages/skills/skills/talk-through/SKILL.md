@@ -22,7 +22,7 @@ degrading cleanly when any companion package is absent.
 
 - **Read-only throughout:** Never edit repository files, create project plan
   documents, or mutate Git state. Present the final settled brief directly in
-  conversation unless the user explicitly asks to write a file.
+  conversation and leave any file creation or edits to a follow-up turn.
 - **Facts from source, never from the user:** Inspect relevant code, types,
   tests, and repository rules (`AGENTS.md`, `CONTRIBUTING.md`) before speaking
   or asking. Never ask the user what the local codebase or primary documentation
@@ -93,6 +93,8 @@ in focused rounds:
   questions when only one real fork exists). Fall back to concise direct
   questions when `ask` is unavailable or when an open design critique does not
   fit discrete choices.
+- If the user cancels `ask` (`cancelled: true`) or asks to pause, stop
+  immediately without re-prompting or issuing a settled brief.
 - Evaluate each reply against the codebase and prior decisions:
   - If a reply leaves a consequential edge case open, conflicts with an
     existing contract, or signals hesitation or disagreement, surface the exact
