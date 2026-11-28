@@ -57,7 +57,7 @@ async function verifyInstalled(root: string): Promise<void> {
   );
   const loadedSkills = loader.getSkills();
   assert.deepEqual(loadedSkills.diagnostics, [], "Installed skills must load without diagnostics");
-  for (const skillName of ["deep-research", "review-and-resolve"]) {
+  for (const skillName of ["deep-research", "review-and-resolve", "talk-through"]) {
     const discovered = loadedSkills.skills.find((skill) => skill.name === skillName);
     assert.ok(discovered, `Pi must discover installed ${skillName} skill`);
     assert.equal(

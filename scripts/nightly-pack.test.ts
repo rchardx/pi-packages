@@ -85,6 +85,10 @@ test("pack inspection accepts skill-only packages and rejects invalid skill path
   const output = (paths: string[], filename = "skills.tgz") =>
     JSON.stringify([{ filename, files: paths.map((path) => ({ path })) }]);
   assert.equal(inspectPack(output(files), skillManifest), "skills.tgz");
+  assert.equal(
+    inspectPack(output([...files, "skills/talk-through/SKILL.md"]), skillManifest),
+    "skills.tgz",
+  );
   for (const extra of [
     ".env",
     "test/skills.test.ts",

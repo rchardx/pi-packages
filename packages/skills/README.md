@@ -30,6 +30,7 @@ repository root is not an installable Pi bundle.
 | Skill | Surface | Summary |
 | --- | --- | --- |
 | [deep-research](skills/deep-research/SKILL.md) | `deep-research` / `/skill:deep-research` (model-invocable) | Read-only, evidence-backed technical research across local code and external primary sources, with optional parallel `subagents` fan-out, `web-access`, and `ask` clarification |
+| [talk-through](skills/talk-through/SKILL.md) | `/skill:talk-through` (`disable-model-invocation: true`) | Read-only pre-implementation design discussion that surfaces meaningful unsettled details, confirms trade-offs, and delivers a concise settled brief without modifying files |
 | [review-and-resolve](skills/review-and-resolve/SKILL.md) | `/skill:review-and-resolve` (`disable-model-invocation: true`) | Multi-round blind code review (`reviewer`) resolving findings through fixes or code-backed rebuttals until `CLEAR` |
 
 ### Optional companions for `deep-research`
@@ -41,6 +42,18 @@ repository root is not an installable Pi bundle.
   external documentation, release notes, and specification lookups.
 - [`@rchardx/pi-ask`](../ask/README.md) (optional, `tui`/`rpc`) for upfront
   scope clarification when a research question is ambiguous.
+
+### Optional companions for `talk-through`
+
+- Works in interactive (`tui`) and `rpc` sessions with Pi's built-in read-only
+  tools.
+- [`@rchardx/pi-ask`](../ask/README.md) (optional, `tui`/`rpc`) for structured
+  clarification and confirmation of consequential unsettled details; falls back
+  to concise plain-text questions when unavailable.
+- [`@rchardx/pi-subagents`](../subagents/README.md) (optional, `tui`/`rpc`) for
+  isolating cross-subsystem codebase lookups without cluttering the discussion.
+- [`@rchardx/pi-web-access`](../web-access/README.md) (optional) for verifying
+  external APIs, specifications, or upstream behavior before settling a design.
 
 ### Prerequisites for `review-and-resolve`
 

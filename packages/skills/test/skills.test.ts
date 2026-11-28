@@ -130,6 +130,10 @@ test("Pi discovers package skills cleanly without diagnostics", async (t: TestCo
   assert.ok(reviewAndResolve);
   assert.equal(reviewAndResolve.disableModelInvocation, true);
 
+  const talkThrough = loadedSkills.skills.find((skill) => skill.name === "talk-through");
+  assert.ok(talkThrough);
+  assert.equal(talkThrough.disableModelInvocation, true);
+
   const deepResearch = loadedSkills.skills.find((skill) => skill.name === "deep-research");
   assert.ok(deepResearch);
   assert.equal(deepResearch.disableModelInvocation, false);
