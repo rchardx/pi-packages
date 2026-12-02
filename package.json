@@ -37,6 +37,9 @@
     "typescript": "7.0.2"
   },
   "overrides": {
+    "@earendil-works/pi-coding-agent@1.7.0": {
+      "minimatch": "11.0.10"
+    },
     "micromark-extension-math": {
       "katex": "0.18.2"
     }
