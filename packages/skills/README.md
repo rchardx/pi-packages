@@ -31,7 +31,7 @@ repository root is not an installable Pi bundle.
 | --- | --- | --- |
 | [deep-research](skills/deep-research/SKILL.md) | `deep-research` / `/skill:deep-research` (model-invocable) | Read-only, evidence-backed technical research across local code and external primary sources, with optional parallel `subagents` fan-out, `web-access`, and `ask` clarification |
 | [talk-through](skills/talk-through/SKILL.md) | `/skill:talk-through` (`disable-model-invocation: true`) | Read-only pre-implementation design discussion that surfaces meaningful unsettled details, confirms trade-offs, and delivers a concise settled brief without modifying files |
-| [review-and-resolve](skills/review-and-resolve/SKILL.md) | `/skill:review-and-resolve` (`disable-model-invocation: true`) | Multi-round blind code review (`reviewer`) resolving findings through fixes or code-backed rebuttals until `CLEAR` |
+| [review-and-resolve](skills/review-and-resolve/SKILL.md) | `/skill:review-and-resolve` (`disable-model-invocation: true`) | Multi-round blind pull or merge request (PR/MR) review resolving findings through fixes, PR updates, or code-backed rebuttals until `CLEAR` |
 
 ### Optional companions for `deep-research`
 
@@ -55,16 +55,16 @@ repository root is not an installable Pi bundle.
 - [`@rchardx/pi-web-access`](../web-access/README.md) (optional) for verifying
   external APIs, specifications, or upstream behavior before settling a design.
 
-### Prerequisites for `review-and-resolve`
+### Prerequisites and optional companions for `review-and-resolve`
 
+- A clean Git working tree checked out on an open PR.
 - [`@rchardx/pi-subagents`](../subagents/README.md) active in an interactive
   (`tui`) or `rpc` session.
 - [`@rchardx/pi-ask`](../ask/README.md) (optional) for escalating genuine design
-  or contract trade-offs; falls back to a concise plain-text prompt when
-  unavailable.
-- `reviewer` configured in `~/.pi/agent/subagents.json` (honors `--agent-dir`
-  and `PI_CODING_AGENT_DIR`), preferably bound to a model family distinct from
-  your primary coding model:
+  or contract trade-offs.
+- Optional `reviewer` role in `~/.pi/agent/subagents.json` (honors `--agent-dir`
+  and `PI_CODING_AGENT_DIR`) to route reviews to a dedicated model or thinking
+  level (falls back to a general-purpose `subagent` when omitted):
 
 ```json
 {
@@ -79,11 +79,9 @@ repository root is not an installable Pi bundle.
 }
 ```
 
-The `reviewer` role intentionally omits `tools` restrictions so it stays
-flexible for deep codebase investigation and isolated `/tmp` reproductions;
-checkout preservation relies on natural-language instructions backed by the
-parent session's pre/post `git status` comparison rather than a hard tool
-sandbox.
+Omitting `tools` restrictions keeps the reviewer flexible for codebase
+investigation and targeted checks while instructed not to modify files or Git
+state.
 
 ## Compatibility
 
