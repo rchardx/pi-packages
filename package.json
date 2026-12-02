@@ -38,6 +38,7 @@
   },
   "overrides": {
     "@earendil-works/pi-coding-agent@1.7.0": {
+      "cross-spawn": "7.1.2",
       "minimatch": "11.0.10"
     },
     "micromark-extension-math": {
