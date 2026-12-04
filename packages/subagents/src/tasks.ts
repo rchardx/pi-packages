@@ -7,6 +7,7 @@ import {
   MAX_CONCURRENT,
   MAX_TERMINAL_RECORDS,
   type MessageEnvelope,
+  type ModelUsage,
   type Result,
   type RunningAgent,
   validateMessage,
@@ -47,6 +48,7 @@ export class Tasks {
   private readonly onChange: () => void;
   private readonly deliverToMain: (envelope: MessageEnvelope) => DeliveryAck;
   private readonly onSettled: () => void;
+  private readonly onUsage: (task: Task, usage: ModelUsage) => void;
 
   constructor(
     notify: (task: Task, result: Result) => void,
@@ -57,12 +59,14 @@ export class Tasks {
       reason: "finished",
     }),
     onSettled: () => void = () => {},
+    onUsage: (task: Task, usage: ModelUsage) => void = () => {},
   ) {
     this.notify = notify;
     this.start = start;
     this.onChange = onChange;
     this.deliverToMain = deliverToMain;
     this.onSettled = onSettled;
+    this.onUsage = onUsage;
   }
 
   runningTasks(): Task[] {
@@ -188,7 +192,10 @@ export class Tasks {
     try {
       execution = this.start(
         { ...launch, id: task.id },
-        { onSend: (message) => this.sendToMain(task.id, message) },
+        {
+          onSend: (message) => this.sendToMain(task.id, message),
+          onUsage: (usage) => this.onUsage(task, usage),
+        },
       );
     } catch (error) {
       this.records.delete(task.id);

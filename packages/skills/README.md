@@ -85,6 +85,6 @@ state.
 
 ## Compatibility
 
-Developed against Pi `1.7.0` with Node `>=22.19.0`. Package discovery and skill
-loading have been verified on **Node 22.19.0 and Node 26.13.1 with Pi 1.7.0 on
+Developed against Pi `1.8.0` with Node `>=22.19.0`. Package discovery and skill
+loading have been verified on **Node 22.19.0 and Node 26.13.1 with Pi 1.8.0 on
 Linux**.

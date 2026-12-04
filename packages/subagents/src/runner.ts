@@ -9,11 +9,13 @@ import {
   DEADLINE_MS,
   type DeliveryAck,
   formatIncompleteReport,
+  isModelUsage,
   isProgress,
   isResult,
   type Launch,
   MAX_REQUESTS,
   type MessageEnvelope,
+  type ModelUsage,
   type Progress,
   record,
   type Result,
@@ -47,6 +49,8 @@ export interface RunnerOptions {
   graceMs?: number;
   /** Hands a child's message to the root session; throws when it cannot be accepted. */
   onSend?: (message: string) => void;
+  /** Records model-attributed usage emitted by the child process. */
+  onUsage?: (usage: ModelUsage) => void;
 }
 
 export function startChild(launch: Launch, options: RunnerOptions = {}): Execution {
@@ -160,6 +164,16 @@ export function startChild(launch: Launch, options: RunnerOptions = {}): Executi
   };
   child.on("message", (message: unknown) => {
     if (!record(message) || settled) return;
+    if (message.type === "usage") {
+      if (isModelUsage(message.usage)) {
+        try {
+          options.onUsage?.(message.usage);
+        } catch {
+          // Caller accounting errors must not crash the parent process.
+        }
+      }
+      return;
+    }
     if (message.type === "progress") {
       if (isProgress(message.progress)) progress = message.progress;
       return;

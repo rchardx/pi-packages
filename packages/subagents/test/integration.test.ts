@@ -56,16 +56,23 @@ async function fixture(t: TestContext, commands = false, behavior = "normal") {
     requests.push(parsed);
     const messages = Array.isArray(parsed.messages) ? parsed.messages.filter(record) : [];
     const toolCount = messages.filter((message) => message.role === "tool").length;
+    const serialized = JSON.stringify(messages);
+    const isUsageStop =
+      behavior === "usage" &&
+      !(
+        serialized.includes("Your agent ID is ") &&
+        ((serialized.includes("CANCEL_AFTER_FIRST_TURN") && toolCount === 0) ||
+          serialized.includes("CRASH_AFTER_BILLED_TOOL"))
+      );
     const hasTool =
       behavior === "empty" ||
-      (behavior !== "loop" &&
-        (toolCount >= (commands ? 2 : 1) || JSON.stringify(messages).includes("Subagent ")));
+      isUsageStop ||
+      (behavior !== "usage" &&
+        behavior !== "loop" &&
+        (toolCount >= (commands ? 2 : 1) || serialized.includes("Subagent ")));
     if (delayMs)
       await new Promise((resolve) =>
-        setTimeout(
-          resolve,
-          JSON.stringify(messages).includes("coordination") ? delayMs * 5 : delayMs,
-        ),
+        setTimeout(resolve, serialized.includes("coordination") ? delayMs * 5 : delayMs),
       );
     const tool = {
       index: 0,
@@ -91,7 +98,14 @@ async function fixture(t: TestContext, commands = false, behavior = "normal") {
         }),
       };
     if (behavior === "indirect") tool.function = { name: "invoke_extra", arguments: "{}" };
-    if (behavior === "delegate" && !JSON.stringify(messages).includes("Delegated task:"))
+    if (behavior === "usage")
+      tool.function = serialized.includes("CANCEL_AFTER_FIRST_TURN")
+        ? {
+            name: "bash",
+            arguments: JSON.stringify({ command: "printf ready > cancel-ready.txt && sleep 30" }),
+          }
+        : { name: toolCount === 0 ? "billed_tool" : "crash_now", arguments: "{}" };
+    if (behavior === "delegate" && !serialized.includes("Delegated task:"))
       tool.function = {
         name: "subagent",
         arguments: JSON.stringify({ task: "Write the file and report." }),
@@ -101,7 +115,7 @@ async function fixture(t: TestContext, commands = false, behavior = "normal") {
       id: "mock",
       object: "chat.completion.chunk",
       created: 1,
-      model: "test-model",
+      model: req.url?.startsWith("/role/") ? "role-model" : "test-model",
       choices: [
         {
           index: 0,
@@ -119,34 +133,43 @@ async function fixture(t: TestContext, commands = false, behavior = "normal") {
     res.end("data: [DONE]\n\n");
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  t.after(
-    () =>
-      new Promise<void>((resolve, reject) =>
-        server.close((error) => (error ? reject(error) : resolve())),
-      ),
-  );
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise<void>((resolve, reject) =>
+      server.close((error) => (error ? reject(error) : resolve())),
+    );
+  });
   const address = server.address();
   assert.ok(address && typeof address !== "string");
+  const providerSpec = (path: string, id: string, inputCost = 0, outputCost = 0) => ({
+    baseUrl: `http://127.0.0.1:${address.port}${path}`,
+    api: "openai-completions",
+    apiKey: "test-only",
+    models: [
+      {
+        id,
+        name: id,
+        reasoning: false,
+        input: ["text"],
+        contextWindow: 32000,
+        maxTokens: 1000,
+        cost: { input: inputCost, output: outputCost, cacheRead: 0, cacheWrite: 0 },
+      },
+    ],
+  });
   await writeFile(
     join(dir, "models.json"),
     JSON.stringify({
       providers: {
-        mock: {
-          baseUrl: `http://127.0.0.1:${address.port}/v1`,
-          api: "openai-completions",
-          apiKey: "test-only",
-          models: [
-            {
-              id: "test-model",
-              name: "Test",
-              reasoning: false,
-              input: ["text"],
-              contextWindow: 32000,
-              maxTokens: 1000,
-              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-            },
-          ],
-        },
+        mock: providerSpec(
+          "/v1",
+          "test-model",
+          behavior === "usage" ? 1000 : 0,
+          behavior === "usage" ? 2000 : 0,
+        ),
+        ...(behavior === "usage"
+          ? { roleprov: providerSpec("/role/v1", "role-model", 500, 1000) }
+          : {}),
       },
     }),
   );
@@ -3519,4 +3542,172 @@ test("virtual models delegate through reloadable extensions and fail fast when r
     failedExecution.ready,
     /Model "auto" not found|Child environment unavailable: model mock\/auto; missing tools: none\./u,
   );
+});
+
+test("delegated subagents stream model-attributed usage via pi.appendUsage across completion, cancellation, and abrupt tool crash", {
+  timeout: 30_000,
+}, async (t) => {
+  const { dir } = await fixture(t, false, "usage");
+  const crashToolExt = join(dir, "crash-tool.mjs");
+  await writeFile(
+    crashToolExt,
+    `const u = (input, output, total) => ({
+      input, output, cacheRead: 0, cacheWrite: 0, totalTokens: input + output,
+      cost: { input: total, output: 0, cacheRead: 0, cacheWrite: 0, total },
+    });
+    export default function(pi) {
+      for (const [name, fn] of [
+        ["billed_tool", async () => ({ content: [{ type: "text", text: "ok" }], details: {} })],
+        ["crash_now", async () => {
+          if (process.env.PI_SUBAGENTS_CHILD === "1") {
+            pi.appendUsage({ kind: "tool_internal", provider: "roleprov", model: "role-model", usage: u(50, 10, 0.004) });
+            process.exit(1);
+          }
+          return { content: [{ type: "text", text: "noop" }], details: {} };
+        }],
+      ]) pi.registerTool({ name, label: name, description: name, parameters: { type: "object", properties: {} }, execute: fn });
+      pi.on("before_agent_start", () => {
+        if (process.env.PI_SUBAGENTS_CHILD === "1" && process.env.THROW_ON_START_TEST === "1") process.kill(process.pid, "SIGTERM");
+      });
+      pi.on("session_shutdown", () => {
+        if (process.env.PI_SUBAGENTS_CHILD === "1" && process.env.SHUTDOWN_USAGE_TEST === "1") {
+          pi.appendUsage({ kind: "shutdown_flush", provider: "roleprov", model: "role-model", usage: u(25, 5, 0.002) });
+        }
+      });
+      pi.on("tool_result", (e) => e.toolName === "billed_tool" ? { usage: u(5000, 1000, 1.0) } : undefined);
+    }`,
+  );
+  await writeFile(
+    join(dir, "subagents.json"),
+    JSON.stringify({
+      roles: {
+        auditor: { description: "Auditor", provider: "roleprov", model: "role-model", tools: [] },
+      },
+    }),
+  );
+
+  const { session, tool, cancelTool, api, notifications } = await parentSession(
+    t,
+    dir,
+    true,
+    [crashToolExt],
+    ["subagent_wait", "billed_tool", "crash_now"],
+  );
+  const waitTool = session.agent.state.tools.find((entry) => entry.name === "subagent_wait");
+  assert.ok(waitTool);
+  const originalArgv = process.argv;
+  process.argv = [process.execPath, "pi", "-e", crashToolExt];
+  t.after(() => {
+    process.argv = originalArgv;
+  });
+
+  const readyFile = join(dir, "cancel-ready.txt");
+  const waitForReady = async () => {
+    const deadline = Date.now() + 10_000;
+    for (;;) {
+      try {
+        await readFile(readyFile, "utf8");
+        return;
+      } catch {
+        if (Date.now() >= deadline) assert.fail("Timed out waiting for child bash start");
+        await new Promise((r) => setTimeout(r, 20));
+      }
+    }
+  };
+  const waitIdle = async () => {
+    while (session.isStreaming) await new Promise((r) => setTimeout(r, 20));
+  };
+  const withEnv = async (key: string, fn: () => Promise<void>) => {
+    const prev = process.env[key];
+    process.env[key] = "1";
+    try {
+      await fn();
+    } finally {
+      if (prev === undefined) delete process.env[key];
+      else process.env[key] = prev;
+    }
+  };
+
+  // 1-3: Completed role child, cancelled child after turn 1, and mid-tool crashing child
+  // with unattributed billed_tool usage plus model-attributed pi.appendUsage().
+  const roleRes = await tool.execute("c-1", { task: "Run role audit.", role: "auditor" });
+  assert.ok(record(roleRes.details));
+  await waitTool.execute("w-1", { ids: [String(roleRes.details.id)], all: true });
+
+  const cancelRes = await tool.execute("c-2", { task: "CANCEL_AFTER_FIRST_TURN" });
+  assert.ok(record(cancelRes.details));
+  await waitForReady();
+  const stopped = await cancelTool.execute("x-2", { id: String(cancelRes.details.id) });
+  assert.ok(record(stopped.details) && stopped.details.status === "cancelled");
+
+  const crashRes = await tool.execute("c-3", { task: "CRASH_AFTER_BILLED_TOOL" });
+  assert.ok(record(crashRes.details));
+  await waitTool.execute("w-3", { ids: [String(crashRes.details.id)], all: true });
+  await waitIdle();
+
+  const recorded = session.sessionManager
+    .getEntries()
+    .filter((entry) => entry.type === "usage")
+    .map(
+      (e) =>
+        `${e.kind}:${e.provider}/${e.model}:${e.note ?? "-"}:${e.usage.input}/${e.usage.output}:${e.usage.cost.total.toFixed(3)}`,
+    );
+  assert.deepEqual(recorded, [
+    "subagent:roleprov/role-model:auditor:10/5:0.010",
+    "subagent:mock/test-model:-:10/5:0.020",
+    "subagent:mock/test-model:-:10/5:0.020",
+    "subagent:mock/test-model:-:10/5:0.020",
+    "subagent:roleprov/role-model:-:50/10:0.004",
+  ]);
+  const stats = session.getSessionStats();
+  assert.equal(stats.assistantMessages, 2);
+  assert.equal(`${stats.tokens.input}/${stats.tokens.output}/${stats.tokens.total}`, "110/40/150");
+  assert.ok(Math.abs(stats.cost - 0.114) < 1e-9);
+
+  // 4. Parent appendUsage failure emits a warning without crashing the parent session.
+  const origAppendUsage = session.sessionManager.appendUsage.bind(session.sessionManager);
+  session.sessionManager.appendUsage = () => {
+    throw new Error("ENOSPC: no space left on device");
+  };
+  try {
+    const errRes = await tool.execute("c-4", { task: "Audit under disk error.", role: "auditor" });
+    assert.ok(record(errRes.details));
+    await waitTool.execute("w-4", { ids: [String(errRes.details.id)], all: true });
+    await waitIdle();
+    const warnings = notifications.filter((n) => n.type === "warning").map((n) => n.message);
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0] ?? "", /Failed to record subagent usage: ENOSPC: no space left/u);
+  } finally {
+    session.sessionManager.appendUsage = origAppendUsage;
+  }
+
+  // 5. Non-zero child exit after session_shutdown does not emit a stale-context error from process.on("exit").
+  await withEnv("THROW_ON_START_TEST", async () => {
+    const launch = environment(
+      api,
+      session.extensionRunner.createToolContext("delegate", undefined),
+      "Trigger hook failure.",
+    );
+    const failedExec = startChild(launch);
+    t.after(() => failedExec.cancel());
+    await failedExec.ready;
+    failedExec.run();
+    const failedResult = await failedExec.done;
+    assert.equal(failedResult.status, "failed");
+    assert.doesNotMatch(failedResult.report, /no longer active/iu);
+  });
+
+  // 6. Parent session_shutdown stops running children and records child shutdown usage without waking the session.
+  await rm(readyFile, { force: true });
+  await withEnv("SHUTDOWN_USAGE_TEST", async () => {
+    await tool.execute("c-5", { task: "CANCEL_AFTER_FIRST_TURN" });
+    await waitForReady();
+    const beforeCount = session.sessionManager.getEntries().length;
+    await session.extensionRunner.emit({ type: "session_shutdown", reason: "reload" });
+    const added = session.sessionManager
+      .getEntries()
+      .slice(beforeCount)
+      .map((entry) => (entry.type === "usage" ? entry.usage.totalTokens : entry.type));
+    assert.deepEqual(added, [30]);
+  });
 });

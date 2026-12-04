@@ -272,7 +272,13 @@ Pi's own extension-loading diagnostics still apply; arbitrary extension side
 effects and hook failures are not made transactional by this package.
 
 Delegation uses the configured model credentials in the child environment and
-incurs additional model usage. No hosted fallback is used, credentials are not
+incurs additional model usage. Assistant response usage and model-attributed
+child `UsageEntry` records are forwarded over IPC and recorded on the parent
+session via `pi.appendUsage({ kind: "subagent" })` (with `note` set to the role
+name when applicable), so the footer, `/session`, and `get_session_stats`
+include child model tokens and cost without misattributing unattributed tool or
+summary usage, and usage already forwarded before a failure, crash, timeout, or
+cancellation is retained. No hosted fallback is used, credentials are not
 written to package-owned files, and task text is sent through a pipe rather than
 command-line arguments. Explicit CLI prompt inputs remain CLI inputs in the child:
 use prompt files rather than inline arguments for sensitive instructions. No
@@ -396,9 +402,9 @@ Completion delivery is attempted once, not persisted for replay.
 
 ## Compatibility
 
-Developed against Pi `1.7.0` with Node `>=22.19.0`. Package discovery, extension
+Developed against Pi `1.8.0` with Node `>=22.19.0`. Package discovery, extension
 loading, and tool execution (including print-mode rejection) have been verified
-on **Node 22.19.0 and Node 26.13.1 with Pi 1.7.0 on Linux**. The
+on **Node 22.19.0 and Node 26.13.1 with Pi 1.8.0 on Linux**. The
 process-group implementation also targets macOS, but macOS is not verified.
 Windows launches are rejected because process-tree cleanup is not implemented.
 

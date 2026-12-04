@@ -266,6 +266,8 @@ export default function subagents(pi: ExtensionAPI) {
   let currentCtx: ExtensionContext | undefined;
   let persistentModeAvailable = false;
   let sessionClosed = false;
+  let usageClosed = false;
+  let usageErrorReported = false;
   const mailbox = new Mailbox();
   const prepareRootLoadout = (name: string) => () =>
     persistentModeAvailable ? undefined : { hiddenDeclarations: [name] };
@@ -339,6 +341,27 @@ export default function subagents(pi: ExtensionAPI) {
         () => {
           mailbox.wake();
         },
+        (child, entry) => {
+          if (usageClosed) return;
+          try {
+            pi.appendUsage({
+              kind: "subagent",
+              provider: entry.provider,
+              model: entry.model,
+              usage: entry.usage,
+              ...(child.role ? { note: child.role } : {}),
+            });
+          } catch (error) {
+            if (!sessionClosed && !usageErrorReported) {
+              usageErrorReported = true;
+              const detail = error instanceof Error ? error.message : String(error);
+              currentCtx?.ui.notify(
+                `Failed to record subagent usage: ${oneLine(detail, 160)}`,
+                "warning",
+              );
+            }
+          }
+        },
       );
     }
     return tasks;
@@ -384,7 +407,11 @@ export default function subagents(pi: ExtensionAPI) {
     currentCtx = ctx;
     sessionClosed = true;
     mailbox.clear();
-    await tasks?.shutdown();
+    try {
+      await tasks?.shutdown();
+    } finally {
+      usageClosed = true;
+    }
   });
 
   pi.registerMessageRenderer<ResultDetails>(NOTIFICATION_TYPE, renderNotification);

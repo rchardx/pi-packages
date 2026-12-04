@@ -202,7 +202,7 @@ defaults.
 
 ## Compatibility
 
-With **Pi 1.7.0 on Linux**, package discovery, extension loading, foreground
+With **Pi 1.8.0 on Linux**, package discovery, extension loading, foreground
 commands, and background job completion, logging, and notification were
 verified on **Node 22.19.0 and 26.13.1**. Process-tree cleanup also covers
 macOS (process groups) and Windows (`taskkill /T`), but those platforms are
