@@ -249,15 +249,33 @@ test("accumulateSessionStats sums usage across entry kinds and tracks latest ass
         timestamp: 1,
       },
     },
+    {
+      type: "usage",
+      id: "u2",
+      parentId: "m1",
+      timestamp: "2026-01-01T00:00:02Z",
+      kind: "subagent",
+      provider: "openai",
+      model: "gpt-6.2-sol",
+      note: "explorer",
+      usage: {
+        input: 500,
+        output: 150,
+        cacheRead: 0,
+        cacheWrite: 0,
+        totalTokens: 650,
+        cost: { input: 0.01, output: 0.02, cacheRead: 0, cacheWrite: 0, total: 0.03 },
+      },
+    },
   ] satisfies SessionEntry[];
 
   const stats = accumulateSessionStats(entries);
   assert.deepEqual(stats.usageTotals, {
-    input: 300,
-    output: 50,
+    input: 800,
+    output: 200,
     cacheRead: 1700,
     cacheWrite: 0,
-    cost: 0.06,
+    cost: 0.09,
   });
   assert.equal(stats.latestCacheHitRate, 80);
 });

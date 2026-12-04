@@ -1,3 +1,5 @@
+import type { UsageRecord } from "@earendil-works/pi-coding-agent";
+
 export const CHILD_ENV = "PI_SUBAGENTS_CHILD";
 export const MAIN_AGENT_ID = "main";
 export const MESSAGE_TYPE = "subagent:message";
@@ -35,6 +37,13 @@ export const MAX_TERMINAL_RECORDS = 256;
 
 export const STATUSES = ["completed", "failed", "cancelled", "timed_out", "limit_reached"] as const;
 export type Status = (typeof STATUSES)[number];
+export type Usage = UsageRecord["usage"];
+
+export interface ModelUsage {
+  provider: string;
+  model: string;
+  usage: Usage;
+}
 
 export interface Result {
   status: Status;
@@ -94,30 +103,71 @@ export function record(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+function isNonNegativeNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0;
+}
+
+export function isUsage(value: unknown): value is Usage {
+  return (
+    record(value) &&
+    isNonNegativeNumber(value.input) &&
+    isNonNegativeNumber(value.output) &&
+    isNonNegativeNumber(value.cacheRead) &&
+    isNonNegativeNumber(value.cacheWrite) &&
+    (value.cacheWrite1h === undefined || isNonNegativeNumber(value.cacheWrite1h)) &&
+    (value.reasoning === undefined || isNonNegativeNumber(value.reasoning)) &&
+    (value.imageOutput === undefined || isNonNegativeNumber(value.imageOutput)) &&
+    isNonNegativeNumber(value.totalTokens) &&
+    record(value.cost) &&
+    isNonNegativeNumber(value.cost.input) &&
+    isNonNegativeNumber(value.cost.output) &&
+    isNonNegativeNumber(value.cost.cacheRead) &&
+    isNonNegativeNumber(value.cost.cacheWrite) &&
+    isNonNegativeNumber(value.cost.total) &&
+    (value.cost.totalFromProvider === undefined ||
+      typeof value.cost.totalFromProvider === "boolean")
+  );
+}
+
+export function hasNonZeroUsage(usage: Usage): boolean {
+  return (
+    usage.input > 0 ||
+    usage.output > 0 ||
+    usage.cacheRead > 0 ||
+    usage.cacheWrite > 0 ||
+    usage.totalTokens > 0 ||
+    usage.cost.total > 0
+  );
+}
+
+export function isModelUsage(value: unknown): value is ModelUsage {
+  return (
+    record(value) &&
+    typeof value.provider === "string" &&
+    value.provider.length > 0 &&
+    typeof value.model === "string" &&
+    value.model.length > 0 &&
+    isUsage(value.usage) &&
+    hasNonZeroUsage(value.usage)
+  );
+}
+
 export function isResult(value: unknown): value is Result {
   return (
     record(value) &&
     STATUSES.some((status) => status === value.status) &&
     typeof value.report === "string" &&
     Buffer.byteLength(value.report) <= MAX_REPORT_BYTES &&
-    typeof value.requests === "number" &&
-    Number.isFinite(value.requests) &&
-    value.requests >= 0 &&
-    typeof value.tokens === "number" &&
-    Number.isFinite(value.tokens) &&
-    value.tokens >= 0
+    isNonNegativeNumber(value.requests) &&
+    isNonNegativeNumber(value.tokens)
   );
 }
 
 export function isProgress(value: unknown): value is Progress {
   return (
     record(value) &&
-    typeof value.requests === "number" &&
-    Number.isFinite(value.requests) &&
-    value.requests >= 0 &&
-    typeof value.tokens === "number" &&
-    Number.isFinite(value.tokens) &&
-    value.tokens >= 0 &&
+    isNonNegativeNumber(value.requests) &&
+    isNonNegativeNumber(value.tokens) &&
     (value.partial === undefined ||
       (typeof value.partial === "string" &&
         value.partial.trim().length > 0 &&

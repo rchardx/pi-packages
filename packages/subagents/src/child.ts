@@ -8,8 +8,8 @@ import {
   waitTimeoutParameter,
 } from "./inbox.ts";
 import {
-  formatPartialProgress,
   formatMessage,
+  formatPartialProgress,
   summarizeToolCall,
   type ToolActivityState,
 } from "./notify.ts";
@@ -19,6 +19,7 @@ import {
   COMMUNICATION_TOOLS,
   childInstructions,
   formatIncompleteReport,
+  hasNonZeroUsage,
   isMessageEnvelope,
   isRoleName,
   MAIN_AGENT_ID,
@@ -29,8 +30,8 @@ import {
   MAX_WAIT_SECONDS,
   MESSAGE_TYPE,
   type Progress,
-  record,
   type Result,
+  record,
 } from "./protocol.ts";
 
 /** Loaded only in the managed CLI process; IPC is separate from extension stdout. */
@@ -65,6 +66,7 @@ export default async function child(pi: ExtensionAPI) {
   let prepared = false;
   let closing = false;
   let session: ExtensionContext | undefined;
+  let sessionManager: ExtensionContext["sessionManager"] | undefined;
   let release: (() => void) | undefined;
   const run = new Promise<void>((resolve) => {
     release = resolve;
@@ -270,9 +272,13 @@ export default async function child(pi: ExtensionAPI) {
   // after registration, before the first prompt and its extension hooks are built.
   pi.on("session_start", (_event, ctx) => {
     session = ctx;
+    sessionManager = ctx.sessionManager;
+    lastScannedLeafId = null;
     pi.setActiveTools(config.activeTools);
   });
   pi.on("session_shutdown", () => {
+    flushSessionUsageEntries();
+    session = undefined;
     closing = true;
     rejectPendingRequests("Child session shut down.");
     inbox.clear();
@@ -291,12 +297,34 @@ export default async function child(pi: ExtensionAPI) {
     | { status: "failed"; headline: string }
     | undefined;
 
+  const seenUsageEntryIds = new Set<string>();
+  let lastScannedLeafId: string | null = null;
+
+  const flushSessionUsageEntries = () => {
+    if (!sessionManager) return;
+    const leafId = sessionManager.getLeafId();
+    if (leafId === lastScannedLeafId) return;
+    lastScannedLeafId = leafId;
+    for (const entry of sessionManager.getEntries()) {
+      if (entry.type !== "usage" || seenUsageEntryIds.has(entry.id)) continue;
+      seenUsageEntryIds.add(entry.id);
+      if (entry.provider && entry.model && hasNonZeroUsage(entry.usage)) {
+        send({
+          type: "usage",
+          usage: { provider: entry.provider, model: entry.model, usage: entry.usage },
+        });
+      }
+    }
+  };
+  process.on("exit", flushSessionUsageEntries);
+
   const currentProgress = (): Progress => {
     const partial = formatPartialProgress(lastAssistantText, activity, totalToolCalls);
     return partial ? { requests, tokens, partial } : { requests, tokens };
   };
 
   const sendProgress = () => {
+    flushSessionUsageEntries();
     send({ type: "progress", progress: currentProgress() });
   };
 
@@ -390,6 +418,17 @@ export default async function child(pi: ExtensionAPI) {
     if (event.message.role !== "assistant") return;
     const message = event.message;
     tokens += message.usage.totalTokens;
+    const model = message.responseModel ?? message.model;
+    if (message.provider && model && hasNonZeroUsage(message.usage)) {
+      send({
+        type: "usage",
+        usage: {
+          provider: message.provider,
+          model,
+          usage: message.usage,
+        },
+      });
+    }
     const text = message.content
       .filter((part) => part.type === "text")
       .map((part) => part.text)
@@ -417,6 +456,7 @@ export default async function child(pi: ExtensionAPI) {
   pi.on("agent_settled", (event) => {
     closing = true;
     inbox.clear();
+    flushSessionUsageEntries();
     const partial = formatPartialProgress(lastAssistantText, activity, totalToolCalls);
     let result: Result;
     if (limited) {

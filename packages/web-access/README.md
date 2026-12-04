@@ -319,7 +319,7 @@ Cancellation cannot undo provider charges or server-side tool usage.
 
 ## Pi compatibility
 
-Verified with **Pi 1.7.0 on Linux** using **Node 22.19.0 and Node 26.13.1**.
+Verified with **Pi 1.8.0 on Linux** using **Node 22.19.0 and Node 26.13.1**.
 
 SDK tests discover the package through its manifest, load its TypeScript extension,
 and execute both tools across Exa, Parallel, and DeepSeek using synthetic

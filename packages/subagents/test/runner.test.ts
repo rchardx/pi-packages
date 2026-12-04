@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
-import type { Launch } from "../src/protocol.ts";
+import { isModelUsage, type Launch, type ModelUsage, type Usage } from "../src/protocol.ts";
 import { startChild } from "../src/runner.ts";
 
 const launch: Launch = {
@@ -454,4 +454,78 @@ test("IPC messaging handles delivery acks, child sends, and exit during delivery
     { accepted: false, reason: "finished" },
   );
   assert.equal((await exiting.done).status, "failed");
+});
+
+test("startChild streams validated model usage over IPC across cancel and abrupt exit", async () => {
+  const mkUsage = (input: number, output: number, costTotal: number): Usage => ({
+    input,
+    output,
+    cacheRead: 0,
+    cacheWrite: 0,
+    totalTokens: input + output,
+    cost: {
+      input: costTotal / 2,
+      output: costTotal / 2,
+      cacheRead: 0,
+      cacheWrite: 0,
+      total: costTotal,
+    },
+  });
+
+  const validUsage: ModelUsage = {
+    provider: "mock",
+    model: "fast-model",
+    usage: mkUsage(100, 20, 0.01),
+  };
+  assert.equal(isModelUsage(validUsage), true);
+  assert.equal(
+    isModelUsage({ provider: "mock", model: "fast-model", usage: mkUsage(0, 0, 0) }),
+    false,
+  );
+  assert.equal(isModelUsage({ provider: "", model: "fast-model", usage: mkUsage(1, 1, 0) }), false);
+
+  const received: ModelUsage[] = [];
+  const crashing = startChild(launch, {
+    args: script(
+      `process.send({type:'ready'});
+       process.on('message', m => {
+         if (m.type === 'run') {
+           process.send({type:'usage', usage:${JSON.stringify(validUsage)}});
+           process.send({type:'usage', usage:{provider:'mock', model:'zero', usage:${JSON.stringify(mkUsage(0, 0, 0))}}});
+           process.send({type:'progress', progress:{requests:1, tokens:120}});
+           process.exit(1);
+         }
+       });`,
+    ),
+    onUsage: (entry) => received.push(entry),
+  });
+  await crashing.ready;
+  crashing.run();
+  const crashedResult = await crashing.done;
+  assert.equal(crashedResult.status, "failed");
+  assert.equal(crashedResult.tokens, 120);
+  assert.deepEqual(received, [validUsage]);
+
+  // Synchronous errors thrown by onUsage never crash the parent process or fail the child run.
+  let throwCount = 0;
+  const resilient = startChild(launch, {
+    args: script(
+      `process.send({type:'ready'});
+       process.on('message', m => {
+         if (m.type === 'run') {
+           process.send({type:'usage', usage:${JSON.stringify(validUsage)}});
+           process.send({type:'result', result:${JSON.stringify(success)}});
+           process.exit(0);
+         }
+       });`,
+    ),
+    onUsage: () => {
+      throwCount++;
+      throw new Error("ENOSPC: no space left on device");
+    },
+  });
+  await resilient.ready;
+  resilient.run();
+  assert.deepEqual(await resilient.done, success);
+  assert.equal(throwCount, 1);
 });
