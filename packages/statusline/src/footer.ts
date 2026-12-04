@@ -9,7 +9,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { type Component, type TUI, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 
-const PRIORITY_STATUS_KEYS = ["subagents", "background"] as const;
+const PRIORITY_STATUS_KEYS = ["swarm", "subagents", "background"] as const;
 
 export type FooterTheme = Pick<Theme, "fg">;
 

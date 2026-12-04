@@ -66,15 +66,17 @@ test("formatTokens and formatCwd match Pi footer conventions", () => {
   assert.equal(formatCwd("/home/devkit", "/home/dev"), "/home/devkit");
 });
 
-test("orderExtensionStatuses places subagents first, background second, then alphabetical keys", () => {
+test("orderExtensionStatuses places swarm first, subagents second, background third, then alphabetical keys", () => {
   const statuses = new Map<string, string>([
     ["zeta", "zeta: active"],
     ["background", "  background: 1\nrunning  "],
     ["alpha", "alpha: ready"],
     ["empty", "   \n\t  "],
     ["subagents", "subagents: 2 running"],
+    ["swarm", "swarm: 1 working · 1 waiting"],
   ]);
   assert.deepEqual(orderExtensionStatuses(statuses), [
+    "swarm: 1 working · 1 waiting",
     "subagents: 2 running",
     "background: 1 running",
     "alpha: ready",

@@ -19,6 +19,7 @@ body:
         - skills
         - statusline
         - subagents
+        - swarm
         - web-access
         - Repository / CI / Nightly
     validations:

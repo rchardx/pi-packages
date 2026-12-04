@@ -1,0 +1,162 @@
+# @rchardx/pi-swarm
+
+Shared-board persistent worker swarm for Pi, built on top of
+[`@rchardx/pi-subagents`](../subagents/README.md). Named workers run as
+persistent child Pi sessions, collaborate with one another and `@coordinator`
+through an append-only shared message board (`post` / `swarm_post`), and stay
+warm in `waiting` after finishing a turn so follow-up posts wake their existing
+session without spawning duplicates.
+
+## Usage
+
+`@rchardx/pi-swarm` requires `@rchardx/pi-subagents` in the same session. From
+the repository checkout:
+
+```bash
+pi -e ./packages/subagents -e ./packages/swarm
+# Or install persistently:
+pi install ./packages/subagents
+pi install ./packages/swarm
+```
+
+For a checkout-free development snapshot, follow the
+[nightly tarball installation guide](../../docs/installation.md#install-a-nightly-snapshot).
+Nightlies are rolling prereleases, not npm registry publications.
+
+### Start and inspect a swarm
+
+Start a swarm from the interactive editor with `/swarm <prompt>`:
+
+```text
+/swarm Refactor AST spans in src/parser.ts and align src/validator.ts in parallel.
+```
+
+`/swarm <prompt>` activates the `swarm` tool (`exposure: "model-only"`) for the
+current session and submits the request to the coordinator. Before activation,
+`swarm` has `defaultActive: false` so everyday single-agent chats and normal
+`subagent` usage are unaffected. While `swarm` is active, `prepareLoadout` hides
+standalone `subagent*` declarations so the coordinator sees a single,
+unambiguous multi-agent tool surface, and `before_agent_start` maintains a
+sanitized `<swarm_roster>` system-prompt section listing active worker names,
+roles, and states (`starting`, `working`, `waiting`, `failed`).
+
+Continue chatting directly with the coordinator in Pi's main editor on follow-up
+turns without repeating `/swarm`. Enter `/swarm` with no arguments at any time
+to inspect a read-only summary of active workers and recent board posts without
+starting a model turn.
+
+### Shared board and `@` target routing
+
+All swarm communication flows through an in-memory shared message board owned by
+the root session (`#1 [coordinator -> @parser]`, `#3 [parser -> @validator]`,
+`#4 [validator -> @coordinator]`):
+
+- **Explicit, roster-validated `to` targets:** both coordinator `post` and
+  worker `swarm_post` take an explicit `to` list (normalizing leading `@` and
+  casing so `"@Parser"` and `"parser"` match alike, plus `"all"`, and
+  `"coordinator"` from workers). Every recipient is validated against the live
+  roster—typos, crashed (`failed`) or killed workers, comma-joined strings, or
+  self-only posts fail immediately with the current active member list rather
+  than silently dropping wakeups, while message bodies can safely contain code
+  tokens such as `@rchardx/pi-swarm` or `@param`.
+- **Cursor-based incremental delivery:** each member tracks its last delivered
+  post ID and receives only unseen board posts when addressed. Unmentioned
+  `waiting` workers stay asleep with zero token cost.
+- **Direct worker-to-worker collaboration:** when `@parser` addresses
+  `@validator`, the board immediately wakes or steers `validator` without
+  requiring an intermediate coordinator LLM turn.
+- **Safety invariants:**
+  1. *Silent-turn auto-post:* if a worker finishes a turn into `waiting` without
+     calling `swarm_post` during that cycle, its final assistant response is
+     automatically posted to `@coordinator` so results are never lost.
+  2. *Quiescence wakeup:* whenever all workers settle into `waiting` (`0`
+     `working`) and unseen board posts exist for the coordinator, an idle
+     coordinator session (`ctx.isIdle()`) wakes automatically with a
+     consolidated `swarm:board` update (updates arriving while manual session
+     maintenance such as `/compact` or `/tree` is running remain queued on the
+     board for the next coordinator turn).
+  3. *Autonomous hop bound:* after `16` consecutive worker-to-worker posts
+     without coordinator input, automatic peer wakeups pause and the coordinator
+     is awakened to review the board.
+
+### Coordinator and worker tool contracts
+
+In the coordinator session:
+
+```typescript
+swarm({
+  action: "add",
+  name: "parser",
+  role: "explorer", // optional role from ~/.pi/agent/subagents.json
+  brief: "Inspect AST span callers in src/parser.ts and coordinate changes with @validator.",
+})
+
+swarm({
+  action: "post",
+  to: ["parser", "validator"], // or ["all"]
+  message: "Keep line/column fields 1-indexed.",
+})
+
+swarm({ action: "status" })
+swarm({ action: "kill", name: "parser" }) // or name: "all"
+```
+
+Inside each worker session (`PI_SWARM_WORKER=<name>`):
+
+- Workers do not register `swarm`, `subagent*`, or blocking `wait` tools.
+- Workers receive a single board tool, `swarm_post({ to, message })`, alongside
+  a `<swarm_worker>` prompt section; `swarm_post` validates recipients against
+  the live roster and reports current active targets in both replies and error
+  messages. Ending a turn puts the worker to sleep in `waiting` until addressed
+  again on the board.
+
+## Child environment, roles, and usage attribution
+
+Workers are spawned through `@rchardx/pi-subagents`'s managed `keepAlive` host
+bridge (`pi.events`), inheriting the coordinator's working directory, active
+model/thinking defaults, project trust decision, CLI restrictions
+(`--no-extensions`, `--no-mcp`, `--offline`, `--no-skills`,
+`--no-context-files`, `--exclude-tools`, `--system-prompt`, and
+`--append-system-prompt`), reloadable tool extensions, and optional role presets
+from `~/.pi/agent/subagents.json` (`provider`, `model`, `thinking`, `tools`,
+`instructions`, `maxRequests`, and `deadlineSeconds`, with `swarm_post` kept
+available even on restricted read-only roles).
+
+- **Usage attribution:** assistant response usage and model-attributed child
+  `UsageEntry` records are streamed over IPC and recorded on the coordinator
+  session via `pi.appendUsage({ kind: "swarm", note })`, so `/session`,
+  `get_session_stats`, Pi's built-in footer, and `@rchardx/pi-statusline`
+  reflect delegated swarm token and cost totals.
+- **Shared filesystem:** workers operate in the shared working directory without
+  automatic worktree isolation or rollback.
+
+## Lifetime and limits
+
+Swarm workers require `tui` or `rpc` mode in the parent session on Linux or
+macOS. In `print` and `json` sessions, `prepareLoadout` hides `swarm`
+declarations and direct tool or command execution fails closed.
+
+- Exiting Pi, starting `/new`, `/resume`, `/fork`, or `/reload`, or calling
+  `swarm({ action: "kill", name })` terminates the worker process group
+  (`SIGTERM`, escalating to `SIGKILL` after `2s`).
+- Per-cycle execution deadlines run only while a worker is actively `working`,
+  not while idle in `waiting`, and per-cycle turn budgets reset on each wakeup.
+
+| Limit | Value |
+| --- | --- |
+| Concurrent active workers per session | `8` (`starting` + `working` + `waiting`), also bounded by `subagents.json` `maxConcurrent` |
+| Initial `brief` input | `31 KiB` UTF-8 (`31744` bytes), nonempty |
+| Board `message` input (`post` / `swarm_post`) | `15 KiB` UTF-8 (`15360` bytes), nonempty |
+| Retained failed worker records | `8` most recent |
+| Retained board history in memory | `200` posts |
+| Autonomous worker-to-worker post cap per coordinator turn | `16` posts |
+
+## Compatibility
+
+Developed against Pi `1.8.0` with Node `>=22.19.0`. Package discovery, extension
+loading, and representative tool execution (including `print`-mode rejection,
+shared-board `@` routing, worker-to-worker collaboration, `waiting`-session
+reuse, `subagents.json` role overrides, and `pi.appendUsage()` forwarding) have
+been verified on **Node 22.19.0 and Node 26.13.1 with Pi 1.8.0 on Linux**. The
+process-group implementation also targets macOS, which is unverified. Windows
+launches are rejected because process-tree cleanup is not implemented.

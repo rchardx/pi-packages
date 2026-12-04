@@ -51,6 +51,10 @@ export interface RunnerOptions {
   onSend?: (message: string) => void;
   /** Records model-attributed usage emitted by the child process. */
   onUsage?: (usage: ModelUsage) => void;
+  /** Invoked each time a keepAlive child finishes an active cycle and enters waiting. */
+  onIdle?: (result: Result) => void;
+  /** Handles structured IPC requests from managed child extensions. */
+  onExtensionCall?: (payload: unknown) => Promise<unknown> | unknown;
 }
 
 export function startChild(launch: Launch, options: RunnerOptions = {}): Execution {
@@ -76,7 +80,7 @@ export function startChild(launch: Launch, options: RunnerOptions = {}): Executi
   ];
   const child = spawn(options.command ?? process.execPath, args, {
     cwd: launch.cwd,
-    env: { ...process.env, [CHILD_ENV]: "1" },
+    env: { ...process.env, ...launch.env, [CHILD_ENV]: "1" },
     stdio: ["pipe", "pipe", "pipe", "ipc"],
     detached: process.platform !== "win32",
   });
@@ -152,10 +156,21 @@ export function startChild(launch: Launch, options: RunnerOptions = {}): Executi
     () => stop("timed_out", "Child startup timed out."),
     options.startupMs ?? STARTUP_MS,
   );
-  const deadline = setTimeout(
-    () => stop("timed_out", "Child execution deadline exceeded."),
-    options.deadlineMs ?? launch.deadlineMs ?? DEADLINE_MS,
-  );
+  const deadlineDurationMs = options.deadlineMs ?? launch.deadlineMs ?? DEADLINE_MS;
+  let deadline: NodeJS.Timeout | undefined;
+  const clearDeadline = () => {
+    if (!deadline) return;
+    clearTimeout(deadline);
+    deadline = undefined;
+  };
+  const armDeadline = () => {
+    clearDeadline();
+    deadline = setTimeout(
+      () => stop("timed_out", "Child execution deadline exceeded."),
+      deadlineDurationMs,
+    );
+  };
+  if (!launch.keepAlive) armDeadline();
   const send = (message: object) => {
     if (!child.connected) return;
     child.send(message, (error) => {
@@ -200,7 +215,39 @@ export function startChild(launch: Launch, options: RunnerOptions = {}): Executi
           model: launch.model,
           modelConfig: launch.modelConfig,
           maxRequests: launch.maxRequests ?? MAX_REQUESTS,
+          keepAlive: launch.keepAlive === true,
+          managed: launch.managed === true,
         });
+        break;
+      case "idle":
+        if (launch.keepAlive && isResult(message.result)) {
+          clearDeadline();
+          options.onIdle?.(message.result);
+        }
+        break;
+      case "active":
+        if (launch.keepAlive) armDeadline();
+        break;
+      case "extension_call":
+        if (typeof message.requestId === "string") {
+          const requestId = message.requestId;
+          void Promise.resolve()
+            .then(() => {
+              if (!options.onExtensionCall) {
+                throw new Error("Managed extension IPC handler is unavailable.");
+              }
+              return options.onExtensionCall(message.payload);
+            })
+            .then(
+              (data) => send({ type: "extension_result", requestId, data }),
+              (cause: unknown) =>
+                send({
+                  type: "extension_result",
+                  requestId,
+                  error: cause instanceof Error ? cause.message : String(cause),
+                }),
+            );
+        }
         break;
       case "ready":
         clearTimeout(startup);
@@ -260,14 +307,14 @@ export function startChild(launch: Launch, options: RunnerOptions = {}): Executi
     exited = true;
     failPendingDeliveries();
     clearTimeout(startup);
-    clearTimeout(deadline);
+    clearDeadline();
     if (isGroupAlive()) terminateGroup();
   });
   child.on("close", (code) => {
     settled = true;
     failPendingDeliveries();
     clearTimeout(startup);
-    clearTimeout(deadline);
+    clearDeadline();
     const detail = stderr.trim();
     readyReject(
       new Error(
@@ -343,6 +390,7 @@ export function startChild(launch: Launch, options: RunnerOptions = {}): Executi
     run() {
       if (!started && !settled && !exited && !reason) {
         started = true;
+        if (launch.keepAlive) armDeadline();
         send({ type: "run" });
       }
     },

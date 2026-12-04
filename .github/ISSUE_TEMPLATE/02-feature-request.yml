@@ -20,6 +20,7 @@ body:
         - skills
         - statusline
         - subagents
+        - swarm
         - web-access
         - New package proposal
         - Repository / CI / Docs

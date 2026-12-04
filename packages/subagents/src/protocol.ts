@@ -1,6 +1,8 @@
 import type { UsageRecord } from "@earendil-works/pi-coding-agent";
 
 export const CHILD_ENV = "PI_SUBAGENTS_CHILD";
+export const HOST_BRIDGE_EVENT = "pi-subagents:acquire-host";
+export const CHILD_BRIDGE_EVENT = "pi-subagents:acquire-child";
 export const MAIN_AGENT_ID = "main";
 export const MESSAGE_TYPE = "subagent:message";
 
@@ -78,6 +80,9 @@ export interface Launch {
   cliFlags?: string[];
   maxRequests?: number;
   deadlineMs?: number;
+  keepAlive?: boolean;
+  managed?: boolean;
+  env?: Record<string, string>;
   task: string;
 }
 
@@ -241,10 +246,12 @@ export function childInstructions(
   canCommunicate: boolean,
   role?: string,
   roleInstructions?: string,
+  managed = false,
 ): string {
-  const lines = [CHILD_INSTRUCTIONS, `Your agent ID is ${id}.`];
+  const lines = [CHILD_INSTRUCTIONS];
+  if (!managed) lines.push(`Your agent ID is ${id}.`);
   if (role) lines.push(`Your assigned role is ${role}.`);
-  if (canCommunicate) {
+  if (canCommunicate && !managed) {
     lines.push(
       `You can message the parent session ("main") with subagent_send. Messages from main supplement or correct your task.`,
       `Ending your turn without calling subagent_wait permanently completes your task and closes your agent; once completed, you never receive further messages. Call subagent_wait when you need a reply before finishing.`,

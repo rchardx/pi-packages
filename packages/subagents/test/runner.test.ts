@@ -529,3 +529,47 @@ test("startChild streams validated model usage over IPC across cancel and abrupt
   assert.deepEqual(await resilient.done, success);
   assert.equal(throwCount, 1);
 });
+
+test("keepAlive pauses deadline while idle, re-arms on active, and handles extension_call", async () => {
+  const idleReports: (typeof success)[] = [];
+  const child = startChild(
+    { ...launch, keepAlive: true, managed: true },
+    {
+      deadlineMs: 80,
+      args: script(
+        `setTimeout(() => process.send({type:'ready'}), 110);
+         process.on('message', msg => {
+           if (msg.type === 'run') {
+             process.send({type:'idle', result:${JSON.stringify(success)}});
+           } else if (msg.type === 'deliver') {
+             process.send({type:'delivery_ack', deliveryId:msg.deliveryId, accepted:true});
+             if (msg.envelope.message === 'call') {
+               process.send({type:'extension_call', requestId:'r1', payload:{ping: 'board'}});
+             } else if (msg.envelope.message === 'hang') {
+               process.send({type:'active'});
+             }
+           } else if (msg.type === 'extension_result') {
+             process.send({type:'idle', result:{...${JSON.stringify(success)}, report: JSON.stringify(msg)}});
+           }
+         });`,
+      ),
+      onIdle: (res) => idleReports.push(res),
+      onExtensionCall: (payload) => ({ ok: true, payload }),
+    },
+  );
+  await child.ready;
+  child.run();
+  await new Promise((resolve) => setTimeout(resolve, 140));
+  // Exceeded 80ms deadlineMs while idle without timing out!
+  assert.equal(idleReports.length, 1);
+
+  await child.deliver({ id: "d1", from: "main", to: "child", message: "call" });
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.equal(idleReports.length, 2);
+  assert.match(idleReports[1]?.report ?? "", /"ping":"board"/u);
+
+  // Re-arming active cycle enforces deadlineMs!
+  await child.deliver({ id: "d2", from: "main", to: "child", message: "hang" });
+  const timedOut = await child.done;
+  assert.equal(timedOut.status, "timed_out");
+});

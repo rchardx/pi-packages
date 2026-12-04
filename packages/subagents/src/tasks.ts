@@ -49,6 +49,7 @@ export class Tasks {
   private readonly deliverToMain: (envelope: MessageEnvelope) => DeliveryAck;
   private readonly onSettled: () => void;
   private readonly onUsage: (task: Task, usage: ModelUsage) => void;
+  private readonly externalActiveCount: () => number;
 
   constructor(
     notify: (task: Task, result: Result) => void,
@@ -60,6 +61,7 @@ export class Tasks {
     }),
     onSettled: () => void = () => {},
     onUsage: (task: Task, usage: ModelUsage) => void = () => {},
+    externalActiveCount: () => number = () => 0,
   ) {
     this.notify = notify;
     this.start = start;
@@ -67,6 +69,13 @@ export class Tasks {
     this.deliverToMain = deliverToMain;
     this.onSettled = onSettled;
     this.onUsage = onUsage;
+    this.externalActiveCount = externalActiveCount;
+  }
+
+  /** Total active records in this table, including startups and stopping tasks. */
+  activeCount(): number {
+    if (this.closed) return 0;
+    return [...this.records.values()].filter((task) => !task.result).length;
   }
 
   runningTasks(): Task[] {
@@ -173,7 +182,7 @@ export class Tasks {
   ): Promise<string> {
     if (this.closed) throw new Error("The owning session has ended.");
     if (signal?.aborted) throw new Error("Subagent startup cancelled.");
-    const active = [...this.records.values()].filter((task) => !task.result).length;
+    const active = this.activeCount() + this.externalActiveCount();
     if (active >= maxConcurrent)
       throw new Error(
         `At most ${maxConcurrent} subagents may run in this session. Wait for a completion notification.`,
