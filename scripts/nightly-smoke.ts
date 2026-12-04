@@ -90,6 +90,7 @@ async function verifyInstalled(root: string): Promise<void> {
       ["bash_cancel", "background"],
       ["subagent", "subagents"],
       ["subagent_cancel", "subagents"],
+      ["swarm", "swarm"],
       ["web_search", "web-access"],
       ["web_fetch", "web-access"],
     ]) {
@@ -100,10 +101,16 @@ async function verifyInstalled(root: string): Promise<void> {
         join(root, "node_modules", "@rchardx", `pi-${owner}`, "index.ts"),
       );
     }
+    assert.ok(!session.getActiveToolNames().includes("swarm"));
     assert.ok(!session.getActiveToolNames().includes("web_search"));
     assert.ok(!session.getActiveToolNames().includes("web_fetch"));
     // Explicit activation is not consent. Both web tools must still fail closed.
-    session.setActiveToolsByName([...session.getActiveToolNames(), "web_search", "web_fetch"]);
+    session.setActiveToolsByName([
+      ...session.getActiveToolNames(),
+      "swarm",
+      "web_search",
+      "web_fetch",
+    ]);
     const execute = (name: string, args: Record<string, unknown>) => {
       const tool = session.agent.state.tools.find((candidate) => candidate.name === name);
       assert.ok(tool, `Missing executable tool: ${name}`);
@@ -138,6 +145,10 @@ async function verifyInstalled(root: string): Promise<void> {
       execute("subagent_cancel", { id: "00000000-0000-4000-8000-000000000000" }),
       /No subagents belong to this session/u,
     );
+    await assert.rejects(
+      execute("swarm", { action: "status" }),
+      /Swarm workers require tui or rpc mode/u,
+    );
     await assert.rejects(execute("web_search", { query: "nightly smoke" }), /Search is disabled/u);
     await assert.rejects(
       execute("web_fetch", { url: "https://example.invalid/nightly-smoke" }),
@@ -155,7 +166,7 @@ async function verifyInstalled(root: string): Promise<void> {
   assert.equal(networkAttempts, 0, "No model/provider requests are allowed");
   console.log(
     `Installed smoke passed with Pi ${VERSION} on Node ${process.version}: ${extensionSources.length} package extensions and ${loadedSkills.skills.length} skill(s) discovered/loaded; ` +
-      "foreground bash; ask/background/subagent mode guards; empty subagent cancellation; " +
+      "foreground bash; ask/background/subagent/swarm mode guards; empty subagent cancellation; " +
       "web search/fetch consent guards. Statusline loading only; no model or child-agent execution.",
   );
 }

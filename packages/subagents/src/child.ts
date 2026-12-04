@@ -15,20 +15,24 @@ import {
 } from "./notify.ts";
 import {
   bounded,
+  CHILD_BRIDGE_EVENT,
   CHILD_ENV,
   COMMUNICATION_TOOLS,
   childInstructions,
+  type DeliveryAck,
   formatIncompleteReport,
   hasNonZeroUsage,
   isMessageEnvelope,
   isRoleName,
   MAIN_AGENT_ID,
   MAX_ACTIVITY_ENTRIES,
+  MAX_INBOX_MESSAGES,
   MAX_MESSAGE_BYTES,
   MAX_PARTIAL_TEXT_BYTES,
   MAX_REQUESTS,
   MAX_WAIT_SECONDS,
   MESSAGE_TYPE,
+  type MessageEnvelope,
   type Progress,
   type Result,
   record,
@@ -42,8 +46,11 @@ export default async function child(pi: ExtensionAPI) {
   const inbox = new AgentInbox();
   const pendingRequests = new Map<
     string,
-    { resolve: () => void; reject: (error: Error) => void }
+    { resolve: (value: unknown) => void; reject: (error: Error) => void }
   >();
+  const waitingDeliveries: MessageEnvelope[] = [];
+  let isWaiting = false;
+  let wakeWaiting: (() => void) | undefined;
 
   const rejectPendingRequests = (reason: string) => {
     for (const pending of pendingRequests.values()) {
@@ -54,8 +61,11 @@ export default async function child(pi: ExtensionAPI) {
 
   // Install before waiting for configuration so startup cannot outlive its owner.
   process.on("disconnect", () => {
+    closing = true;
     rejectPendingRequests("Parent IPC channel disconnected.");
     inbox.clear();
+    waitingDeliveries.length = 0;
+    wakeWaiting?.();
     process.kill(process.pid, "SIGTERM");
   });
 
@@ -82,6 +92,8 @@ export default async function child(pi: ExtensionAPI) {
     model: string;
     modelConfig: { api: string; baseUrl: string } | undefined;
     maxRequests: number;
+    keepAlive: boolean;
+    managed: boolean;
   }>((resolve) => {
     process.on("message", (message: unknown) => {
       if (!record(message)) return;
@@ -122,67 +134,71 @@ export default async function child(pi: ExtensionAPI) {
                   ? { api: message.modelConfig.api, baseUrl: message.modelConfig.baseUrl }
                   : undefined,
               maxRequests,
+              keepAlive: message.keepAlive === true,
+              managed: message.managed === true,
             });
           }
           break;
-        case "deliver":
+        case "deliver": {
           if (typeof message.deliveryId !== "string" || !isMessageEnvelope(message.envelope)) {
+            break;
+          }
+          const replyAck = (ack: DeliveryAck) => {
+            send({ type: "delivery_ack", deliveryId: message.deliveryId, ...ack });
+          };
+          if (!prepared || closing || !session) {
+            replyAck({ accepted: false, reason: "finished" });
+            break;
+          }
+          if (isWaiting) {
+            if (waitingDeliveries.length >= MAX_INBOX_MESSAGES) {
+              replyAck({ accepted: false, reason: "queue_full" });
+              break;
+            }
+            waitingDeliveries.push(message.envelope);
+            replyAck({ accepted: true });
+            wakeWaiting?.();
             break;
           }
           // Pi owns the settlement decision: a message steered into an active run is
           // processed before that run settles, including continuations requested by
           // other extensions. Once the run is idle, accepting would start a new run
           // after the terminal result, so the sender gets an explicit rejection.
-          if (!prepared || closing || !session || session.isIdle()) {
-            send({
-              type: "delivery_ack",
-              deliveryId: message.deliveryId,
-              accepted: false,
-              reason: "finished",
-            });
+          if (session.isIdle()) {
+            replyAck({ accepted: false, reason: "finished" });
             break;
           }
           if (!inbox.acceptMessage(message.envelope.id)) {
-            send({
-              type: "delivery_ack",
-              deliveryId: message.deliveryId,
-              accepted: false,
-              reason: "queue_full",
-            });
+            replyAck({ accepted: false, reason: "queue_full" });
             break;
           }
           try {
             pi.sendMessage(
               {
                 customType: MESSAGE_TYPE,
-                content: formatMessage(message.envelope),
+                content: config.managed
+                  ? message.envelope.message
+                  : formatMessage(message.envelope),
                 display: true,
                 details: message.envelope,
               },
               { deliverAs: "steer", triggerTurn: true },
             );
-            send({
-              type: "delivery_ack",
-              deliveryId: message.deliveryId,
-              accepted: true,
-            });
+            replyAck({ accepted: true });
           } catch {
             inbox.markMessageCommitted(message.envelope.id);
-            send({
-              type: "delivery_ack",
-              deliveryId: message.deliveryId,
-              accepted: false,
-              reason: "finished",
-            });
+            replyAck({ accepted: false, reason: "finished" });
           }
           break;
+        }
         case "send_result":
+        case "extension_result":
           if (typeof message.requestId === "string") {
             const pending = pendingRequests.get(message.requestId);
             if (pending) {
               pendingRequests.delete(message.requestId);
               if (typeof message.error === "string") pending.reject(new Error(message.error));
-              else pending.resolve();
+              else pending.resolve(message.data);
             }
           }
           break;
@@ -191,23 +207,25 @@ export default async function child(pi: ExtensionAPI) {
     send({ type: "hello" });
   });
 
-  /** Resolves once the root session has accepted the message for its next turn. */
-  const sendToParent = (message: string, signal?: AbortSignal): Promise<void> => {
+  const sendIpcRequest = (
+    ipcPayload: Record<string, unknown>,
+    signal?: AbortSignal,
+  ): Promise<unknown> => {
     if (signal?.aborted) return Promise.reject(new Error("Operation cancelled."));
     if (!process.connected || closing) {
       return Promise.reject(new Error("Parent IPC channel disconnected."));
     }
     const requestId = randomUUID();
-    return new Promise<void>((resolve, reject) => {
+    return new Promise<unknown>((resolve, reject) => {
       const onAbort = () => {
         if (pendingRequests.delete(requestId)) {
           reject(new Error("Operation cancelled."));
         }
       };
       pendingRequests.set(requestId, {
-        resolve: () => {
+        resolve: (value) => {
           signal?.removeEventListener("abort", onAbort);
-          resolve();
+          resolve(value);
         },
         reject: (error) => {
           signal?.removeEventListener("abort", onAbort);
@@ -215,7 +233,7 @@ export default async function child(pi: ExtensionAPI) {
         },
       });
       signal?.addEventListener("abort", onAbort, { once: true });
-      process.send?.({ type: "send", requestId, message }, (error) => {
+      process.send?.({ ...ipcPayload, requestId }, (error) => {
         if (error && pendingRequests.delete(requestId)) {
           signal?.removeEventListener("abort", onAbort);
           reject(new Error("Child IPC request failed."));
@@ -224,49 +242,66 @@ export default async function child(pi: ExtensionAPI) {
     });
   };
 
-  // A child runs headless, so these tools carry no renderers.
-  pi.registerTool({
-    name: "subagent_send",
-    label: "subagent_send",
-    description:
-      "Send a message to the parent session that delegated this task. It is queued for the parent's next turn; this does not wait for a reply.",
-    parameters: Type.Object({
-      message: Type.String({
-        description: `Message text (at most ${MAX_MESSAGE_BYTES / 1024} KiB).`,
-      }),
-    }),
-    outputSchema: SubagentSendOutputSchema,
-    async execute(_callId, { message }, signal) {
-      await sendToParent(message, signal);
-      return {
-        content: [
-          {
-            type: "text",
-            text: `Queued message for ${MAIN_AGENT_ID} (accepted into recipient queue; not yet processed).`,
-          },
-        ],
-        details: { to: MAIN_AGENT_ID },
-        structuredContent: { to: MAIN_AGENT_ID },
-      };
-    },
-  });
+  /** Resolves once the root session has accepted the message for its next turn. */
+  const sendToParent = async (message: string, signal?: AbortSignal): Promise<void> => {
+    await sendIpcRequest({ type: "send", message }, signal);
+  };
 
-  pi.registerTool({
-    name: "subagent_wait",
-    label: "subagent_wait",
-    exposure: "model-only",
-    description:
-      "Wait without polling for a message from the parent session. " +
-      "Call this after subagent_send when you need a reply before completing your task; ending your turn without waiting completes and closes your agent.",
-    parameters: Type.Object({ timeoutSeconds: waitTimeoutParameter(MAX_WAIT_SECONDS) }),
-    async execute(_callId, { timeoutSeconds }, signal) {
-      const outcome = await inbox.wait(timeoutSeconds, signal);
-      return {
-        content: [{ type: "text", text: formatWaitOutcome(outcome) }],
-        details: outcome,
-      };
-    },
-  });
+  if (config.managed) {
+    const childBridge = {
+      callParent: (payload: unknown, signal?: AbortSignal) =>
+        sendIpcRequest({ type: "extension_call", payload }, signal),
+    };
+    pi.events.on(CHILD_BRIDGE_EVENT, (req) => {
+      if (record(req) && typeof req.accept === "function") {
+        req.accept(childBridge);
+      }
+    });
+  } else {
+    // A child runs headless, so these tools carry no renderers.
+    pi.registerTool({
+      name: "subagent_send",
+      label: "subagent_send",
+      description:
+        "Send a message to the parent session that delegated this task. It is queued for the parent's next turn; this does not wait for a reply.",
+      parameters: Type.Object({
+        message: Type.String({
+          description: `Message text (at most ${MAX_MESSAGE_BYTES / 1024} KiB).`,
+        }),
+      }),
+      outputSchema: SubagentSendOutputSchema,
+      async execute(_callId, { message }, signal) {
+        await sendToParent(message, signal);
+        return {
+          content: [
+            {
+              type: "text",
+              text: `Queued message for ${MAIN_AGENT_ID} (accepted into recipient queue; not yet processed).`,
+            },
+          ],
+          details: { to: MAIN_AGENT_ID },
+          structuredContent: { to: MAIN_AGENT_ID },
+        };
+      },
+    });
+
+    pi.registerTool({
+      name: "subagent_wait",
+      label: "subagent_wait",
+      exposure: "model-only",
+      description:
+        "Wait without polling for a message from the parent session. " +
+        "Call this after subagent_send when you need a reply before completing your task; ending your turn without waiting completes and closes your agent.",
+      parameters: Type.Object({ timeoutSeconds: waitTimeoutParameter(MAX_WAIT_SECONDS) }),
+      async execute(_callId, { timeoutSeconds }, signal) {
+        const outcome = await inbox.wait(timeoutSeconds, signal);
+        return {
+          content: [{ type: "text", text: formatWaitOutcome(outcome) }],
+          details: outcome,
+        };
+      },
+    });
+  }
 
   // CLI --tools is also a registration whitelist. Restore model exposure only
   // after registration, before the first prompt and its extension hooks are built.
@@ -282,12 +317,15 @@ export default async function child(pi: ExtensionAPI) {
     closing = true;
     rejectPendingRequests("Child session shut down.");
     inbox.clear();
+    waitingDeliveries.length = 0;
+    wakeWaiting?.();
     process.channel?.unref();
   });
 
   let requests = 0;
   let tokens = 0;
   let limited = false;
+  let lastStopReason: string | undefined;
   let lastAssistantText: string | undefined;
   let totalToolCalls = 0;
   const activity: { id: string; summary: string; state: ToolActivityState }[] = [];
@@ -365,7 +403,7 @@ export default async function child(pi: ExtensionAPI) {
     }
     const canCommunicate = [...COMMUNICATION_TOOLS].some((name) => active.has(name));
     return {
-      systemPrompt: `${event.systemPrompt}\n\n${childInstructions(config.id, canCommunicate, config.role, config.instructions)}`,
+      systemPrompt: `${event.systemPrompt}\n\n${childInstructions(config.id, canCommunicate, config.role, config.instructions, config.managed)}`,
     };
   });
 
@@ -417,6 +455,7 @@ export default async function child(pi: ExtensionAPI) {
     }
     if (event.message.role !== "assistant") return;
     const message = event.message;
+    lastStopReason = message.stopReason;
     tokens += message.usage.totalTokens;
     const model = message.responseModel ?? message.model;
     if (message.provider && model && hasNonZeroUsage(message.usage)) {
@@ -452,6 +491,62 @@ export default async function child(pi: ExtensionAPI) {
     }
     sendProgress();
   });
+
+  if (config.keepAlive) {
+    pi.on("agent_before_settle", async (event, ctx) => {
+      if (
+        event.continue ||
+        inbox.hasQueued() ||
+        ctx.hasPendingMessages() ||
+        closing ||
+        limited ||
+        lastStopReason === "error" ||
+        lastOutcome?.status === "limit_reached"
+      ) {
+        return;
+      }
+      flushSessionUsageEntries();
+      if (waitingDeliveries.length === 0) {
+        const report =
+          lastOutcome?.status === "completed"
+            ? lastOutcome.report
+            : (lastAssistantText ?? "(Completed turn without text output.)");
+        isWaiting = true;
+        send({
+          type: "idle",
+          result: { status: "completed", report, requests, tokens },
+        });
+        await new Promise<void>((resolve) => {
+          wakeWaiting = resolve;
+        });
+        isWaiting = false;
+        wakeWaiting = undefined;
+        if (closing || waitingDeliveries.length === 0) return;
+      }
+      const batch = waitingDeliveries.splice(0);
+      requests = 0;
+      tokens = 0;
+      lastStopReason = undefined;
+      lastAssistantText = undefined;
+      lastOutcome = undefined;
+      totalToolCalls = 0;
+      activity.length = 0;
+      send({ type: "active" });
+      return {
+        entries: [
+          ...event.entries,
+          ...batch.map((envelope) => ({
+            type: "custom_message" as const,
+            customType: MESSAGE_TYPE,
+            content: config.managed ? envelope.message : formatMessage(envelope),
+            display: true,
+            details: envelope,
+          })),
+        ],
+        continue: true,
+      };
+    });
+  }
 
   pi.on("agent_settled", (event) => {
     closing = true;

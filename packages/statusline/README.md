@@ -21,14 +21,14 @@ interactive footer with a fixed two-line layout:
   context usage precede cost and cumulative token/cache counters.
 
 ```text
-~/projects/pi-packages (main) · subagents: 2 running · background: 1 running
+~/projects/pi-packages (main) · swarm: 1 working · subagents: 2 running · background: 1 running
 claude-opus-4-6 • high (anthropic) · 9.9%/1.0M (auto) · $0.809 · ↑208k ↓25k R1.4M CH97.4%
 ```
 
-Extension statuses are ordered with `subagents` first, `background` second, and
-any remaining extension keys sorted alphabetically. Empty or whitespace-only
-statuses are omitted; when no extension status is active, line 1 shows only the
-path, branch, and optional session name.
+Extension statuses are ordered with `swarm` first, `subagents` second,
+`background` third, and any remaining extension keys sorted alphabetically.
+Empty or whitespace-only statuses are omitted; when no extension status is
+active, line 1 shows only the path, branch, and optional session name.
 
 ## Usage
 
@@ -48,9 +48,9 @@ For a checkout-free development snapshot, follow the
 [nightly tarball installation guide](../../docs/installation.md#install-a-nightly-snapshot).
 Nightlies are rolling prereleases, not npm registry publications.
 
-Combine with `@rchardx/pi-subagents` and `@rchardx/pi-background` so their
-running counts appear inline on line 1 without shifting the layout when work
-starts or finishes.
+Combine with `@rchardx/pi-swarm`, `@rchardx/pi-subagents`, and
+`@rchardx/pi-background` so their active counts appear inline on line 1 without
+shifting the layout when work starts or finishes.
 
 ## Behavior notes
 

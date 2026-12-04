@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { isAbsolute } from "node:path";
 import type {
   ExtensionAPI,
@@ -43,12 +44,18 @@ import {
   CHILD_ENV,
   COMMUNICATION_TOOLS,
   type DeliveryAck,
+  HOST_BRIDGE_EVENT,
   type Launch,
+  MAIN_AGENT_ID,
   MANAGEMENT_TOOLS,
   MAX_MESSAGE_BYTES,
   MAX_ROOT_WAIT_SECONDS,
   MAX_TASK_BYTES,
   type MessageEnvelope,
+  type ModelUsage,
+  type Result,
+  record,
+  validateMessage,
 } from "./src/protocol.ts";
 import {
   renderCancelCall,
@@ -62,7 +69,32 @@ import {
   renderWaitCall,
   renderWaitResult,
 } from "./src/render.ts";
+import { type Execution, startChild } from "./src/runner.ts";
 import { type Task, Tasks } from "./src/tasks.ts";
+
+export interface ManagedLaunchOverrides {
+  extraExtensions?: readonly string[];
+  includeTools?: readonly string[];
+  omitTools?: readonly string[];
+}
+
+export interface ManagedSpawnRequest extends ManagedLaunchOverrides {
+  task: string;
+  role?: string;
+  env?: Record<string, string>;
+  usageKind?: string;
+  usageNote?: string;
+  onIdle?: (result: Result) => void;
+  onExit?: (result: Result) => void;
+  onExtensionCall?: (payload: unknown) => Promise<unknown> | unknown;
+}
+
+export interface ManagedChildHandle {
+  readonly id: string;
+  readonly role?: string;
+  deliver(message: string): Promise<DeliveryAck>;
+  cancel(): Promise<Result>;
+}
 
 export interface ResolvedRole {
   name: string;
@@ -142,6 +174,7 @@ export function environment(
   ctx: ExtensionToolContext,
   task: string,
   role?: ResolvedRole,
+  overrides?: ManagedLaunchOverrides,
 ): Launch {
   let provider: string;
   let model: string;
@@ -166,9 +199,12 @@ export function environment(
   const options = parentOptions(process.argv.slice(2), process.cwd());
   if (!task.trim() || Buffer.byteLength(task) > MAX_TASK_BYTES)
     throw new Error(`Task must be nonempty and at most ${MAX_TASK_BYTES} bytes.`);
-  const extensions = new Set(options.extensions);
+  const extensions = new Set([...options.extensions, ...(overrides?.extraExtensions ?? [])]);
   const allTools = pi.getAllTools();
-  const { activeTools, selected } = resolveTools(pi, ctx, allTools, role);
+  const resolvedTools = resolveTools(pi, ctx, allTools, role);
+  const omitSet = new Set(overrides?.omitTools ?? []);
+  const activeTools = resolvedTools.activeTools.filter((name) => !omitSet.has(name));
+  const selected = new Set([...resolvedTools.selected].filter((name) => !omitSet.has(name)));
   // Pi registers these as each process connects its MCP servers, and waits for a server when
   // a prompt or call needs it. A child allows them without demanding them at startup.
   const mcpTools = new Set<string>();
@@ -193,6 +229,10 @@ export function environment(
       throw new Error(
         `Tool ${tool.name} has no reloadable extension path (${path}). Inline/SDK tools cannot be copied into a child process.`,
       );
+  }
+  for (const extraTool of overrides?.includeTools ?? []) {
+    selected.add(extraTool);
+    if (!activeTools.includes(extraTool)) activeTools.push(extraTool);
   }
   const disableMcp = !options.noMcp && mcpTools.size === 0 && !reachesOtherTools;
   return {
@@ -263,6 +303,7 @@ export default function subagents(pi: ExtensionAPI) {
   if (process.env[CHILD_ENV] === "1") return;
   // Pi creates a new extension instance for each replacement session.
   let tasks: Tasks | undefined;
+  const managedExecutions = new Set<Execution>();
   let currentCtx: ExtensionContext | undefined;
   let persistentModeAvailable = false;
   let sessionClosed = false;
@@ -323,6 +364,25 @@ export default function subagents(pi: ExtensionAPI) {
     return { accepted: true };
   }
 
+  function appendDelegatedUsage(kind: string, entry: ModelUsage, note?: string): void {
+    if (usageClosed) return;
+    try {
+      pi.appendUsage({
+        kind,
+        provider: entry.provider,
+        model: entry.model,
+        usage: entry.usage,
+        ...(note ? { note } : {}),
+      });
+    } catch (error) {
+      if (!sessionClosed && !usageErrorReported) {
+        usageErrorReported = true;
+        const detail = error instanceof Error ? error.message : String(error);
+        currentCtx?.ui.notify(`Failed to record ${kind} usage: ${oneLine(detail, 160)}`, "warning");
+      }
+    }
+  }
+
   function ensureTasks(): Tasks {
     if (!tasks) {
       tasks = new Tasks(
@@ -342,30 +402,117 @@ export default function subagents(pi: ExtensionAPI) {
           mailbox.wake();
         },
         (child, entry) => {
-          if (usageClosed) return;
-          try {
-            pi.appendUsage({
-              kind: "subagent",
-              provider: entry.provider,
-              model: entry.model,
-              usage: entry.usage,
-              ...(child.role ? { note: child.role } : {}),
-            });
-          } catch (error) {
-            if (!sessionClosed && !usageErrorReported) {
-              usageErrorReported = true;
-              const detail = error instanceof Error ? error.message : String(error);
-              currentCtx?.ui.notify(
-                `Failed to record subagent usage: ${oneLine(detail, 160)}`,
-                "warning",
-              );
-            }
-          }
+          appendDelegatedUsage("subagent", entry, child.role);
         },
+        () => managedExecutions.size,
       );
     }
     return tasks;
   }
+
+  const hostBridge = {
+    async getRolesPrompt(): Promise<string | undefined> {
+      const config = await loadConfig().catch(() => undefined);
+      return config ? formatRolesPrompt(config.roles) : undefined;
+    },
+    async spawn(
+      req: ManagedSpawnRequest,
+      ctx: ExtensionToolContext,
+      signal?: AbortSignal,
+    ): Promise<ManagedChildHandle> {
+      currentCtx = ctx;
+      assertPersistentHostMode(ctx);
+      if (process.platform === "win32") {
+        throw new Error("Subagent process-tree cleanup currently requires Linux or macOS.");
+      }
+      if (sessionClosed) throw new Error("The owning session has ended.");
+      if (signal?.aborted) throw new Error("Subagent startup cancelled.");
+
+      const config = await loadConfig();
+      if (sessionClosed) throw new Error("The owning session has ended.");
+      if (signal?.aborted) throw new Error("Subagent startup cancelled.");
+      const role = resolveRole(config, req.role);
+      const totalActive = (tasks?.activeCount() ?? 0) + managedExecutions.size;
+      if (totalActive >= config.maxConcurrent) {
+        throw new Error(`At most ${config.maxConcurrent} child agents may run in this session.`);
+      }
+      const id = randomUUID();
+      const launch: Launch = {
+        ...environment(pi, ctx, req.task, role, {
+          ...(req.extraExtensions ? { extraExtensions: req.extraExtensions } : {}),
+          ...(req.includeTools ? { includeTools: req.includeTools } : {}),
+          ...(req.omitTools ? { omitTools: req.omitTools } : {}),
+        }),
+        id,
+        maxRequests: role?.config.maxRequests ?? config.maxRequests,
+        deadlineMs: Math.round((role?.config.deadlineSeconds ?? config.deadlineSeconds) * 1000),
+        keepAlive: true,
+        managed: true,
+        ...(req.env ? { env: req.env } : {}),
+      };
+
+      let cancelledByCaller = false;
+      let started = false;
+      const execution = startChild(launch, {
+        onUsage: (entry) =>
+          appendDelegatedUsage(req.usageKind ?? "subagent", entry, req.usageNote ?? role?.name),
+        ...(req.onIdle ? { onIdle: req.onIdle } : {}),
+        ...(req.onExtensionCall ? { onExtensionCall: req.onExtensionCall } : {}),
+      });
+      managedExecutions.add(execution);
+      void execution.done.then((result) => {
+        managedExecutions.delete(execution);
+        if (started && !cancelledByCaller && !sessionClosed) {
+          req.onExit?.(result);
+        }
+      });
+
+      const onAbort = () => {
+        cancelledByCaller = true;
+        void execution.cancel();
+      };
+      signal?.addEventListener("abort", onAbort, { once: true });
+      try {
+        await execution.ready;
+        if (sessionClosed || signal?.aborted) {
+          throw new Error("Subagent ended during startup.");
+        }
+        signal?.removeEventListener("abort", onAbort);
+        started = true;
+        setImmediate(() => execution.run());
+        return {
+          id,
+          ...(role ? { role: role.name } : {}),
+          deliver(message: string) {
+            validateMessage(message);
+            return execution.deliver({
+              id: randomUUID(),
+              from: MAIN_AGENT_ID,
+              to: id,
+              message,
+            });
+          },
+          cancel() {
+            cancelledByCaller = true;
+            return execution.cancel();
+          },
+        };
+      } catch (error) {
+        cancelledByCaller = true;
+        await execution.cancel();
+        managedExecutions.delete(execution);
+        throw error;
+      } finally {
+        signal?.removeEventListener("abort", onAbort);
+      }
+    },
+  };
+
+  pi.events.on(HOST_BRIDGE_EVENT, (req) => {
+    if (record(req) && typeof req.accept === "function") {
+      req.accept(hostBridge);
+    }
+  });
 
   pi.on("session_start", (_event, ctx) => {
     currentCtx = ctx;
@@ -408,7 +555,11 @@ export default function subagents(pi: ExtensionAPI) {
     sessionClosed = true;
     mailbox.clear();
     try {
-      await tasks?.shutdown();
+      await Promise.allSettled([
+        tasks?.shutdown(),
+        ...[...managedExecutions].map((execution) => execution.cancel()),
+      ]);
+      managedExecutions.clear();
     } finally {
       usageClosed = true;
     }

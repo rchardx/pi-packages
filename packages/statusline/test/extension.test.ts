@@ -73,7 +73,7 @@ function createCaptureTerminal(initialColumns = 140): {
   };
 }
 
-test("statusline renders subagents before background on the path line in TUI mode", async (t: TestContext) => {
+test("statusline renders swarm, subagents, and background in priority order on the path line in TUI mode", async (t: TestContext) => {
   const agentDir = await mkdtemp(join(tmpdir(), "pi-statusline-agent-"));
   const cwd = await mkdtemp(join(tmpdir(), "pi-statusline-cwd-"));
   t.after(() => rm(agentDir, { recursive: true, force: true }));
@@ -144,31 +144,34 @@ test("statusline renders subagents before background on the path line in TUI mod
   t.after(() => mode.stop());
 
   assert.ok(capturedCtx);
-  // Set background before subagents to verify priority ordering beats registration order.
+  // Set background and subagents before swarm to verify priority ordering beats registration order.
   clear();
   capturedCtx.ui.setStatus("background", "background: 1 running");
   capturedCtx.ui.setStatus("subagents", "subagents: 2 running");
+  capturedCtx.ui.setStatus("swarm", "swarm: 1 working");
   await new Promise((resolve) => setTimeout(resolve, 50));
 
   const rendered = output();
   assert.ok(
-    rendered.includes(`${cwd} · subagents: 2 running · background: 1 running`),
+    rendered.includes(`${cwd} · swarm: 1 working · subagents: 2 running · background: 1 running`),
     `Expected inline statusline in output:\n${rendered}`,
   );
   assert.ok(
-    !rendered.includes("\nsubagents: 2 running"),
+    !rendered.includes("\nswarm: 1 working"),
     "extension statuses must not render on a separate third footer row",
   );
 
   // Shrink terminal width in the same session to verify narrow widths propagate to the footer.
-  setColumns(60);
+  setColumns(76);
   clear();
   capturedCtx.ui.setStatus("subagents", "subagents: 3 running");
   await new Promise((resolve) => setTimeout(resolve, 50));
 
   const narrowRendered = output();
   assert.ok(
-    narrowRendered.includes("... · subagents: 3 running · background: 1 running"),
+    narrowRendered.includes(
+      "... · swarm: 1 working · subagents: 3 running · background: 1 running",
+    ),
     `Expected elided cwd and intact statuses in narrow output:\n${narrowRendered}`,
   );
 });
