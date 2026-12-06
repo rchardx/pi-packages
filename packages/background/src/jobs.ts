@@ -90,8 +90,8 @@ export function createVtSanitizer(): VtSanitizer {
         }
         if (code >= 0x80 && code <= 0x9f) {
           if (code === 0x9b) state = "csi";
-          else if (code === 0x9d) state = "osc";
-          else if (code === 0x90 || code === 0x98 || code === 0x9e || code === 0x9f) state = "dcs";
+          else if (code === 0x9d || code === 0x9f) state = "osc";
+          else if (code === 0x90 || code === 0x98 || code === 0x9e) state = "dcs";
           else state = "ground";
           continue;
         }
@@ -105,8 +105,8 @@ export function createVtSanitizer(): VtSanitizer {
         if (state === "esc") {
           if (code >= 0x20 && code <= 0x2f) state = "esc_int";
           else if (code === 0x5b) state = "csi";
-          else if (code === 0x5d) state = "osc";
-          else if (code === 0x50 || code === 0x58 || code === 0x5e || code === 0x5f) state = "dcs";
+          else if (code === 0x5d || code === 0x5f) state = "osc";
+          else if (code === 0x50 || code === 0x58 || code === 0x5e) state = "dcs";
           else if (code >= 0x30 && code <= 0x7e) state = "ground";
           else if (code === 0x09 || code === 0x0a || code === 0x0d) emitWhitespace(code);
           else if (code >= 0xa0) {
