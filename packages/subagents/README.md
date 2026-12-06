@@ -114,7 +114,8 @@ In the root session:
   With `all: true`, completions are held until every targeted child has finished
   and are then handed over together; a message from a targeted child still ends
   the wait, because that child may need an answer. When such a wait times out,
-  the result reports how many targeted children are still running.
+  the result reports how many targeted children remain active (running or
+  stopping).
 
 In a child:
 

@@ -55,8 +55,8 @@ export const SubagentSendOutputSchema = Type.Object(
 
 export type WaitOutcome =
   | { outcome: "woke" | "idle" | "timeout"; waitedMs: number }
-  /** A wait for every subagent that ran out of time. */
-  | { outcome: "timeout"; waitedMs: number; running: number };
+  /** A wait for every subagent that ran out of time while children remained unsettled. */
+  | { outcome: "timeout"; waitedMs: number; unsettled: number };
 
 /** Event-driven waiting on updates that an agent has not yet been shown. */
 export abstract class Waitable {
@@ -175,13 +175,13 @@ export function formatWaitOutcome(result: WaitOutcome, scoped = false): string {
       return "Incoming update queued; continuing to process it.";
     case "idle":
       return scoped
-        ? "No targeted subagents remain running or have queued updates."
-        : "No running subagents or queued updates remain.";
+        ? "No targeted subagents remain active or have queued updates."
+        : "No active subagents or queued updates remain.";
     case "timeout":
-      if ("running" in result) {
+      if ("unsettled" in result) {
         return scoped
-          ? `${result.running} targeted subagent(s) still running after ${formatDuration(result.waitedMs)}.`
-          : `${result.running} subagent(s) still running after ${formatDuration(result.waitedMs)}.`;
+          ? `${result.unsettled} targeted subagent(s) still active (running or stopping) after ${formatDuration(result.waitedMs)}.`
+          : `${result.unsettled} subagent(s) still active (running or stopping) after ${formatDuration(result.waitedMs)}.`;
       }
       return scoped
         ? `No matching updates arrived within ${formatDuration(result.waitedMs)}.`
