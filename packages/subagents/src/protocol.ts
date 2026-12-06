@@ -246,7 +246,7 @@ Finish with a concise report of work completed, files changed, validation actual
 
 export function childInstructions(
   id: string,
-  canCommunicate: boolean,
+  communication: { canSend: boolean; canWait: boolean },
   role?: string,
   roleInstructions?: string,
   managed = false,
@@ -254,11 +254,17 @@ export function childInstructions(
   const lines = [CHILD_INSTRUCTIONS];
   if (!managed) lines.push(`Your agent ID is ${id}.`);
   if (role) lines.push(`Your assigned role is ${role}.`);
-  if (canCommunicate && !managed) {
-    lines.push(
-      `You can message the parent session ("main") with subagent_send. Messages from main supplement or correct your task.`,
-      `Ending your turn without calling subagent_wait permanently completes your task and closes your agent; once completed, you never receive further messages. Call subagent_wait when you need a reply before finishing.`,
-    );
+  if (!managed) {
+    if (communication.canSend) {
+      lines.push(
+        `You can message the parent session ("main") with subagent_send. Messages from main supplement or correct your task.`,
+      );
+    }
+    if (communication.canWait) {
+      lines.push(
+        `Ending your turn without calling subagent_wait permanently completes your task and closes your agent; once completed, you never receive further messages. Call subagent_wait when you need a reply before finishing.`,
+      );
+    }
   }
   const base = lines.join("\n");
   const extra = roleInstructions?.trim();

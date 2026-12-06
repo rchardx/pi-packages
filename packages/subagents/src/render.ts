@@ -10,8 +10,9 @@ import type { WaitOutcome } from "./inbox.ts";
 import { formatDuration, oneLine, sanitizeDisplayText, statusPhrase } from "./notify.ts";
 import { MAIN_AGENT_ID, type Result, type RunningAgent } from "./protocol.ts";
 
-type RenderContext<TArgs = unknown> = KeybindingHints & {
-  args: TArgs;
+export type WaitDetails = WaitOutcome & { ids?: string[] };
+
+type RenderContext = KeybindingHints & {
   isError: boolean;
   durationMs: number | undefined;
 };
@@ -44,14 +45,14 @@ export function renderSubagentCall(
 }
 
 export function renderSubagentResult(
-  result: AgentToolResult<{ id: string; role?: string }>,
+  result: AgentToolResult<{ id: string; role?: string; task?: string }>,
   { expanded }: ToolRenderResultOptions,
   theme: Theme,
-  context: RenderContext<{ task: string; role?: string }>,
+  context: RenderContext,
 ) {
   if (context.isError) return errorText(result, theme);
-  const { id } = result.details;
-  const taskText = sanitizeDisplayText(context.args.task).trim();
+  const { id, task } = result.details;
+  const taskText = task ? sanitizeDisplayText(task).trim() : "";
   const metadata = [
     expanded ? `Started ${id}` : `Started ${id.slice(0, 8)}`,
     ...durationPart(context.durationMs),
@@ -125,10 +126,10 @@ export function renderListResult(
   if (expanded) {
     view.addChild(new Spacer(1));
     for (const agent of agents) {
-      const parts = [`- ${agent.id}`];
-      if (agent.role) parts.push(agent.role);
+      const parts = [`- ${sanitizeDisplayText(agent.id)}`];
+      if (agent.role) parts.push(sanitizeDisplayText(agent.role));
       parts.push(formatDuration(agent.elapsedMs), oneLine(agent.task, 120));
-      view.addChild(new TruncatedText(theme.fg("muted", parts.join(" · ")), 0, 0));
+      view.addChild(new Text(theme.fg("muted", parts.join(" · ")), 0, 0));
     }
   }
   return view;
@@ -147,14 +148,14 @@ export function renderSendCall(
 }
 
 export function renderSendResult(
-  result: AgentToolResult<{ to: string }>,
+  result: AgentToolResult<{ to: string; message?: string }>,
   { expanded }: ToolRenderResultOptions,
   theme: Theme,
-  context: RenderContext<{ to: string; message: string }>,
+  context: RenderContext,
 ) {
   if (context.isError) return errorText(result, theme);
-  const { to } = result.details;
-  const messageText = sanitizeDisplayText(context.args.message).trim();
+  const { to, message } = result.details;
+  const messageText = message ? sanitizeDisplayText(message).trim() : "";
   const metadata = [
     expanded ? `${MAIN_AGENT_ID} → ${to} · queued` : `Queued for ${to.slice(0, 8)}`,
     ...durationPart(context.durationMs),
@@ -193,27 +194,43 @@ export function renderWaitCall(
 }
 
 export function renderWaitResult(
-  result: AgentToolResult<WaitOutcome>,
-  _options: ToolRenderResultOptions,
+  result: AgentToolResult<WaitDetails>,
+  { expanded }: ToolRenderResultOptions,
   theme: Theme,
-  context: RenderContext<Partial<{ ids: string[] }> | undefined>,
+  context: RenderContext,
 ) {
   if (context.isError) return errorText(result, theme);
   const { details } = result;
-  const scoped = Array.isArray(context.args?.ids) && context.args.ids.length > 0;
+  const ids = details.ids ?? [];
+  const scoped = ids.length > 0;
   const phrase =
     details.outcome === "woke"
       ? `Update queued · ${formatDuration(details.waitedMs)}`
       : details.outcome === "idle"
         ? scoped
-          ? "No targeted subagents running"
-          : "No running subagents"
-        : "running" in details
+          ? "No targeted subagents active"
+          : "No active subagents"
+        : "unsettled" in details
           ? scoped
-            ? `${details.running} targeted still running after ${formatDuration(details.waitedMs)}`
-            : `${details.running} still running after ${formatDuration(details.waitedMs)}`
+            ? `${details.unsettled} targeted still active after ${formatDuration(details.waitedMs)}`
+            : `${details.unsettled} still active after ${formatDuration(details.waitedMs)}`
           : scoped
             ? `No matching updates within ${formatDuration(details.waitedMs)}`
             : `No updates within ${formatDuration(details.waitedMs)}`;
-  return new Text(theme.fg("dim", phrase), 0, 0);
+  if (!scoped) {
+    return new Text(theme.fg("dim", phrase), 0, 0);
+  }
+  const metadata = [
+    phrase,
+    context.keyHint("app.tools.expand", expanded ? "to collapse" : "to expand"),
+  ];
+  const view = new Container();
+  view.addChild(new Text(theme.fg("dim", metadata.join(" · ")), 0, 0));
+  if (expanded) {
+    view.addChild(new Spacer(1));
+    for (const id of ids) {
+      view.addChild(new Text(theme.fg("muted", `- ${sanitizeDisplayText(id)}`), 0, 0));
+    }
+  }
+  return view;
 }

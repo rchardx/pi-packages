@@ -49,10 +49,11 @@ export function sanitizeDisplayText(value: string): string {
     );
 }
 
-/** Single-line, length-capped summary for collapsed cards and subagent listings. */
+/** Single-line, codepoint-safe summary for collapsed cards and subagent listings. */
 export function oneLine(text: string, max = TASK_DISPLAY_CHARS): string {
   const flat = sanitizeDisplayText(text).trim().split("\n").join(" ⏎ ");
-  return flat.length <= max ? flat : `${flat.slice(0, max - 1)}…`;
+  const chars = [...flat];
+  return chars.length <= max ? flat : `${chars.slice(0, Math.max(0, max - 1)).join("")}…`;
 }
 
 export type ToolActivityState = "running" | "ok" | "error";

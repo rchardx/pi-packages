@@ -67,7 +67,7 @@ export class Mailbox extends Waitable {
     // The last subagent's result is queued just after the wake for nothing unsettled.
     if (result.outcome === "idle" && hasMatchingUpdate())
       return { outcome: "woke", waitedMs: result.waitedMs };
-    return all && result.outcome === "timeout" ? { ...result, running: unsettled() } : result;
+    return all && result.outcome === "timeout" ? { ...result, unsettled: unsettled() } : result;
   }
 
   take(): Update | undefined {

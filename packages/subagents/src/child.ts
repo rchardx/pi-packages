@@ -16,7 +16,6 @@ import {
 import {
   bounded,
   CHILD_ENV,
-  COMMUNICATION_TOOLS,
   childInstructions,
   type DeliveryAck,
   formatIncompleteReport,
@@ -286,7 +285,7 @@ export default async function child(pi: ExtensionAPI) {
       exposure: "model-only",
       description:
         "Wait without polling for a message from the parent session. " +
-        "Call this after subagent_send when you need a reply before completing your task; ending your turn without waiting completes and closes your agent.",
+        "Call this when you need a reply before completing your task; ending your turn without waiting completes and closes your agent.",
       parameters: Type.Object({ timeoutSeconds: waitTimeoutParameter(MAX_WAIT_SECONDS) }),
       async execute(_callId, { timeoutSeconds }, signal) {
         const outcome = await inbox.wait(timeoutSeconds, signal);
@@ -396,9 +395,12 @@ export default async function child(pi: ExtensionAPI) {
       send({ type: "ready" });
       await run;
     }
-    const canCommunicate = [...COMMUNICATION_TOOLS].some((name) => active.has(name));
+    const communication = {
+      canSend: active.has("subagent_send"),
+      canWait: active.has("subagent_wait"),
+    };
     return {
-      systemPrompt: `${event.systemPrompt}\n\n${childInstructions(config.id, canCommunicate, config.role, config.instructions, config.managed)}`,
+      systemPrompt: `${event.systemPrompt}\n\n${childInstructions(config.id, communication, config.role, config.instructions, config.managed)}`,
     };
   });
 

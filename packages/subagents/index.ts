@@ -69,6 +69,7 @@ import {
   renderSubagentResult,
   renderWaitCall,
   renderWaitResult,
+  type WaitDetails,
 } from "./src/render.ts";
 import { type Execution, startChild } from "./src/runner.ts";
 import { type Task, Tasks } from "./src/tasks.ts";
@@ -643,11 +644,11 @@ export default function subagents(pi: ExtensionAPI) {
       const started = role
         ? `Started subagent ${id} (role: ${role.name}).`
         : `Started subagent ${id}.`;
-      const details = role ? { id, role: role.name } : { id };
+      const structured = role ? { id, role: role.name } : { id };
       return {
         content: [{ type: "text", text: started }],
-        details,
-        structuredContent: details,
+        details: { ...structured, task },
+        structuredContent: structured,
       };
     },
   });
@@ -746,7 +747,7 @@ export default function subagents(pi: ExtensionAPI) {
             text: `Queued message for ${to} (accepted into recipient queue; not yet processed).`,
           },
         ],
-        details: { to },
+        details: { to, message },
         structuredContent: { to },
       };
     },
@@ -794,9 +795,10 @@ export default function subagents(pi: ExtensionAPI) {
         all === true,
         filterIds,
       );
+      const details: WaitDetails = filterIds ? { ...outcome, ids: [...filterIds] } : outcome;
       return {
         content: [{ type: "text", text: formatWaitOutcome(outcome, filterIds !== undefined) }],
-        details: outcome,
+        details,
       };
     },
   });
