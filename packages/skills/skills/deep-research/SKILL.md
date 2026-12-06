@@ -12,16 +12,19 @@ synthesis—read-only and directly in conversation unless asked to write a file.
 
 1. **Orient and scope:** Inspect user-named files and relevant code entry points
    first; never ask what the codebase already answers. If genuine ambiguity
-   would change the investigation direction, clarify upfront via `ask`. When the
-   user proposes a solution, investigate the underlying problem, constraints,
-   and alternatives independently before evaluating the proposal.
-2. **Gather primary evidence:** Keep narrow or sequential lookups inline. Fan
-   out parallel read-only `subagent` tasks (`subagent_wait` / `subagent_cancel`)
-   only when the question splits into independent axes whose retrieval noise
-   would clutter the main context, giving each child non-overlapping questions
-   and a bounded scope (return verified findings plus `UNVERIFIED:` gaps rather
-   than looping). Use `web_search` and `web_fetch` to verify official specs,
-   source repositories, and release notes over secondary summaries.
+   would change the investigation direction and `ask` is active, clarify upfront
+   via `ask`. When the user proposes a solution, investigate the underlying
+   problem, constraints, and alternatives independently before evaluating the
+   proposal.
+2. **Gather primary evidence:** Keep narrow or sequential lookups inline. When
+   `subagent` is active, fan out parallel read-only `subagent` tasks
+   (`subagent_wait` / `subagent_cancel`) only when the question splits into
+   independent axes whose retrieval noise would clutter the main context, giving
+   each child non-overlapping questions and a bounded scope (return verified
+   findings plus `UNVERIFIED:` gaps rather than looping). Use active
+   `web_search` to find primary sources and active `web_fetch` to verify known
+   URLs—preferring official specs, source repositories, and release notes over
+   secondary summaries.
 3. **Verify and synthesize:** Live code and tests outrank comments and docs.
    Spot-check load-bearing claims and resolve contradictions against primary
    sources yourself. Lead with the direct answer or recommendation, cite

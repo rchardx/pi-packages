@@ -66,21 +66,9 @@ Asking Pi to "run the tests in the background" works without special wording.
 
 ## Usage
 
-Try for one session from the repository checkout:
-
-```bash
-pi -e ./packages/background
-```
-
-Install persistently:
-
-```bash
-pi install ./packages/background
-```
-
-For a checkout-free development snapshot, follow the
-[nightly tarball installation guide](../../docs/installation.md#install-a-nightly-snapshot).
-Nightlies are rolling prereleases, not npm registry publications.
+Installed as part of the `pi-packages` suite; see
+[Installation and Nightly Snapshots](../../docs/installation.md) for local
+checkout and nightly snapshot setup.
 
 ### Inspect and stop running jobs
 

@@ -1,8 +1,8 @@
 # Installation and Nightly Snapshots
 
-Packages in this repository are installed individually. The repository root is
-private development infrastructure, not an installable Pi bundle, and packages
-are not published to npm.
+Packages in this repository are installed together as a suite. The repository
+root is private development infrastructure, not an installable Pi bundle, and
+packages are not published to npm.
 
 ## Prerequisites
 
@@ -23,20 +23,19 @@ cd pi-packages
 npm ci
 ```
 
-From the repository root, load a package for a single session or register it
-persistently for your Pi user (replace `ask` with the package you want):
+From the repository root, register the full suite persistently for your Pi user:
 
 ```bash
-# One session
-pi -e ./packages/ask
-
-# Persistent registration
-pi install ./packages/ask
+for pkg in ./packages/*/; do
+  pi install "$pkg"
+done
+pi list
 ```
 
 Local Pi registrations point to this checkout rather than copying it; keep the
-checkout in place. Choose either a temporary `-e` session or a persistent
-`pi install` registration, not both for the same package.
+checkout in place. For single-session `-e` flags during development, do not
+combine `-e` and `pi install` for the same package (see
+[Local debugging before merging](development.md#local-debugging-before-merging)).
 
 After pulling repository updates, run `npm ci` when dependencies changed and
 restart `pi` (or run `/reload` when no child processes need updating).
@@ -53,8 +52,9 @@ registry publications, and release replacement is not atomic—avoid downloading
 while a workflow run is publishing and keep your previous local installation
 directory for rollback.
 
-1. Download the desired `pi-*-nightly.tgz` archives into a fresh empty
-   directory, then install them into a fresh prefix outside any checkout:
+1. Download all `pi-*-nightly.tgz` archives from the release into a fresh empty
+   directory, then install them together into a fresh prefix outside any
+   checkout:
 
    ```bash
    archives="/absolute/path/to/nightly-downloads"

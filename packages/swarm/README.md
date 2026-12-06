@@ -9,19 +9,9 @@ session without spawning duplicates.
 
 ## Usage
 
-`@rchardx/pi-swarm` requires `@rchardx/pi-subagents` in the same session. From
-the repository checkout:
-
-```bash
-pi -e ./packages/subagents -e ./packages/swarm
-# Or install persistently:
-pi install ./packages/subagents
-pi install ./packages/swarm
-```
-
-For a checkout-free development snapshot, follow the
-[nightly tarball installation guide](../../docs/installation.md#install-a-nightly-snapshot).
-Nightlies are rolling prereleases, not npm registry publications.
+Installed together with `@rchardx/pi-subagents` as part of the `pi-packages`
+suite; see [Installation and Nightly Snapshots](../../docs/installation.md) for
+local checkout and nightly snapshot setup.
 
 ### Start and inspect a swarm
 

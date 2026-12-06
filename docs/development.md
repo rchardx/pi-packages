@@ -9,8 +9,10 @@ checkout setup, validation commands, and pull request rules, and
 Only pack or install locally when you need interactive debugging of uncommitted
 changes:
 
-- **Quick iteration:** `pi -e ./packages/<capability>` loads TypeScript source
-  directly from the checkout (fast, but shares the checkout's `node_modules`).
+- **Quick iteration:** pass `-e ./packages/<capability>` (for example,
+  `pi -e ./packages/subagents -e ./packages/swarm` or `-e` for every directory
+  under `./packages/*/`) in a clean `--agent-dir` without persistent
+  registrations, loading TypeScript source directly from the checkout.
 - **Packaging, peer resolution, or child-process debugging:** pack the working
   tree into an isolated prefix outside the checkout using the same install layout
   as a [nightly snapshot](installation.md#install-a-nightly-snapshot):

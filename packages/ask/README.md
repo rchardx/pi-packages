@@ -6,21 +6,9 @@ committing to ambiguous trade-offs.
 
 ## Usage
 
-Try for one session from the repository checkout:
-
-```bash
-pi -e ./packages/ask
-```
-
-Install persistently:
-
-```bash
-pi install ./packages/ask
-```
-
-For a checkout-free development snapshot, follow the
-[nightly tarball installation guide](../../docs/installation.md#install-a-nightly-snapshot).
-Nightlies are rolling prereleases, not npm registry publications.
+Installed as part of the `pi-packages` suite; see
+[Installation and Nightly Snapshots](../../docs/installation.md) for local
+checkout and nightly snapshot setup.
 
 Example call:
 
