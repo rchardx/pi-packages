@@ -19,6 +19,18 @@ export type SearchMode = (typeof SEARCH_MODES)[number];
 
 export const MIN_MAX_AGE_HOURS = -1;
 export const MAX_MAX_AGE_HOURS = 720;
+export const DEFAULT_SEARCH_COUNT = 10;
+
+export interface SearchInput {
+  query: string;
+  count?: number;
+  need_content?: boolean;
+  mode?: SearchMode;
+  max_age_hours?: number;
+  include_domains?: string[];
+  exclude_domains?: string[];
+  after_date?: string;
+}
 
 export type DeepSeekConfig = Readonly<Record<string, never>>;
 

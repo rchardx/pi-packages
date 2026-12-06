@@ -3,10 +3,12 @@ import { Check } from "typebox/value";
 import { EXA_API_ORIGIN, resolveExaHeaders } from "../auth.ts";
 import {
   DEFAULT_EXA_SEARCH_MODE,
+  DEFAULT_SEARCH_COUNT,
   EXA_SEARCH_MODES,
   type ExaFetchConfig,
   type ExaSearchConfig,
   type ExaSearchMode,
+  type SearchInput,
   supportedExaMode,
 } from "../config.ts";
 import {
@@ -16,15 +18,15 @@ import {
   type SearchStructuredOutput,
   singleLine,
 } from "../output.ts";
-import { postJson, type WebToolKind, withDeadline } from "../request.ts";
-import { normalizeFetchUrl, normalizeSearchFilters, normalizeSourceUrl } from "../url.ts";
 import {
-  DEFAULT_SEARCH_COUNT,
   FETCH_TIMEOUT_MS,
   MAX_RESPONSE_BYTES,
+  postJson,
   SEARCH_TIMEOUT_MS,
-  type SearchInput,
-} from "./deepseek.ts";
+  type WebToolKind,
+  withDeadline,
+} from "../request.ts";
+import { normalizeFetchUrl, normalizeSearchFilters, selectUsableResults } from "../url.ts";
 
 export const EXA_MAX_FETCH_URL_CHARACTERS = 2048;
 
@@ -266,14 +268,7 @@ export async function searchExa(
     if (!Check(SearchResponse, data)) {
       throw new Error("Exa Search returned an invalid results schema.");
     }
-    const usable = data.results.flatMap(
-      (item): Array<Static<typeof SearchResponse>["results"][number]> => {
-        const normalizedUrl = normalizeSourceUrl(item.url);
-        return normalizedUrl ? [{ ...item, url: normalizedUrl }] : [];
-      },
-    );
-    const omittedInvalidUrls = data.results.length - usable.length;
-    const entries = usable.slice(0, count);
+    const { entries, omittedInvalidUrls } = selectUsableResults(data.results, count);
     const results = entries.map((item) => {
       const publishedDate = item.publishedDate ? singleLine(item.publishedDate) : "";
       const highlights = (item.highlights ?? [])

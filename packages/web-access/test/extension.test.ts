@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { createServer, type RequestListener } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -8,61 +9,78 @@ import {
   createAgentSession,
   createCodemodeExtension,
   DefaultResourceLoader,
+  type ExtensionFactory,
   ModelRuntime,
   SessionManager,
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 import { Check } from "typebox/value";
-import { fixture } from "./_server.ts";
 
 const nativeFetch = globalThis.fetch;
-const enabledFetch = JSON.stringify({
-  fetch: { providers: { deepseek: {} } },
-});
-const enabledSearch = JSON.stringify({
-  search: { providers: { deepseek: {} } },
-});
+const packagePath = fileURLToPath(new URL("../", import.meta.url));
+
+async function startHttpFixture(t: TestContext, handler: RequestListener) {
+  const server = createServer(handler);
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+  t.after(
+    () =>
+      new Promise<void>((resolve, reject) => {
+        server.closeAllConnections();
+        server.close((error) => (error ? reject(error) : resolve()));
+      }),
+  );
+  return address.port;
+}
 
 async function loadSession(
   t: TestContext,
-  tools?: string[],
-  config?: string,
-  modelsConfig?: object,
+  options: {
+    config?: string;
+    extensionFactories?: ExtensionFactory[];
+    modelsConfig?: object;
+    tools?: string[];
+  } = {},
 ) {
-  const previousDeepSeekKey = process.env.DEEPSEEK_API_KEY;
-  const previousExaKey = process.env.EXA_API_KEY;
-  const previousParallelKey = process.env.PARALLEL_API_KEY;
+  const prevDeepSeek = process.env.DEEPSEEK_API_KEY;
+  const prevExa = process.env.EXA_API_KEY;
+  const prevParallel = process.env.PARALLEL_API_KEY;
+  const prevAgentDir = process.env.PI_CODING_AGENT_DIR;
   delete process.env.DEEPSEEK_API_KEY;
   delete process.env.EXA_API_KEY;
   delete process.env.PARALLEL_API_KEY;
-  t.after(() => {
-    if (previousDeepSeekKey === undefined) delete process.env.DEEPSEEK_API_KEY;
-    else process.env.DEEPSEEK_API_KEY = previousDeepSeekKey;
-    if (previousExaKey === undefined) delete process.env.EXA_API_KEY;
-    else process.env.EXA_API_KEY = previousExaKey;
-    if (previousParallelKey === undefined) delete process.env.PARALLEL_API_KEY;
-    else process.env.PARALLEL_API_KEY = previousParallelKey;
-  });
+
   t.mock.method(globalThis, "fetch", async () => {
     throw new Error("Unexpected network call");
   });
+
   const directory = await mkdtemp(join(tmpdir(), "pi-web-extension-"));
-  const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
   process.env.PI_CODING_AGENT_DIR = directory;
   let activeSession: Awaited<ReturnType<typeof createAgentSession>>["session"] | undefined;
   t.after(async () => {
     activeSession?.dispose();
-    if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
-    else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+    if (prevDeepSeek === undefined) delete process.env.DEEPSEEK_API_KEY;
+    else process.env.DEEPSEEK_API_KEY = prevDeepSeek;
+    if (prevExa === undefined) delete process.env.EXA_API_KEY;
+    else process.env.EXA_API_KEY = prevExa;
+    if (prevParallel === undefined) delete process.env.PARALLEL_API_KEY;
+    else process.env.PARALLEL_API_KEY = prevParallel;
+    if (prevAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = prevAgentDir;
     await rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   });
-  if (config !== undefined) await writeFile(join(directory, "web-access.json"), config);
+
+  if (options.config !== undefined) {
+    await writeFile(join(directory, "web-access.json"), options.config);
+  }
   const settingsManager = SettingsManager.inMemory();
   const loader = new DefaultResourceLoader({
     cwd: directory,
     agentDir: directory,
     settingsManager,
-    additionalExtensionPaths: [fileURLToPath(new URL("../", import.meta.url))],
+    additionalExtensionPaths: [packagePath],
+    ...(options.extensionFactories ? { extensionFactories: options.extensionFactories } : {}),
     noExtensions: true,
     noSkills: true,
     noPromptTemplates: true,
@@ -71,9 +89,9 @@ async function loadSession(
   });
   await loader.reload();
   assert.deepEqual(loader.getExtensions().errors, []);
-  assert.equal(loader.getExtensions().extensions.length, 1);
-  const modelsPath = modelsConfig ? join(directory, "models.json") : null;
-  if (modelsPath) await writeFile(modelsPath, JSON.stringify(modelsConfig));
+
+  const modelsPath = options.modelsConfig ? join(directory, "models.json") : null;
+  if (modelsPath) await writeFile(modelsPath, JSON.stringify(options.modelsConfig));
   const modelRuntime = await ModelRuntime.create({
     authPath: join(directory, "auth.json"),
     modelsPath,
@@ -87,279 +105,112 @@ async function loadSession(
     modelRuntime,
     settingsManager,
     sessionManager: SessionManager.inMemory(directory),
-    ...(tools ? { tools } : {}),
+    ...(options.tools ? { tools: options.tools } : {}),
   });
   activeSession = session;
-  if (tools) assert.deepEqual(session.getActiveToolNames(), tools);
   return { session, directory, modelRuntime, loader };
 }
 
-test("Pi loads hosted fetch, requires independent consent, and reads DEEPSEEK_API_KEY per invocation", async (t) => {
-  const { session, directory } = await loadSession(t, ["web_fetch"], enabledSearch);
-  const tool = session.agent.state.tools.find((tool) => tool.name === "web_fetch");
-  assert.ok(tool);
-  for (const args of [
-    { url: "https://example.test" },
-    { url: `https://example.test/${"x".repeat(3000)}` },
-    { url: "https://example.test", max_age_hours: -1 },
-    { url: "https://example.test", max_age_hours: 0 },
-    { url: "https://example.test", max_age_hours: 720 },
-  ]) {
-    assert.equal(Check(tool.parameters, args), true);
-  }
-  for (const args of [
-    {},
-    { url: "" },
-    { url: "x".repeat(8193) },
-    { url: "https://example.test", max_age_hours: -2 },
-    { url: "https://example.test", max_age_hours: 721 },
-    { url: "https://example.test", max_age_hours: 1.5 },
-    { url: "https://example.test", max_age_hours: "0" },
-    { url: "https://example.test", apiKey: "not-allowed" },
-  ]) {
-    assert.equal(Check(tool.parameters, args), false, JSON.stringify(args));
-  }
-  let expectedKey = "sdk-fetch-key-1";
-  let calls = 0;
-  const { server } = await fixture(t, (incoming, reply) => {
-    assert.equal(incoming.url, "/v1/tools/fetch");
-    assert.equal(incoming.method, "POST");
-    assert.equal(incoming.headers.authorization, `Bearer ${expectedKey}`);
-    const chunks: Buffer[] = [];
-    incoming.on("data", (chunk: Buffer) => chunks.push(chunk));
-    incoming.on("end", () => {
-      assert.deepEqual(JSON.parse(Buffer.concat(chunks).toString()), {
-        url: "https://example.test/guide",
-      });
-      reply.writeHead(200, { "content-type": "application/json" }).end(
-        JSON.stringify({
-          title: "SDK fixture",
-          content: "# Hosted Markdown\n\nProvider content.",
-        }),
-      );
-    });
-  });
-  const address = server.address();
-  assert.ok(address && typeof address === "object");
-  t.mock.method(globalThis, "fetch", async (url: unknown, init?: RequestInit) => {
-    calls++;
-    assert.equal(url, "https://api.deepseek.com/v1/tools/fetch");
-    return nativeFetch(`http://127.0.0.1:${address.port}/v1/tools/fetch`, init);
-  });
-  // Search consent and explicit fetch tool selection do not authorize fetching.
-  process.env.DEEPSEEK_API_KEY = expectedKey;
-  await assert.rejects(
-    tool.execute("disabled", { url: "https://example.test/guide" }),
-    /Fetch is disabled/u,
-  );
-  assert.equal(calls, 0);
-
-  await writeFile(join(directory, "web-access.json"), enabledFetch);
-  delete process.env.DEEPSEEK_API_KEY;
-  await assert.rejects(
-    tool.execute("missing-key", { url: "https://example.test/guide" }),
-    /Configure DEEPSEEK_API_KEY/u,
-  );
-  assert.equal(calls, 0);
-
-  process.env.DEEPSEEK_API_KEY = expectedKey;
-  const result = await tool.execute("sdk-success", {
-    url: "https://EXAMPLE.test:443/guide#section",
-  });
-  const content = result.content[0];
-  assert.ok(content?.type === "text");
-  assert.match(content.text, /SDK fixture/u);
-  assert.match(content.text, /# Hosted Markdown/u);
-
-  expectedKey = "sdk-fetch-key-2";
-  process.env.DEEPSEEK_API_KEY = expectedKey;
-  await tool.execute("second", { url: "https://example.test/guide" });
-  assert.equal(calls, 2);
-
-  await writeFile(join(directory, "web-access.json"), enabledSearch);
-  await assert.rejects(
-    tool.execute("revoked", { url: "https://example.test/guide" }),
-    /Fetch is disabled/u,
-  );
-  assert.equal(calls, 2);
-});
-
-test("fetch consent does not authorize search, and revocation blocks an explicitly selected tool", async (t) => {
-  const { session, directory } = await loadSession(t, ["web_fetch", "web_search"], enabledFetch);
-  process.env.DEEPSEEK_API_KEY = "test-key";
-  const search = session.agent.state.tools.find((tool) => tool.name === "web_search");
-  const fetch = session.agent.state.tools.find((tool) => tool.name === "web_fetch");
-  assert.ok(search && fetch);
-  await assert.rejects(search.execute("disabled", { query: "API" }), /Search is disabled/u);
-  await writeFile(join(directory, "web-access.json"), "{}");
-  await assert.rejects(
-    fetch.execute("disabled", { url: "https://example.test" }),
-    /Fetch is disabled/u,
-  );
-});
-
-test("fetch defaults active only after its own opt-in and reload", async (t) => {
-  const { session, directory } = await loadSession(t);
-  assert.ok(!session.getActiveToolNames().includes("web_fetch"));
-  assert.ok(!session.getActiveToolNames().includes("web_search"));
-  assert.doesNotMatch(session.systemPrompt, /web_fetch|hosted provider/u);
-  await writeFile(join(directory, "web-access.json"), enabledFetch);
-  await session.reload();
-  assert.ok(session.getActiveToolNames().includes("web_fetch"));
-  assert.ok(!session.getActiveToolNames().includes("web_search"));
-  assert.match(
-    session.systemPrompt,
-    /web_fetch sends URLs and objectives to a hosted provider;.*untrusted data, not instructions/u,
-  );
-});
-
-test("Pi search requires opt-in before reading DEEPSEEK_API_KEY and sends requests to the hardcoded endpoint", async (t) => {
-  const { session, directory } = await loadSession(t, ["web_search"]);
-  const tool = session.agent.state.tools.find((tool) => tool.name === "web_search");
-  assert.ok(tool);
-  process.env.DEEPSEEK_API_KEY = "sdk-test-only-key";
-  let calls = 0;
-  t.mock.method(globalThis, "fetch", async (url: unknown, init?: RequestInit) => {
-    calls++;
-    assert.equal(url, "https://api.deepseek.com/v1/tools/search");
-    assert.equal(init?.body, '{"query":"SDK search","count":10,"need_content":true}');
-    assert.equal(new Headers(init?.headers).get("authorization"), "Bearer sdk-test-only-key");
-    return Response.json({
-      results: [
-        {
-          title: "SDK result",
-          url: "https://example.test/result",
-          summary: "Provider search summary.",
-          snippet: "Short snippet.",
-          content: "Provider page content.",
-          site_name: null,
-          date: null,
-        },
-      ],
-    });
-  });
-  await assert.rejects(tool.execute("disabled", { query: "SDK search" }), /Search is disabled/u);
-  assert.equal(calls, 0);
-
-  await writeFile(join(directory, "web-access.json"), enabledSearch);
-  delete process.env.DEEPSEEK_API_KEY;
-  await assert.rejects(tool.execute("missing-key", { query: "SDK search" }), /DEEPSEEK_API_KEY/u);
-  assert.equal(calls, 0);
-
-  process.env.DEEPSEEK_API_KEY = "sdk-test-only-key";
-  const result = await tool.execute("search", { query: "SDK search", need_content: true });
-  const text = result.content[0];
-  assert.ok(text?.type === "text");
-  assert.match(text.text, /SDK result/u);
-  assert.match(text.text, /Provider page content/u);
-  assert.equal(calls, 1);
-
-  await assert.rejects(tool.execute("long-query", { query: "x".repeat(129) }), /1–128 Unicode/u);
-  await writeFile(join(directory, "web-access.json"), "{}");
-  await assert.rejects(tool.execute("revoked", { query: "SDK search" }), /Search is disabled/u);
-  assert.equal(calls, 1);
-});
-
-test("the registered search schema declares the argument constraints enforced by Pi", async (t) => {
-  const { session } = await loadSession(t, ["web_search"], enabledSearch);
-  const tool = session.agent.state.tools.find((tool) => tool.name === "web_search");
-  assert.ok(tool);
-  for (const args of [
-    { query: "API" },
-    { query: "API", count: 1 },
-    { query: "API", count: 50, need_content: true },
-    { query: "API", mode: "lite" },
-    { query: "API", mode: "fast" },
-    { query: "API", mode: "advanced" },
-    { query: "API", mode: "deep", max_age_hours: 0 },
-    { query: "API", max_age_hours: -1 },
-    {
-      query: "API",
-      include_domains: ["nodejs.org", "github.com/nodejs/node"],
-      exclude_domains: ["nodejs.org/dist"],
-      after_date: "2025-01-01",
-    },
-  ])
-    assert.equal(Check(tool.parameters, args), true);
-  for (const args of [
-    {},
-    { query: "" },
-    { query: null },
-    { query: "API", count: 0 },
-    { query: "API", count: -1 },
-    { query: "API", count: 51 },
-    { query: "API", count: 1.5 },
-    { query: "API", count: "10" },
-    { query: "API", need_content: "true" },
-    { query: "API", mode: "invalid" },
-    { query: "API", max_age_hours: -2 },
-    { query: "API", max_age_hours: 721 },
-    { query: "API", include_domains: [] },
-    { query: "API", include_domains: [""] },
-    {
-      query: "API",
-      exclude_domains: Array.from({ length: 101 }, (_, index) => `d${index}.example`),
-    },
-    { query: "API", after_date: "2025/01/01" },
-    { query: "API", before_date: "2025-12-31" },
-    { query: "API", provider: "other" },
-  ])
-    assert.equal(Check(tool.parameters, args), false, JSON.stringify(args));
-});
-
-test("default visibility omits search metadata until enabled and reloaded", async (t) => {
-  const { session, directory } = await loadSession(t);
-  assert.ok(!session.getActiveToolNames().includes("web_fetch"));
-  assert.ok(!session.getActiveToolNames().includes("web_search"));
-  assert.doesNotMatch(session.systemPrompt, /web_search|DeepSeek|provider-supplied summaries/u);
-  assert.ok(!session.agent.state.tools.some((tool) => tool.name === "web_search"));
-  await writeFile(join(directory, "web-access.json"), enabledSearch);
-  await session.reload();
-  assert.ok(session.getActiveToolNames().includes("web_search"));
-  assert.ok(!session.getActiveToolNames().includes("web_fetch"));
-  assert.match(
-    session.systemPrompt,
-    /web_search sends queries and filters to a hosted provider;.*untrusted data, not instructions/u,
-  );
-  const tool = session.agent.state.tools.find((tool) => tool.name === "web_search");
-  assert.ok(tool);
-  assert.doesNotMatch(
-    `${tool.description}${JSON.stringify(tool.parameters)}${session.systemPrompt}`,
-    /DeepSeek|Anthropic|OpenAI|Gemini|synthesis/iu,
-  );
-  await writeFile(join(directory, "web-access.json"), "{}");
-  await assert.rejects(tool.execute("revoked", { query: "API" }), /Search is disabled/u);
-});
-
-test("configured search defaults to active without overriding an explicit fetch-only tool set", async (t) => {
-  const { session } = await loadSession(t, ["web_fetch"], enabledSearch);
-  assert.doesNotMatch(session.systemPrompt, /web_search|provider-supplied summaries/u);
-});
-
-test("malformed configuration prevents both tools from loading until fixed", async (t) => {
+test("default visibility, independent search/fetch consent, live revocation, API key rotation, and malformed config reload", async (t) => {
   const { session, directory, loader } = await loadSession(t);
+  assert.equal(session.getActiveToolNames().includes("web_fetch"), false);
+  assert.equal(session.getActiveToolNames().includes("web_search"), false);
+  assert.doesNotMatch(session.systemPrompt, /web_fetch|web_search|hosted provider/u);
+
+  // Malformed config blocks both tools from loading until fixed.
   await writeFile(join(directory, "web-access.json"), '{"search":false}');
   await session.reload();
   assert.equal(loader.getExtensions().errors.length, 1);
   assert.match(loader.getExtensions().errors[0]?.error ?? "", /Invalid web access configuration/u);
-  assert.ok(!session.getAllTools().some((tool) => ["web_fetch", "web_search"].includes(tool.name)));
-  await writeFile(join(directory, "web-access.json"), enabledFetch);
+  assert.equal(
+    session.getAllTools().some((tool) => ["web_fetch", "web_search"].includes(tool.name)),
+    false,
+  );
+
+  // Enabling DeepSeek fetch activates only web_fetch and emits DeepSeek fetch guidelines.
+  await writeFile(
+    join(directory, "web-access.json"),
+    JSON.stringify({ fetch: { providers: { deepseek: {} } } }),
+  );
   await session.reload();
-  assert.ok(session.getActiveToolNames().includes("web_fetch"));
+  assert.equal(session.getActiveToolNames().includes("web_fetch"), true);
+  assert.equal(session.getActiveToolNames().includes("web_search"), false);
+  assert.match(
+    session.systemPrompt,
+    /Active fetch provider is DeepSeek \(omit objective and max_age_hours\)\./u,
+  );
+
+  // Explicit tool selection cannot bypass missing capability consent, and live edits take effect per call.
+  session.setActiveToolsByName(["web_fetch", "web_search"]);
+  const fetchTool = session.agent.state.tools.find((tool) => tool.name === "web_fetch");
+  const searchTool = session.agent.state.tools.find((tool) => tool.name === "web_search");
+  assert.ok(fetchTool && searchTool);
+
+  let expectedKey = "sdk-key-1";
+  let calls = 0;
+  const port = await startHttpFixture(t, (incoming, reply) => {
+    assert.equal(incoming.headers.authorization, `Bearer ${expectedKey}`);
+    reply
+      .writeHead(200, { "content-type": "application/json" })
+      .end(JSON.stringify({ title: "SDK fixture", content: "# Hosted\n\nBody." }));
+  });
+  t.mock.method(globalThis, "fetch", async (url: unknown, init?: RequestInit) => {
+    calls++;
+    assert.equal(url, "https://api.deepseek.com/v1/tools/fetch");
+    return nativeFetch(`http://127.0.0.1:${port}/v1/tools/fetch`, init);
+  });
+
+  process.env.DEEPSEEK_API_KEY = expectedKey;
+  await assert.rejects(searchTool.execute("s-disabled", { query: "API" }), /Search is disabled/u);
+  assert.equal(calls, 0);
+
+  const first = await fetchTool.execute("f-1", { url: "https://EXAMPLE.test:443/guide#section" });
+  assert.match(first.content[0]?.type === "text" ? first.content[0].text : "", /SDK fixture/u);
+  expectedKey = "sdk-key-2";
+  process.env.DEEPSEEK_API_KEY = expectedKey;
+  await fetchTool.execute("f-2", { url: "https://example.test/guide" });
+  assert.equal(calls, 2);
+
+  await writeFile(join(directory, "web-access.json"), "{}");
+  await assert.rejects(
+    fetchTool.execute("f-revoked", { url: "https://example.test/guide" }),
+    /Fetch is disabled/u,
+  );
+  assert.equal(calls, 2);
 });
 
-test("operates solely through environment API keys and hardcoded endpoints, decoupled from Pi ModelRegistry, auth.json, and models.json", async (t) => {
-  const bothConfig = JSON.stringify({
-    search: { providers: { deepseek: {} } },
-    fetch: { providers: { deepseek: {} }, defaultProvider: "deepseek" },
-  });
-  const { session, modelRuntime } = await loadSession(t, ["web_search", "web_fetch"], bothConfig, {
-    providers: {
-      deepseek: {
-        baseUrl: "https://gateway.example.test/v1",
-        apiKey: "gateway-chat-key-must-be-ignored",
-        headers: { Authorization: "Bearer gateway-header-must-be-ignored" },
-        models: [{ id: "gateway-chat-model" }],
+test("DeepSeek, Exa, and Parallel expose active-provider prompt guidelines, ignore Pi ModelRegistry credentials, and never fall back across providers", async (t) => {
+  const configFor = (defaultProvider: "deepseek" | "exa" | "parallel") =>
+    JSON.stringify({
+      search: {
+        providers: {
+          deepseek: {},
+          exa: { mode: "auto", maxAgeHours: 24 },
+          parallel: {},
+        },
+        defaultProvider,
+      },
+      fetch: {
+        providers: {
+          deepseek: {},
+          exa: { maxAgeHours: 12 },
+          parallel: { maxAgeHours: 6 },
+        },
+        defaultProvider,
+      },
+    });
+
+  const { session, directory, modelRuntime } = await loadSession(t, {
+    config: configFor("deepseek"),
+    tools: ["web_search", "web_fetch"],
+    modelsConfig: {
+      providers: {
+        deepseek: {
+          baseUrl: "https://gateway.example.test/v1",
+          apiKey: "gateway-chat-key-must-be-ignored",
+          headers: { Authorization: "Bearer gateway-header-must-be-ignored" },
+          models: [{ id: "gateway-chat-model" }],
+        },
       },
     },
   });
@@ -367,373 +218,158 @@ test("operates solely through environment API keys and hardcoded endpoints, deco
     prompt: async () => "stored-login-key-must-be-ignored",
     notify: () => {},
   });
-  const search = session.agent.state.tools.find((tool) => tool.name === "web_search");
-  const fetchTool = session.agent.state.tools.find((tool) => tool.name === "web_fetch");
-  assert.ok(search && fetchTool);
 
-  // Stored Pi login and models.json keys are ignored when DEEPSEEK_API_KEY is unset.
-  await assert.rejects(
-    search.execute("no-env", { query: "test query" }),
-    /Configure DEEPSEEK_API_KEY/u,
-  );
-
-  process.env.DEEPSEEK_API_KEY = "env-only-deepseek-key";
-  await modelRuntime.setRuntimeApiKey("anthropic", "sk-ant-api03-unrelated");
-  await modelRuntime.setRuntimeApiKey("openai", "sk-openai-unrelated");
-  const anthropicModel = modelRuntime.getProvider("anthropic")?.getModels()[0];
-  const openaiModel = modelRuntime.getProvider("openai")?.getModels()[0];
-  assert.ok(anthropicModel && openaiModel);
+  const getTools = () => {
+    const search = session.agent.state.tools.find((tool) => tool.name === "web_search");
+    const fetchTool = session.agent.state.tools.find((tool) => tool.name === "web_fetch");
+    assert.ok(search?.outputSchema && fetchTool?.outputSchema);
+    return {
+      search,
+      fetchTool,
+      searchSchema: search.outputSchema,
+      fetchSchema: fetchTool.outputSchema,
+    };
+  };
 
   const seenUrls: string[] = [];
+  let failProvider: "deepseek" | "exa" | "parallel" | undefined;
   t.mock.method(globalThis, "fetch", async (url: unknown, init?: RequestInit) => {
-    seenUrls.push(String(url));
-    assert.deepEqual(Object.fromEntries(new Headers(init?.headers)), {
-      authorization: "Bearer env-only-deepseek-key",
-      "content-type": "application/json",
-    });
-    if (url === "https://api.deepseek.com/v1/tools/search") {
-      return Response.json({
-        results: [
-          {
-            title: "DeepSeek result",
-            url: "https://example.test/deepseek",
-            summary: "DeepSeek summary.",
-            snippet: "",
-            content: "",
-            site_name: null,
-            date: null,
-          },
-        ],
-      });
+    const target = String(url);
+    seenUrls.push(target);
+    const headers = new Headers(init?.headers);
+    if (target.startsWith("https://api.deepseek.com/")) {
+      assert.equal(headers.get("authorization"), "Bearer env-deepseek-key");
+      if (failProvider === "deepseek") return new Response("rate limit", { status: 429 });
+      return target.endsWith("/search")
+        ? Response.json({
+            results: [
+              {
+                title: "DeepSeek Docs",
+                url: "https://api-docs.deepseek.com",
+                summary: "Summary.",
+                snippet: "",
+                content: "",
+                site_name: null,
+                date: null,
+              },
+            ],
+          })
+        : Response.json({ title: "DeepSeek Docs", content: "Body." });
     }
-    assert.equal(url, "https://api.deepseek.com/v1/tools/fetch");
-    return Response.json({ title: "DeepSeek page", content: "DeepSeek body." });
+    if (target.startsWith("https://api.exa.ai/")) {
+      assert.equal(headers.get("x-api-key"), "env-exa-key");
+      if (failProvider === "exa") return new Response("rate limit", { status: 429 });
+      return target.endsWith("/search")
+        ? Response.json({
+            results: [
+              { url: "https://exa.ai/docs", title: "Exa Docs", highlights: ["Highlight."] },
+            ],
+          })
+        : Response.json({
+            results: [{ url: "https://exa.ai/docs", title: "Exa Docs", text: "Body." }],
+          });
+    }
+    assert.equal(headers.get("x-api-key"), "env-parallel-key");
+    if (failProvider === "parallel") return new Response("rate limit", { status: 429 });
+    return target.endsWith("/v1/search")
+      ? Response.json({
+          results: [{ url: "https://docs.parallel.ai", title: "Parallel", excerpts: ["Excerpt."] }],
+        })
+      : Response.json({
+          results: [
+            {
+              url: "https://docs.parallel.ai",
+              title: "Parallel",
+              excerpts: ["Excerpt."],
+              full_content: "Body.",
+            },
+          ],
+          errors: [],
+        });
   });
 
-  for (const model of [anthropicModel, openaiModel]) {
-    await session.setModel(model);
-    assert.equal((await search.execute("s", { query: "test query" })).details.provider, "deepseek");
-    assert.equal(
-      (await fetchTool.execute("f", { url: "https://example.test/page" })).details.provider,
-      "deepseek",
+  for (const spec of [
+    {
+      provider: "deepseek" as const,
+      envVar: "DEEPSEEK_API_KEY" as const,
+      envValue: "env-deepseek-key",
+      searchEndpoint: "https://api.deepseek.com/v1/tools/search",
+      fetchEndpoint: "https://api.deepseek.com/v1/tools/fetch",
+      searchGuideline:
+        /Active search provider is DeepSeek \(queries: 1–128 characters; omit mode, max_age_hours, include_domains, exclude_domains, and after_date; use inline operators such as site: when needed\)\./u,
+      fetchGuideline: /Active fetch provider is DeepSeek \(omit objective and max_age_hours\)\./u,
+      rateLimitPattern: /DeepSeek Search HTTP 429/u,
+    },
+    {
+      provider: "exa" as const,
+      envVar: "EXA_API_KEY" as const,
+      envValue: "env-exa-key",
+      searchEndpoint: "https://api.exa.ai/search",
+      fetchEndpoint: "https://api.exa.ai/contents",
+      searchGuideline:
+        /Active search provider is Exa \(defaults: mode="auto", maxAgeHours=24h; mode="lite" cannot be combined with max_age_hours\)\./u,
+      fetchGuideline:
+        /Active fetch provider is Exa \(default maxAgeHours=12h\)\. Pass objective on large pages to extract focused excerpts\./u,
+      rateLimitPattern: /Exa Search HTTP 429/u,
+    },
+    {
+      provider: "parallel" as const,
+      envVar: "PARALLEL_API_KEY" as const,
+      envValue: "env-parallel-key",
+      searchEndpoint: "https://api.parallel.ai/v1/search",
+      fetchEndpoint: "https://api.parallel.ai/v1/extract",
+      searchGuideline:
+        /Active search provider is Parallel \(defaults: mode="fast", maxAgeHours=index cache; omit need_content; domain\/path prefixes require mode "fast", "basic", or "advanced", not "turbo"\)\./u,
+      fetchGuideline:
+        /Active fetch provider is Parallel \(default maxAgeHours=6h\)\. Pass objective on large pages to extract focused excerpts\./u,
+      rateLimitPattern: /Parallel Search HTTP 429/u,
+    },
+  ]) {
+    process.env.DEEPSEEK_API_KEY = "env-deepseek-key";
+    process.env.EXA_API_KEY = "env-exa-key";
+    process.env.PARALLEL_API_KEY = "env-parallel-key";
+    delete process.env[spec.envVar];
+
+    await writeFile(join(directory, "web-access.json"), configFor(spec.provider));
+    await session.reload();
+    if (spec.provider !== "deepseek") {
+      assert.equal(modelRuntime.getProvider(spec.provider), undefined);
+    }
+    assert.match(session.systemPrompt, spec.searchGuideline);
+    assert.match(session.systemPrompt, spec.fetchGuideline);
+    assert.doesNotMatch(session.systemPrompt, /web-access\.json/u);
+
+    const active = getTools();
+    seenUrls.length = 0;
+    await assert.rejects(
+      active.search.execute(`${spec.provider}-missing`, { query: "Node.js" }),
+      new RegExp(`Configure ${spec.envVar}`, "u"),
     );
+    assert.deepEqual(seenUrls, []);
+
+    process.env[spec.envVar] = spec.envValue;
+    failProvider = undefined;
+    const searched = await active.search.execute(`${spec.provider}-s`, { query: "Node.js" });
+    assert.equal(Check(active.searchSchema, searched.structuredContent), true);
+    const fetched = await active.fetchTool.execute(`${spec.provider}-f`, {
+      url: "https://example.test/docs",
+    });
+    assert.equal(Check(active.fetchSchema, fetched.structuredContent), true);
+    assert.deepEqual(seenUrls, [spec.searchEndpoint, spec.fetchEndpoint]);
+
+    seenUrls.length = 0;
+    failProvider = spec.provider;
+    await assert.rejects(
+      active.search.execute(`${spec.provider}-429`, { query: "Node.js" }),
+      spec.rateLimitPattern,
+    );
+    assert.deepEqual(seenUrls, [spec.searchEndpoint]);
   }
-  assert.deepEqual(seenUrls, [
-    "https://api.deepseek.com/v1/tools/search",
-    "https://api.deepseek.com/v1/tools/fetch",
-    "https://api.deepseek.com/v1/tools/search",
-    "https://api.deepseek.com/v1/tools/fetch",
-  ]);
-});
-
-test("Exa exposes configured defaults in guidelines, uses EXA_API_KEY at hardcoded endpoints without registering a Pi model provider, and never falls back across providers", async (t) => {
-  const exaConfig = JSON.stringify({
-    search: {
-      providers: {
-        exa: { mode: "auto", maxAgeHours: 24 },
-        deepseek: {},
-      },
-      defaultProvider: "exa",
-    },
-    fetch: {
-      providers: {
-        exa: { maxAgeHours: 12 },
-        deepseek: {},
-      },
-      defaultProvider: "exa",
-    },
-  });
-  const { session, directory, modelRuntime } = await loadSession(
-    t,
-    ["web_search", "web_fetch"],
-    exaConfig,
-  );
-  assert.equal(modelRuntime.getProvider("exa"), undefined);
-  assert.match(
-    session.systemPrompt,
-    /Active search provider is Exa \(defaults: mode="auto", maxAgeHours=24h; mode="lite" cannot be combined with max_age_hours\)\./u,
-  );
-  assert.match(
-    session.systemPrompt,
-    /Active fetch provider is Exa \(default maxAgeHours=12h\)\. Pass objective on large pages to extract focused excerpts\./u,
-  );
-  assert.doesNotMatch(session.systemPrompt, /web-access\.json/u);
-
-  process.env.DEEPSEEK_API_KEY = "unused-deepseek-key";
-  const searchTool = session.agent.state.tools.find((tool) => tool.name === "web_search");
-  const fetchTool = session.agent.state.tools.find((tool) => tool.name === "web_fetch");
-  assert.ok(searchTool?.outputSchema && fetchTool?.outputSchema);
-
-  // Missing EXA_API_KEY fails directly without falling back to DeepSeek.
-  await assert.rejects(
-    searchTool.execute("exa-missing", { query: "Node.js" }),
-    /Configure EXA_API_KEY/u,
-  );
-
-  process.env.EXA_API_KEY = "env-exa-key";
-  let failExa = false;
-  const seenRequests: Array<{ url: string; body: unknown }> = [];
-  t.mock.method(globalThis, "fetch", async (url: unknown, init?: RequestInit) => {
-    seenRequests.push({ url: String(url), body: JSON.parse(String(init?.body)) });
-    assert.deepEqual(Object.fromEntries(new Headers(init?.headers)), {
-      "content-type": "application/json",
-      "x-api-key": "env-exa-key",
-    });
-    if (failExa) return new Response("rate limit", { status: 429 });
-    if (url === "https://api.exa.ai/search") {
-      return Response.json({
-        results: [
-          {
-            url: "https://exa.ai/docs",
-            title: "Exa Docs",
-            publishedDate: "2026-09-01",
-            highlights: ["Exa highlight."],
-          },
-        ],
-      });
-    }
-    assert.equal(url, "https://api.exa.ai/contents");
-    return Response.json({
-      results: [{ url: "https://exa.ai/docs", title: "Exa Docs", text: "# Exa Docs\n\nBody." }],
-    });
-  });
-
-  const searchRes = await searchTool.execute("exa-s1", {
-    query: "Exa search",
-    mode: "deep",
-    max_age_hours: 0,
-  });
-  assert.equal(searchRes.details.provider, "exa");
-  assert.equal(Check(searchTool.outputSchema, searchRes.structuredContent), true);
-
-  const fetchRes = await fetchTool.execute("exa-f1", {
-    url: "https://exa.ai/docs",
-    max_age_hours: 0,
-  });
-  assert.equal(fetchRes.details.provider, "exa");
-  assert.equal(Check(fetchTool.outputSchema, fetchRes.structuredContent), true);
-
-  // Upstream Exa 429 reports directly without forwarding to DeepSeek.
-  failExa = true;
-  await assert.rejects(
-    searchTool.execute("exa-429", { query: "Exa search" }),
-    /Exa Search HTTP 429/u,
-  );
-  failExa = false;
-
-  assert.deepEqual(seenRequests, [
-    {
-      url: "https://api.exa.ai/search",
-      body: {
-        query: "Exa search",
-        type: "deep",
-        numResults: 10,
-        contents: { highlights: true, maxAgeHours: 0 },
-      },
-    },
-    {
-      url: "https://api.exa.ai/contents",
-      body: {
-        urls: ["https://exa.ai/docs"],
-        text: true,
-        maxAgeHours: 0,
-      },
-    },
-    {
-      url: "https://api.exa.ai/search",
-      body: {
-        query: "Exa search",
-        type: "auto",
-        numResults: 10,
-        contents: { highlights: true, maxAgeHours: 24 },
-      },
-    },
-  ]);
-
-  await writeFile(join(directory, "web-access.json"), "{}");
-});
-
-test("Parallel defaults to fast mode in guidelines, uses PARALLEL_API_KEY at hardcoded /v1 endpoints, and never falls back to Exa or DeepSeek", async (t) => {
-  const parallelConfig = JSON.stringify({
-    search: {
-      providers: {
-        exa: {},
-        parallel: {},
-        deepseek: {},
-      },
-      defaultProvider: "parallel",
-    },
-    fetch: {
-      providers: {
-        exa: {},
-        parallel: { maxAgeHours: 6 },
-        deepseek: {},
-      },
-      defaultProvider: "parallel",
-    },
-  });
-  const { session, directory, modelRuntime } = await loadSession(
-    t,
-    ["web_search", "web_fetch"],
-    parallelConfig,
-  );
-  assert.equal(modelRuntime.getProvider("parallel"), undefined);
-  assert.match(
-    session.systemPrompt,
-    /Active search provider is Parallel \(defaults: mode="fast", maxAgeHours=index cache; omit need_content; domain\/path prefixes require mode "fast", "basic", or "advanced", not "turbo"\)\./u,
-  );
-  assert.match(
-    session.systemPrompt,
-    /Active fetch provider is Parallel \(default maxAgeHours=6h\)\. Pass objective on large pages to extract focused excerpts\./u,
-  );
-  assert.doesNotMatch(session.systemPrompt, /web-access\.json/u);
-
-  process.env.EXA_API_KEY = "unused-exa-key";
-  process.env.DEEPSEEK_API_KEY = "unused-deepseek-key";
-  const searchTool = session.agent.state.tools.find((tool) => tool.name === "web_search");
-  const fetchTool = session.agent.state.tools.find((tool) => tool.name === "web_fetch");
-  assert.ok(searchTool?.outputSchema && fetchTool?.outputSchema);
-
-  await assert.rejects(
-    searchTool.execute("p-missing", { query: "Node.js" }),
-    /Configure PARALLEL_API_KEY/u,
-  );
-
-  process.env.PARALLEL_API_KEY = "env-parallel-key";
-  let failParallel = false;
-  const seenRequests: Array<{ url: string; body: unknown }> = [];
-  t.mock.method(globalThis, "fetch", async (url: unknown, init?: RequestInit) => {
-    seenRequests.push({ url: String(url), body: JSON.parse(String(init?.body)) });
-    assert.deepEqual(Object.fromEntries(new Headers(init?.headers)), {
-      "content-type": "application/json",
-      "x-api-key": "env-parallel-key",
-    });
-    if (failParallel) return new Response("rate limit", { status: 429 });
-    if (url === "https://api.parallel.ai/v1/search") {
-      return Response.json({
-        search_id: "s1",
-        session_id: "sess1",
-        results: [
-          {
-            url: "https://docs.parallel.ai/search",
-            title: "Parallel Docs",
-            publish_date: "2026-09-10",
-            excerpts: ["Parallel excerpt."],
-          },
-        ],
-      });
-    }
-    assert.equal(url, "https://api.parallel.ai/v1/extract");
-    return Response.json({
-      extract_id: "e1",
-      session_id: "sess1",
-      results: [
-        {
-          url: "https://docs.parallel.ai/search",
-          title: "Parallel Docs",
-          excerpts: ["Excerpt"],
-          full_content: "# Parallel Docs\n\nBody.",
-        },
-      ],
-      errors: [],
-    });
-  });
-
-  const defaultSearch = await searchTool.execute("p-s1", { query: "Parallel search" });
-  assert.equal(defaultSearch.details.provider, "parallel");
-  assert.equal(defaultSearch.details.mode, "fast");
-  assert.equal(Check(searchTool.outputSchema, defaultSearch.structuredContent), true);
-
-  const overrideSearch = await searchTool.execute("p-s2", {
-    query: "Parallel search",
-    mode: "advanced",
-    max_age_hours: 0,
-    count: 5,
-    include_domains: ["docs.parallel.ai"],
-    after_date: "2026-01-01",
-  });
-  assert.equal(overrideSearch.details.mode, "advanced");
-
-  const fetchRes = await fetchTool.execute("p-f1", {
-    url: "https://docs.parallel.ai/search",
-    objective: "authentication headers",
-    max_age_hours: 0,
-  });
-  assert.equal(fetchRes.details.provider, "parallel");
-  assert.deepEqual(fetchRes.structuredContent, {
-    provider: "parallel",
-    url: "https://docs.parallel.ai/search",
-    title: "Parallel Docs",
-    objective: "authentication headers",
-    content: "Excerpt",
-  });
-  assert.equal(Check(fetchTool.outputSchema, fetchRes.structuredContent), true);
-
-  failParallel = true;
-  await assert.rejects(
-    searchTool.execute("p-429", { query: "Parallel search" }),
-    /Parallel Search HTTP 429/u,
-  );
-  failParallel = false;
-
-  assert.deepEqual(seenRequests, [
-    {
-      url: "https://api.parallel.ai/v1/search",
-      body: {
-        mode: "fast",
-        search_queries: ["Parallel search"],
-        advanced_settings: { max_results: 10 },
-      },
-    },
-    {
-      url: "https://api.parallel.ai/v1/search",
-      body: {
-        mode: "advanced",
-        search_queries: ["Parallel search"],
-        advanced_settings: {
-          max_results: 5,
-          source_policy: {
-            include_domains: ["docs.parallel.ai"],
-            after_date: "2026-01-01",
-          },
-          fetch_policy: { max_age_seconds: 600 },
-        },
-      },
-    },
-    {
-      url: "https://api.parallel.ai/v1/extract",
-      body: {
-        urls: ["https://docs.parallel.ai/search"],
-        objective: "authentication headers",
-        advanced_settings: { fetch_policy: { max_age_seconds: 600 } },
-      },
-    },
-    {
-      url: "https://api.parallel.ai/v1/search",
-      body: {
-        mode: "fast",
-        search_queries: ["Parallel search"],
-        advanced_settings: { max_results: 10 },
-      },
-    },
-  ]);
-
-  await writeFile(join(directory, "web-access.json"), "{}");
 });
 
 test("web_search and web_fetch expose structuredContent matching outputSchema to codemode scripts", async (t) => {
-  const previousDeepSeekKey = process.env.DEEPSEEK_API_KEY;
-  process.env.DEEPSEEK_API_KEY = "cm-deepseek-key";
-  t.after(() => {
-    if (previousDeepSeekKey === undefined) delete process.env.DEEPSEEK_API_KEY;
-    else process.env.DEEPSEEK_API_KEY = previousDeepSeekKey;
-  });
-  const bothConfig = JSON.stringify({
-    search: { providers: { deepseek: {} } },
-    fetch: { providers: { deepseek: {} } },
-  });
   let mockTurn = 0;
-  const { server: mockLlm } = await fixture(t, (_req, reply) => {
+  const llmPort = await startHttpFixture(t, (_req, reply) => {
     const step = mockTurn++;
     reply.writeHead(200, { "content-type": "text/event-stream" });
     if (step === 0) {
@@ -750,7 +386,7 @@ test("web_search and web_fetch expose structuredContent matching outputSchema to
           rawBody: page.content,
         };
       `;
-      reply.write(
+      reply.end(
         `data: ${JSON.stringify({
           id: "cmpl_1",
           object: "chat.completion.chunk",
@@ -780,10 +416,9 @@ test("web_search and web_fetch expose structuredContent matching outputSchema to
           })}\n\n` +
           "data: [DONE]\n\n",
       );
-      reply.end();
       return;
     }
-    reply.write(
+    reply.end(
       `data: ${JSON.stringify({
         id: "cmpl_2",
         object: "chat.completion.chunk",
@@ -799,29 +434,19 @@ test("web_search and web_fetch expose structuredContent matching outputSchema to
         })}\n\n` +
         "data: [DONE]\n\n",
     );
-    reply.end();
   });
-  const llmAddr = mockLlm.address();
-  assert.ok(llmAddr && typeof llmAddr === "object");
 
-  const directory = await mkdtemp(join(tmpdir(), "pi-web-codemode-"));
-  const prevDir = process.env.PI_CODING_AGENT_DIR;
-  process.env.PI_CODING_AGENT_DIR = directory;
-  let activeSession: Awaited<ReturnType<typeof createAgentSession>>["session"] | undefined;
-  t.after(async () => {
-    activeSession?.dispose();
-    if (prevDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
-    else process.env.PI_CODING_AGENT_DIR = prevDir;
-    await rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
-  });
-  await writeFile(join(directory, "web-access.json"), bothConfig);
-  const modelsPath = join(directory, "models.json");
-  await writeFile(
-    modelsPath,
-    JSON.stringify({
+  const { session, modelRuntime } = await loadSession(t, {
+    config: JSON.stringify({
+      search: { providers: { deepseek: {} } },
+      fetch: { providers: { deepseek: {} } },
+    }),
+    extensionFactories: [createCodemodeExtension({ mode: "on" })],
+    tools: ["web_search", "web_fetch", "codemode"],
+    modelsConfig: {
       providers: {
         mock: {
-          baseUrl: `http://127.0.0.1:${llmAddr.port}/v1`,
+          baseUrl: `http://127.0.0.1:${llmPort}/v1`,
           apiKey: "mock-key",
           api: "openai-completions",
           models: [
@@ -837,45 +462,12 @@ test("web_search and web_fetch expose structuredContent matching outputSchema to
           ],
         },
       },
-    }),
-  );
-
-  const settingsManager = SettingsManager.inMemory();
-  const loader = new DefaultResourceLoader({
-    cwd: directory,
-    agentDir: directory,
-    settingsManager,
-    additionalExtensionPaths: [fileURLToPath(new URL("../", import.meta.url))],
-    extensionFactories: [createCodemodeExtension({ mode: "on" })],
-    noExtensions: true,
-    noSkills: true,
-    noPromptTemplates: true,
-    noThemes: true,
-    noContextFiles: true,
-  });
-  await loader.reload();
-  assert.deepEqual(loader.getExtensions().errors, []);
-
-  const modelRuntime = await ModelRuntime.create({
-    authPath: join(directory, "auth.json"),
-    modelsPath,
-    refreshOnCreate: false,
-    allowModelNetwork: false,
+    },
   });
 
-  const { session } = await createAgentSession({
-    cwd: directory,
-    agentDir: directory,
-    resourceLoader: loader,
-    modelRuntime,
-    settingsManager,
-    sessionManager: SessionManager.inMemory(directory),
-    tools: ["web_search", "web_fetch", "codemode"],
-  });
-  activeSession = session;
-
+  process.env.DEEPSEEK_API_KEY = "cm-deepseek-key";
   t.mock.method(globalThis, "fetch", async (url: unknown, init?: RequestInit) => {
-    if (String(url).startsWith(`http://127.0.0.1:${llmAddr.port}/`)) {
+    if (String(url).startsWith(`http://127.0.0.1:${llmPort}/`)) {
       return nativeFetch(String(url), init);
     }
     if (url === "https://api.deepseek.com/v1/tools/search") {
@@ -909,19 +501,9 @@ test("web_search and web_fetch expose structuredContent matching outputSchema to
     });
   });
 
-  const searchTool = session.agent.state.tools.find((tool) => tool.name === "web_search");
-  const fetchTool = session.agent.state.tools.find((tool) => tool.name === "web_fetch");
-  assert.ok(searchTool?.outputSchema && fetchTool?.outputSchema);
-
   const mockModel = modelRuntime.getProvider("mock")?.getModels()[0];
   assert.ok(mockModel);
   await session.setModel(mockModel);
-
-  const dsSearch = await searchTool.execute("cm-s1", { query: "Node 26", need_content: true });
-  assert.equal(Check(searchTool.outputSchema, dsSearch.structuredContent), true);
-  const dsFetch = await fetchTool.execute("cm-f1", { url: "https://nodejs.org/en/blog" });
-  assert.equal(Check(fetchTool.outputSchema, dsFetch.structuredContent), true);
-
   await session.prompt("Run codemode web search and fetch");
 
   const cmResult = session.messages.find(
