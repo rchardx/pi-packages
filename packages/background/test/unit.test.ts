@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { setImmediate } from "node:timers/promises";
 import { test } from "node:test";
-import { visibleWidth } from "@earendil-works/pi-tui";
+import { CURSOR_MARKER, visibleWidth } from "@earendil-works/pi-tui";
 import {
   createSessionJobs,
   type JobRecord,
@@ -134,13 +134,15 @@ test("VT500 state-machine sanitizers, notifications, start cards, and cancel car
   assert.equal(formatDuration(72_000), "1m12s");
   assert.equal(formatDuration(271_500_000), "75h25m");
 
-  // 1. DEC VT500 / ECMA-48 state machine: CSI, OSC (BEL/ST/C1 ST), DCS (ignores BEL, ends on ST), CAN/SUB, ESC preemption.
+  // 1. DEC VT500 / ECMA-48 state machine: CSI, OSC/APC (BEL/ST/C1 ST), DCS (ignores BEL, ends on ST), CAN/SUB, ESC preemption.
   assert.equal(
     sanitizeDisplay(
       `a${ESC}[31mb${ESC}]52;c;YQ==\u0007${ESC}_Gf=100;ok${ESC}\\${ESC}(0${ESC}([${ESC}c\u009d0;title\u009c\u0000c`,
     ),
     "abc",
   );
+  assert.equal(sanitizeDisplay(`before${CURSOR_MARKER}after`), "beforeafter");
+  assert.equal(sanitizeDisplay("before\u009fpi:c\u0007after"), "beforeafter");
   assert.equal(sanitizeDisplay(`${ESC}Pq#0;2;0;0;0\u009cbuild OK\u0007`), "build OK");
   assert.equal(sanitizeDisplay(`start${ESC}Pqfoo\u0007bar${ESC}\\end`), "startend");
   assert.equal(
