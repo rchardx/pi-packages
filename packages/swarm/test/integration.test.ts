@@ -12,22 +12,23 @@ import {
   SessionManager,
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
-import { isRecord, SUBAGENTS_CHILD_ENV, SWARM_WORKER_ENV } from "../src/protocol.ts";
+import { CHILD_ENV, record } from "@rchardx/pi-subagents/protocol";
+import { SWARM_WORKER_ENV } from "../src/protocol.ts";
 
 const swarmPkgPath = fileURLToPath(new URL("../", import.meta.url));
-const subagentsPkgPath = fileURLToPath(new URL("../../subagents/", import.meta.url));
+const subagentsPkgPath = fileURLToPath(new URL("./", import.meta.resolve("@rchardx/pi-subagents")));
 
 const prevWorkerEnv = process.env[SWARM_WORKER_ENV];
-const prevChildEnv = process.env[SUBAGENTS_CHILD_ENV];
+const prevChildEnv = process.env[CHILD_ENV];
 before(() => {
   delete process.env[SWARM_WORKER_ENV];
-  delete process.env[SUBAGENTS_CHILD_ENV];
+  delete process.env[CHILD_ENV];
 });
 after(() => {
   if (prevWorkerEnv === undefined) delete process.env[SWARM_WORKER_ENV];
   else process.env[SWARM_WORKER_ENV] = prevWorkerEnv;
-  if (prevChildEnv === undefined) delete process.env[SUBAGENTS_CHILD_ENV];
-  else process.env[SUBAGENTS_CHILD_ENV] = prevChildEnv;
+  if (prevChildEnv === undefined) delete process.env[CHILD_ENV];
+  else process.env[CHILD_ENV] = prevChildEnv;
 });
 
 async function waitFor(
@@ -59,7 +60,7 @@ function isPidAlive(pid: number): boolean {
     process.kill(pid, 0);
     return true;
   } catch (error) {
-    if (isRecord(error) && error.code === "ESRCH") return false;
+    if (record(error) && error.code === "ESRCH") return false;
     return true;
   }
 }
@@ -72,7 +73,7 @@ function flattenMessages(messages: readonly Record<string, unknown>[]): string {
       if (Array.isArray(content)) {
         return content
           .map((part) =>
-            isRecord(part) && typeof part.text === "string" ? part.text : JSON.stringify(part),
+            record(part) && typeof part.text === "string" ? part.text : JSON.stringify(part),
           )
           .join("\n");
       }
@@ -85,7 +86,7 @@ function extractDeclaredTools(raw: Record<string, unknown>): string[] {
   if (!Array.isArray(raw.tools)) return [];
   return raw.tools
     .flatMap((tool: unknown) =>
-      isRecord(tool) && isRecord(tool.function) && typeof tool.function.name === "string"
+      record(tool) && record(tool.function) && typeof tool.function.name === "string"
         ? [tool.function.name]
         : [],
     )
@@ -176,9 +177,9 @@ async function setupMockServer(
     let body = "";
     for await (const chunk of req) body += chunk;
     const parsed: unknown = JSON.parse(body);
-    assert.ok(isRecord(parsed));
+    assert.ok(record(parsed));
     requests.push(parsed);
-    const messages = Array.isArray(parsed.messages) ? parsed.messages.filter(isRecord) : [];
+    const messages = Array.isArray(parsed.messages) ? parsed.messages.filter(record) : [];
     const payload = await handler(messages, parsed);
     res.writeHead(200, { "content-type": "text/event-stream" });
     res.end(payload);
@@ -503,7 +504,7 @@ test("end-to-end board swarm: workers collaborate via @mention on shared board, 
   assert.ok(stats.cost > 0);
 });
 
-test("kill terminates worker process tree; missing subagents, print mode, and ordinary subagent child fail/hide cleanly", async (t: TestContext) => {
+test("kill terminates worker process tree; print mode and ordinary subagent child fail/hide cleanly", async (t: TestContext) => {
   const { dir } = await setupMockServer(t, (messages) => {
     const text = flattenMessages(messages);
     if (text.includes("HOLD_SLEEP_CHILD")) {
@@ -514,17 +515,7 @@ test("kill terminates worker process tree; missing subagents, print mode, and or
     return sseText("unused");
   });
 
-  // 1. Missing @rchardx/pi-subagents reports a clear dependency error.
-  const solo = await createHostSession(t, dir, [swarmPkgPath], "rpc");
-  solo.session.setActiveToolsByName([...solo.session.getActiveToolNames(), "swarm"]);
-  const soloSwarm = solo.session.agent.state.tools.find((tool) => tool.name === "swarm");
-  assert.ok(soloSwarm);
-  await assert.rejects(
-    soloSwarm.execute("no-sub", { action: "add", name: "w1", brief: "test" }),
-    /requires @rchardx\/pi-subagents/u,
-  );
-
-  // 2. Print mode hides swarm and rejects direct execution.
+  // 1. Print mode hides swarm and rejects direct execution.
   const printHost = await createHostSession(t, dir, [subagentsPkgPath, swarmPkgPath], "print");
   assert.ok(!printHost.session.getActiveToolNames().includes("swarm"));
   printHost.session.setActiveToolsByName([...printHost.session.getActiveToolNames(), "swarm"]);
@@ -535,8 +526,8 @@ test("kill terminates worker process tree; missing subagents, print mode, and or
     /Swarm workers require tui or rpc mode/u,
   );
 
-  // 3. Ordinary subagent child (PI_SUBAGENTS_CHILD=1 without PI_SWARM_WORKER=1) registers zero swarm tools.
-  process.env[SUBAGENTS_CHILD_ENV] = "1";
+  // 2. Ordinary subagent child (PI_SUBAGENTS_CHILD=1 without PI_SWARM_WORKER=1) registers zero swarm tools.
+  process.env[CHILD_ENV] = "1";
   try {
     const childLoader = new DefaultResourceLoader({
       cwd: dir,
@@ -570,10 +561,10 @@ test("kill terminates worker process tree; missing subagents, print mode, and or
       childSession.session.dispose();
     }
   } finally {
-    delete process.env[SUBAGENTS_CHILD_ENV];
+    delete process.env[CHILD_ENV];
   }
 
-  // 4. Killing a worker reaps its spawned shell process group and clears status.
+  // 3. Killing a worker reaps its spawned shell process group and clears status.
   const rpcHost = await createHostSession(t, dir, [subagentsPkgPath, swarmPkgPath], "rpc");
   rpcHost.session.setActiveToolsByName([...rpcHost.session.getActiveToolNames(), "swarm"]);
   const swarmTool = rpcHost.session.agent.state.tools.find((tool) => tool.name === "swarm");

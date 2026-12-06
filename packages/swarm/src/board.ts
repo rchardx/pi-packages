@@ -1,9 +1,14 @@
 import type { ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 import {
+  type ManagedChildHandle,
+  type Result,
+  record,
+  type SubagentHostBridge,
+} from "@rchardx/pi-subagents/protocol";
+import {
   type BoardPost,
   type BoardUpdateDetails,
   boundedUtf8,
-  isRecord,
   MAX_AUTONOMOUS_POSTS,
   MAX_BOARD_POSTS,
   MAX_BRIEF_BYTES,
@@ -25,47 +30,6 @@ import {
   type WorkerState,
 } from "./protocol.ts";
 
-export interface SubagentResult {
-  status: "completed" | "failed" | "cancelled" | "timed_out" | "limit_reached";
-  report: string;
-  requests: number;
-  tokens: number;
-}
-
-export type SubagentDeliveryAck =
-  | { accepted: true }
-  | { accepted: false; reason: "finished" | "queue_full" };
-
-export interface SubagentChildHandle {
-  readonly id: string;
-  readonly role?: string;
-  deliver(message: string): Promise<SubagentDeliveryAck>;
-  cancel(): Promise<SubagentResult>;
-}
-
-export interface SubagentSpawnRequest {
-  task: string;
-  role?: string;
-  extraExtensions?: readonly string[];
-  includeTools?: readonly string[];
-  omitTools?: readonly string[];
-  env?: Record<string, string>;
-  usageKind?: string;
-  usageNote?: string;
-  onIdle?: (result: SubagentResult) => void;
-  onExit?: (result: SubagentResult) => void;
-  onExtensionCall?: (payload: unknown) => Promise<unknown> | unknown;
-}
-
-export interface SubagentHostBridge {
-  getRolesPrompt(): Promise<string | undefined>;
-  spawn(
-    req: SubagentSpawnRequest,
-    ctx: ExtensionToolContext,
-    signal?: AbortSignal,
-  ): Promise<SubagentChildHandle>;
-}
-
 interface WorkerRecord {
   name: string;
   role?: string;
@@ -79,7 +43,7 @@ interface WorkerRecord {
   startupAbort: AbortController;
   startupDone: Promise<void>;
   error?: string;
-  handle?: SubagentChildHandle;
+  handle?: ManagedChildHandle;
 }
 
 export interface SwarmBoardOptions {
@@ -561,7 +525,7 @@ export class SwarmBoard {
       throw new Error(`Worker "${worker.name}" is no longer active.`);
     }
     if (
-      !isRecord(payload) ||
+      !record(payload) ||
       payload.type !== "post" ||
       !Array.isArray(payload.to) ||
       !payload.to.every((item): item is string => typeof item === "string") ||
@@ -620,7 +584,7 @@ export class SwarmBoard {
     return { id: post.id, to, activeTargets };
   }
 
-  private handleWorkerIdle(worker: WorkerRecord, result: SubagentResult): void {
+  private handleWorkerIdle(worker: WorkerRecord, result: Result): void {
     if (this.closed || !isLiveState(worker.state)) return;
     const hadPost = worker.postedInCycle;
     worker.state = "waiting";
@@ -645,7 +609,7 @@ export class SwarmBoard {
     this.options.onUpdate();
   }
 
-  private handleWorkerExit(worker: WorkerRecord, result: SubagentResult): void {
+  private handleWorkerExit(worker: WorkerRecord, result: Result): void {
     if (this.closed || worker.state === "killed" || worker.state === "failed") return;
     worker.state = "failed";
     delete worker.handle;

@@ -44,17 +44,18 @@ import {
   CHILD_ENV,
   COMMUNICATION_TOOLS,
   type DeliveryAck,
-  HOST_BRIDGE_EVENT,
   type Launch,
   MAIN_AGENT_ID,
   MANAGEMENT_TOOLS,
+  type ManagedChildHandle,
+  type ManagedSpawnRequest,
   MAX_MESSAGE_BYTES,
   MAX_ROOT_WAIT_SECONDS,
   MAX_TASK_BYTES,
   type MessageEnvelope,
   type ModelUsage,
-  type Result,
-  record,
+  SUBAGENT_TOOL_NAMES,
+  subagentHostBridge,
   validateMessage,
 } from "./src/protocol.ts";
 import {
@@ -71,30 +72,6 @@ import {
 } from "./src/render.ts";
 import { type Execution, startChild } from "./src/runner.ts";
 import { type Task, Tasks } from "./src/tasks.ts";
-
-export interface ManagedLaunchOverrides {
-  extraExtensions?: readonly string[];
-  includeTools?: readonly string[];
-  omitTools?: readonly string[];
-}
-
-export interface ManagedSpawnRequest extends ManagedLaunchOverrides {
-  task: string;
-  role?: string;
-  env?: Record<string, string>;
-  usageKind?: string;
-  usageNote?: string;
-  onIdle?: (result: Result) => void;
-  onExit?: (result: Result) => void;
-  onExtensionCall?: (payload: unknown) => Promise<unknown> | unknown;
-}
-
-export interface ManagedChildHandle {
-  readonly id: string;
-  readonly role?: string;
-  deliver(message: string): Promise<DeliveryAck>;
-  cancel(): Promise<Result>;
-}
 
 export interface ResolvedRole {
   name: string;
@@ -174,7 +151,7 @@ export function environment(
   ctx: ExtensionToolContext,
   task: string,
   role?: ResolvedRole,
-  overrides?: ManagedLaunchOverrides,
+  overrides?: Pick<ManagedSpawnRequest, "extraExtensions" | "includeTools" | "omitTools">,
 ): Launch {
   let provider: string;
   let model: string;
@@ -253,7 +230,7 @@ export function environment(
   };
 }
 
-const ROOT_TOOL_NAMES = new Set([...MANAGEMENT_TOOLS, ...COMMUNICATION_TOOLS]);
+const ROOT_TOOL_NAMES = new Set<string>(SUBAGENT_TOOL_NAMES);
 
 function isPersistentHostMode(mode: ExtensionContext["mode"]): boolean {
   return mode === "tui" || mode === "rpc";
@@ -508,11 +485,7 @@ export default function subagents(pi: ExtensionAPI) {
     },
   };
 
-  pi.events.on(HOST_BRIDGE_EVENT, (req) => {
-    if (record(req) && typeof req.accept === "function") {
-      req.accept(hostBridge);
-    }
-  });
+  subagentHostBridge.register(pi, hostBridge);
 
   pi.on("session_start", (_event, ctx) => {
     currentCtx = ctx;

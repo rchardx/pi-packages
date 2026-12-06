@@ -1,22 +1,14 @@
 import { stripTerminalSequences } from "@earendil-works/pi-tui";
+import { MAX_MESSAGE_BYTES, MAX_TASK_BYTES, record } from "@rchardx/pi-subagents/protocol";
 import { type Static, Type } from "typebox";
 
+export { MAX_MESSAGE_BYTES, record };
+
 export const SWARM_WORKER_ENV = "PI_SWARM_WORKER";
-export const SUBAGENTS_CHILD_ENV = "PI_SUBAGENTS_CHILD";
-export const HOST_BRIDGE_EVENT = "pi-subagents:acquire-host";
-export const CHILD_BRIDGE_EVENT = "pi-subagents:acquire-child";
 
 export const SWARM_TOOL_NAME = "swarm";
 export const SWARM_POST_TOOL_NAME = "swarm_post";
 export const SWARM_NOTIFICATION_TYPE = "swarm:board";
-
-export const SUBAGENT_TOOL_NAMES = [
-  "subagent",
-  "subagent_cancel",
-  "subagent_list",
-  "subagent_send",
-  "subagent_wait",
-] as const;
 
 export const WORKER_NAME_PATTERN = /^[a-z0-9][a-z0-9-_]{0,23}$/u;
 export const RESERVED_WORKER_NAMES = new Set([
@@ -30,9 +22,8 @@ export const RESERVED_WORKER_NAMES = new Set([
 
 export const MAX_CONCURRENT_WORKERS = 8;
 export const MAX_FAILED_WORKERS = 8;
-export const MAX_BRIEF_BYTES = 32 * 1024;
-export const MAX_MESSAGE_BYTES = 16 * 1024;
-/** Leave headroom for envelope headers inside subagents' 32 KiB task / 16 KiB message bounds. */
+export const MAX_BRIEF_BYTES = MAX_TASK_BYTES;
+/** Leave headroom for envelope headers inside subagents' task and message bounds. */
 export const MAX_BRIEF_INPUT_BYTES = MAX_BRIEF_BYTES - 1024;
 export const MAX_POST_INPUT_BYTES = MAX_MESSAGE_BYTES - 1024;
 export const MAX_BOARD_POSTS = 200;
@@ -142,10 +133,6 @@ export interface SwarmOutput {
   killed?: string[];
   workers?: WorkerSnapshot[];
   posts?: BoardPost[];
-}
-
-export function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 export function sanitizeText(value: string): string {

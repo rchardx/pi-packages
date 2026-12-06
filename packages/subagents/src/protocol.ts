@@ -1,8 +1,10 @@
-import type { UsageRecord } from "@earendil-works/pi-coding-agent";
+import type {
+  ExtensionAPI,
+  ExtensionToolContext,
+  UsageRecord,
+} from "@earendil-works/pi-coding-agent";
 
 export const CHILD_ENV = "PI_SUBAGENTS_CHILD";
-export const HOST_BRIDGE_EVENT = "pi-subagents:acquire-host";
-export const CHILD_BRIDGE_EVENT = "pi-subagents:acquire-child";
 export const MAIN_AGENT_ID = "main";
 export const MESSAGE_TYPE = "subagent:message";
 
@@ -10,6 +12,7 @@ export const MESSAGE_TYPE = "subagent:message";
 export const MANAGEMENT_TOOLS = new Set(["subagent", "subagent_cancel", "subagent_list"]);
 /** Registered on both sides: the root session messages its children, a child its parent. */
 export const COMMUNICATION_TOOLS = new Set(["subagent_send", "subagent_wait"]);
+export const SUBAGENT_TOOL_NAMES = [...MANAGEMENT_TOOLS, ...COMMUNICATION_TOOLS] as const;
 export const ROLE_NAME_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/u;
 const RESERVED_OBJECT_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
@@ -263,3 +266,72 @@ export function childInstructions(
   const heading = role ? `Role instructions (${role}):` : "Role instructions:";
   return `${base}\n\n${heading}\n${extra}`;
 }
+
+export interface ManagedSpawnRequest {
+  task: string;
+  role?: string;
+  extraExtensions?: readonly string[];
+  includeTools?: readonly string[];
+  omitTools?: readonly string[];
+  env?: Record<string, string>;
+  usageKind?: string;
+  usageNote?: string;
+  onIdle?: (result: Result) => void;
+  onExit?: (result: Result) => void;
+  onExtensionCall?: (payload: unknown) => Promise<unknown> | unknown;
+}
+
+export interface ManagedChildHandle {
+  readonly id: string;
+  readonly role?: string;
+  deliver(message: string): Promise<DeliveryAck>;
+  cancel(): Promise<Result>;
+}
+
+export interface SubagentHostBridge {
+  getRolesPrompt(): Promise<string | undefined>;
+  spawn(
+    req: ManagedSpawnRequest,
+    ctx: ExtensionToolContext,
+    signal?: AbortSignal,
+  ): Promise<ManagedChildHandle>;
+}
+
+export interface SubagentChildBridge {
+  callParent(payload: unknown, signal?: AbortSignal): Promise<unknown>;
+}
+
+function createBridgeChannel<T>(event: string, missingMessage: string) {
+  const tryAcquire = (pi: ExtensionAPI): T | undefined => {
+    let resolved: T | undefined;
+    pi.events.emit(event, {
+      accept(bridge: T) {
+        resolved = bridge;
+      },
+    });
+    return resolved;
+  };
+  return {
+    register(pi: ExtensionAPI, bridge: T): void {
+      pi.events.on(event, (req) => {
+        if (record(req) && typeof req.accept === "function") req.accept(bridge);
+      });
+    },
+    tryAcquire,
+    acquire(pi: ExtensionAPI): T {
+      const bridge = tryAcquire(pi);
+      if (!bridge) throw new Error(missingMessage);
+      return bridge;
+    },
+  };
+}
+
+export const subagentHostBridge = createBridgeChannel<SubagentHostBridge>(
+  "pi-subagents:acquire-host",
+  "@rchardx/pi-subagents must be loaded in this session.",
+);
+
+export const subagentChildBridge = createBridgeChannel<SubagentChildBridge>(
+  "pi-subagents:acquire-child",
+  "Managed subagent child IPC bridge is unavailable.",
+);

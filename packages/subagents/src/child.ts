@@ -15,7 +15,6 @@ import {
 } from "./notify.ts";
 import {
   bounded,
-  CHILD_BRIDGE_EVENT,
   CHILD_ENV,
   COMMUNICATION_TOOLS,
   childInstructions,
@@ -34,6 +33,7 @@ import {
   MESSAGE_TYPE,
   type MessageEnvelope,
   type Progress,
+  subagentChildBridge,
   type Result,
   record,
 } from "./protocol.ts";
@@ -248,14 +248,9 @@ export default async function child(pi: ExtensionAPI) {
   };
 
   if (config.managed) {
-    const childBridge = {
+    subagentChildBridge.register(pi, {
       callParent: (payload: unknown, signal?: AbortSignal) =>
         sendIpcRequest({ type: "extension_call", payload }, signal),
-    };
-    pi.events.on(CHILD_BRIDGE_EVENT, (req) => {
-      if (record(req) && typeof req.accept === "function") {
-        req.accept(childBridge);
-      }
     });
   } else {
     // A child runs headless, so these tools carry no renderers.
