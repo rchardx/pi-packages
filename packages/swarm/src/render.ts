@@ -6,7 +6,6 @@ import {
   type ToolRenderResultOptions,
 } from "@earendil-works/pi-coding-agent";
 import { Box, Container, Markdown, Spacer, Text, TruncatedText } from "@earendil-works/pi-tui";
-import { formatPostBlock } from "./board.ts";
 import {
   type BoardPost,
   type BoardUpdateDetails,
@@ -17,8 +16,7 @@ import {
   type SwarmOutput,
 } from "./protocol.ts";
 
-type RenderContext<TArgs = unknown> = KeybindingHints & {
-  args: TArgs;
+type RenderContext = KeybindingHints & {
   isError: boolean;
   durationMs: number | undefined;
 };
@@ -35,12 +33,10 @@ export function formatDuration(ms: number): string {
 export function formatStatusBarText(counts: {
   working: number;
   waiting: number;
-  failed: number;
 }): string | undefined {
   const parts: string[] = [];
   if (counts.working > 0) parts.push(`${counts.working} working`);
   if (counts.waiting > 0) parts.push(`${counts.waiting} waiting`);
-  if (counts.failed > 0) parts.push(`${counts.failed} failed`);
   return parts.length > 0 ? `swarm: ${parts.join(" · ")}` : undefined;
 }
 
@@ -85,7 +81,7 @@ export function renderSwarmResult(
   result: AgentToolResult<SwarmOutput>,
   { expanded }: ToolRenderResultOptions,
   theme: Theme,
-  context: RenderContext<SwarmInput>,
+  context: RenderContext,
 ) {
   if (context.isError) return errorText(result, theme);
   const details = result.details;
@@ -137,18 +133,16 @@ export function renderSwarmResult(
           ? `Killed ${details.killed.map((n) => `@${n}`).join(", ")}`
           : "No active workers to kill"
         : `Posted #${details.postId ?? 1} to ${(details.to ?? []).map((n) => `@${n}`).join(", ")}`;
+  const body = details.body ? sanitizeText(details.body).trim() : "";
   const meta = [
     summary,
     ...durationPart(context.durationMs),
-    context.keyHint("app.tools.expand", expanded ? "to collapse" : "to expand"),
+    ...(body ? [context.keyHint("app.tools.expand", expanded ? "to collapse" : "to expand")] : []),
   ];
   view.addChild(new Text(theme.fg("dim", meta.join(" · ")), 0, 0));
-  if (expanded) {
-    const body = sanitizeText(context.args.brief ?? context.args.message ?? "").trim();
-    if (body) {
-      view.addChild(new Spacer(1));
-      view.addChild(new Markdown(body, 0, 0, getMarkdownTheme()));
-    }
+  if (expanded && body) {
+    view.addChild(new Spacer(1));
+    view.addChild(new Markdown(body, 0, 0, getMarkdownTheme()));
   }
   return view;
 }
@@ -194,13 +188,15 @@ export function renderBoardNotification(
   const box = new Box(options.outputPad, 1, (text) => theme.bg("customMessageBg", text));
   box.addChild(options.expanded ? new Text(headline, 0, 0) : new TruncatedText(headline, 0, 0));
   if (options.expanded) {
-    const body = details.posts
-      .map((post) => sanitizeText(formatPostBlock(post)).trim())
-      .filter(Boolean)
-      .join("\n\n");
-    if (body) {
+    for (const post of details.posts) {
+      const targets = post.to.map((name) => `@${singleLine(name, 32)}`).join(", ");
+      const header = `#${post.id} [${singleLine(post.from, 32)} -> ${targets}]`;
+      const body = sanitizeText(post.message).trim();
       box.addChild(new Spacer(1));
-      box.addChild(new Markdown(body, 0, 0, getMarkdownTheme()));
+      box.addChild(new Text(theme.fg("accent", header), 0, 0));
+      if (body) {
+        box.addChild(new Markdown(body, 0, 0, getMarkdownTheme()));
+      }
     }
   }
   return box;

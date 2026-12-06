@@ -118,13 +118,12 @@ export default function swarm(pi: ExtensionAPI) {
   let board: SwarmBoard | undefined;
   let currentCtx: ExtensionContext | undefined;
   let persistentModeAvailable = false;
-  let swarmActive = false;
   let sessionClosed = false;
   let wakeRequested = false;
 
   function updateStatus(ctx = currentCtx): void {
     if (!ctx || sessionClosed) return;
-    const counts = board?.counts() ?? { working: 0, waiting: 0, failed: 0 };
+    const counts = board?.counts() ?? { working: 0, waiting: 0 };
     ctx.ui.setStatus("swarm", formatStatusBarText(counts));
   }
 
@@ -148,7 +147,6 @@ export default function swarm(pi: ExtensionAPI) {
   }
 
   function activateSwarmTool(): void {
-    swarmActive = true;
     const active = pi.getActiveTools();
     if (!active.includes(SWARM_TOOL_NAME)) {
       pi.setActiveTools([...active, SWARM_TOOL_NAME]);
@@ -227,14 +225,10 @@ export default function swarm(pi: ExtensionAPI) {
       assertPersistentHostMode(ctx);
       const prompt = args.trim();
       if (!prompt) {
-        if (swarmActive || board?.hasAnyWorkers()) {
-          ctx.ui.notify(
-            formatStatusReport(board?.snapshots() ?? [], board?.recentPosts() ?? []),
-            "info",
-          );
-          return;
-        }
-        ctx.ui.notify("Usage: /swarm <prompt>", "info");
+        ctx.ui.notify(
+          formatStatusReport(board?.snapshots() ?? [], board?.recentPosts() ?? []),
+          "info",
+        );
         return;
       }
 
@@ -275,7 +269,6 @@ export default function swarm(pi: ExtensionAPI) {
       currentCtx = ctx;
       assertPersistentHostMode(ctx);
       signal?.throwIfAborted();
-      swarmActive = true;
       const activeBoard = ensureBoard();
 
       switch (params.action) {
@@ -291,7 +284,7 @@ export default function swarm(pi: ExtensionAPI) {
             );
           }
           const hostBridge = subagentHostBridge.acquire(pi);
-          const { name, role, postId } = await activeBoard.add(
+          const { name, role, postId, body } = await activeBoard.add(
             hostBridge,
             {
               name: params.name,
@@ -307,6 +300,7 @@ export default function swarm(pi: ExtensionAPI) {
             ...(role ? { role } : {}),
             state: "working",
             postId,
+            body,
           };
           const roleNote = role ? ` (role: ${role})` : "";
           return {
@@ -335,6 +329,7 @@ export default function swarm(pi: ExtensionAPI) {
             action: "post",
             postId: post.id,
             to: post.to,
+            body: post.message,
           };
           return {
             content: [
