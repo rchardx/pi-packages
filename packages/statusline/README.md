@@ -16,9 +16,10 @@ interactive footer with a fixed two-line layout:
   for a shortened prefix).
 - **Line 2:** left-aligned segments joined by ` · ` in priority order — active
   model, thinking level, and multi-provider suffix (`(<provider>)`), followed by
-  context-window usage, cost/subscription status, and cumulative token/cache
-  counters — right-truncated with `...` when narrow so active model details and
-  context usage precede cost and cumulative token/cache counters.
+  context-window usage, Pi-reported cumulative cost (when positive), and
+  cumulative token/cache counters — right-truncated with `...` when narrow so
+  active model details and context usage precede cost and cumulative token/cache
+  counters.
 
 ```text
 ~/projects/pi-packages (main) · swarm: 1 working · subagents: 2 running · background: 1 running
@@ -46,10 +47,11 @@ finishes.
   Pi's extension UI protocol.
 - **Single footer owner.** Pi allows one custom footer at a time (`ctx.ui.setFooter`).
   Do not combine this package with another extension that replaces the footer.
-- **Public host data.** Line 2 computes token, cache, cost, context, subscription,
-  and model state from Pi's public session, settings, and model-registry APIs.
-  Host-internal fields not exposed to extensions (such as active virtual-model
-  routing targets) are not displayed.
+- **Public host data.** Line 2 computes token, cache, Pi-reported cumulative
+  cost (shown when positive regardless of credential or billing plan), context,
+  and model state from Pi's public session and settings APIs. Host-internal
+  fields not exposed to extensions (such as active virtual-model routing
+  targets) are not displayed.
 
 ## Compatibility
 
