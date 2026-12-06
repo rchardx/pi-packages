@@ -4,23 +4,14 @@ import type {
   Theme,
   ToolRenderResultOptions,
 } from "@earendil-works/pi-coding-agent";
-import {
-  Box,
-  Container,
-  Spacer,
-  stripTerminalSequences,
-  Text,
-  TruncatedText,
-} from "@earendil-works/pi-tui";
-import { stripAnsi } from "./ansi.ts";
-import { type JobRecord, LOG_OUTPUT_BYTES } from "./jobs.ts";
-import type { JobOutcome } from "./operations.ts";
+import { Box, Container, Spacer, Text, TruncatedText } from "@earendil-works/pi-tui";
+import { type JobOutcome, type JobRecord, sanitizeDisplay } from "./jobs.ts";
 
-export type { JobOutcome } from "./operations.ts";
+export { sanitizeDisplay } from "./jobs.ts";
 
 export const NOTIFICATION_TYPE = "bash-job:notification";
 
-const TAIL_LINES = 20;
+const TAIL_LINES = 40;
 const TAIL_CHARS = 4000;
 const COMMAND_DISPLAY_CHARS = 80;
 
@@ -30,20 +21,31 @@ export interface NotificationDetails {
   outcome: "completed" | "failed" | "aborted" | "timeout" | "error";
   exitCode?: number;
   durationMs: number;
-  logPath?: string;
   tail: string;
   error?: string;
+}
+
+export interface StartDetails {
+  jobId: string;
 }
 
 export interface CancelDetails {
   jobId: string;
   command: string;
-  logPath?: string;
   tail: string;
 }
 
+export function isStartDetails(value: unknown): value is StartDetails {
+  return (
+    value !== null &&
+    typeof value === "object" &&
+    "jobId" in value &&
+    typeof value.jobId === "string"
+  );
+}
+
 export function formatDuration(ms: number): string {
-  const seconds = Math.round(ms / 1000);
+  const seconds = Math.max(0, Math.round(ms / 1000));
   if (seconds < 60) return `${seconds}s`;
   const minutes = Math.floor(seconds / 60);
   if (minutes < 60) return `${minutes}m${seconds % 60}s`;
@@ -51,18 +53,19 @@ export function formatDuration(ms: number): string {
   return `${hours}h${minutes % 60}m`;
 }
 
-/** Single-line, length-capped command form for notifications and the TUI. */
+/** Single-line, codepoint-safe command preview for notifications and the TUI. */
 export function oneLine(command: string, max = COMMAND_DISPLAY_CHARS): string {
-  const flat = command.trim().split(/\r?\n/u).join(" ⏎ ");
-  return flat.length <= max ? flat : `${flat.slice(0, max - 1)}…`;
+  const flat = sanitizeDisplay(command).trim().split("\n").join(" ⏎ ");
+  const chars = [...flat];
+  return chars.length <= max ? flat : `${chars.slice(0, Math.max(0, max - 1)).join("")}…`;
 }
 
-/** Model/user-facing tail: ANSI stripped, bounded by lines and characters. */
+/** Model/user-facing tail: terminal escapes stripped, bounded by lines and codepoints. */
 export function tailText(rawText: string, maxLines = TAIL_LINES, maxChars = TAIL_CHARS): string {
-  const lines = stripAnsi(rawText).replace(/\r\n?/gu, "\n").split("\n");
-  let text = lines.slice(-maxLines).join("\n").trim();
-  if (text.length > maxChars) text = text.slice(text.length - maxChars);
-  return text;
+  const lines = sanitizeDisplay(rawText).split("\n");
+  const text = lines.slice(-maxLines).join("\n").trim();
+  const chars = [...text];
+  return chars.length > maxChars ? chars.slice(chars.length - maxChars).join("") : text;
 }
 
 export function outcomeOf(outcome: JobOutcome): NotificationDetails["outcome"] {
@@ -78,143 +81,149 @@ export function outcomeOf(outcome: JobOutcome): NotificationDetails["outcome"] {
   }
 }
 
-function outcomeSentence(outcome: JobOutcome, duration: string): string {
-  switch (outcome.kind) {
-    case "exit":
-      return `exited with code ${outcome.exitCode} after ${duration}`;
-    case "aborted":
-      return `was aborted after ${duration}`;
-    case "timeout":
-      return `hit its ${outcome.seconds}s timeout and was killed`;
-    case "error":
-      return `ended with an error after ${duration}: ${outcome.message}`;
-  }
-}
-
-function summaryPhrase(details: NotificationDetails): string {
-  switch (details.outcome) {
-    case "completed":
-      return `exit 0 · ${formatDuration(details.durationMs)}`;
-    case "failed":
-      return `exit ${details.exitCode ?? "?"} · ${formatDuration(details.durationMs)}`;
-    case "aborted":
-      return `aborted · ${formatDuration(details.durationMs)}`;
-    case "timeout":
-      return `timed out · ${formatDuration(details.durationMs)}`;
-    case "error":
-      return "error";
-  }
-}
-
 export function buildNotification(
   job: JobRecord,
   outcome: JobOutcome,
   durationMs: number,
 ): { content: string; details: NotificationDetails } {
+  const duration = formatDuration(durationMs);
+  const command = oneLine(job.command);
   const tail = tailText(job.tail.text());
-  const details: NotificationDetails = {
-    jobId: job.id,
-    command: oneLine(job.command),
-    outcome: outcomeOf(outcome),
-    durationMs,
-    tail,
-    ...(job.logPath ? { logPath: job.logPath } : {}),
-    ...(outcome.kind === "exit" ? { exitCode: outcome.exitCode } : {}),
-    ...(outcome.kind === "error" ? { error: outcome.message } : {}),
-  };
-  const succeeded = details.outcome === "completed";
-  const icon = succeeded ? "✓" : "✗";
-  const content =
-    `${icon} Background job ${job.id} ${outcomeSentence(outcome, formatDuration(durationMs))}: ` +
-    `\`${details.command}\`` +
-    (tail ? `\n\nLast output:\n\`\`\`\n${tail}\n\`\`\`` : "") +
-    (job.logPath
-      ? `\n\nLog: ${job.logPath}` +
-        (job.logBytes >= LOG_OUTPUT_BYTES
-          ? `\nLog output limit reached (${LOG_OUTPUT_BYTES / (1024 * 1024)} MiB).`
-          : "")
-      : "");
-  return { content, details };
-}
+  const status = outcomeOf(outcome);
 
-/** Collapsed one-line card; expanded view adds the log path and output tail. */
-export function renderNotification(
-  message: { details?: NotificationDetails },
-  options: { expanded: boolean; outputPad: number },
-  theme: Pick<Theme, "bg" | "fg" | "bold">,
-) {
-  const details = message.details;
-  if (!details) return undefined;
-  const succeeded = details.outcome === "completed";
-  const icon = succeeded ? theme.fg("success", "✓") : theme.fg("error", "✗");
-  const box = new Box(options.outputPad, 1, (text) => theme.bg("customMessageBg", text));
-  const headline = `${icon} ${theme.bold(details.jobId)} · ${summaryPhrase(details)} · ${details.command}`;
-  box.addChild(options.expanded ? new Text(headline, 0, 0) : new TruncatedText(headline, 0, 0));
-  if (options.expanded) {
-    if (details.logPath) box.addChild(new Text(theme.fg("dim", details.logPath), 0, 0));
-    if (details.tail) box.addChild(new Text(theme.fg("muted", details.tail), 0, 0));
+  let headline: string;
+  switch (outcome.kind) {
+    case "exit":
+      headline = `Background job ${job.id} ${status} (exit ${outcome.exitCode}, ${duration}): ${command}`;
+      break;
+    case "aborted":
+      headline = `Background job ${job.id} aborted (${duration}): ${command}`;
+      break;
+    case "timeout":
+      headline = `Background job ${job.id} timed out after ${outcome.seconds}s (${duration}): ${command}`;
+      break;
+    case "error":
+      headline = `Background job ${job.id} failed (${duration}): ${command}\nError: ${sanitizeDisplay(outcome.message)}`;
+      break;
   }
-  return box;
+
+  const lines = [headline];
+  if (tail) {
+    lines.push("", "Last output:", tail);
+  }
+
+  return {
+    content: lines.join("\n"),
+    details: {
+      jobId: job.id,
+      command,
+      outcome: status,
+      ...(outcome.kind === "exit" ? { exitCode: outcome.exitCode } : {}),
+      durationMs,
+      tail,
+      ...(outcome.kind === "error" ? { error: sanitizeDisplay(outcome.message) } : {}),
+    },
+  };
 }
 
-function sanitizeDisplay(text: string): string {
-  return stripTerminalSequences(text)
-    .replace(/\r\n?/gu, "\n")
-    .replace(/[\p{Cc}]/gu, (character) =>
-      character === "\n" || character === "\t" ? character : "",
-    );
+function formatSeconds(ms: number | undefined): string | undefined {
+  return ms !== undefined ? `${(ms / 1000).toFixed(1)}s` : undefined;
+}
+
+export function renderStartResult(
+  details: StartDetails,
+  _options: ToolRenderResultOptions,
+  theme: Pick<Theme, "fg">,
+  context: { durationMs: number | undefined },
+) {
+  const parts = [`Started background job ${sanitizeDisplay(details.jobId)}`];
+  const duration = formatSeconds(context.durationMs);
+  if (duration) parts.push(duration);
+  return new Text(theme.fg("dim", parts.join(" · ")), 0, 0);
 }
 
 export function renderCancelCall(
-  args: Partial<{ job_id: string }> | undefined,
+  args: { job_id?: string } | undefined,
   theme: Pick<Theme, "fg" | "bold">,
-) {
-  const id = typeof args?.job_id === "string" ? oneLine(sanitizeDisplay(args.job_id), 64) : "";
-  return new TruncatedText(
-    theme.fg("toolTitle", theme.bold("bash_cancel")) + (id ? `  ${theme.fg("muted", id)}` : ""),
-    0,
-    0,
-  );
+): TruncatedText {
+  const title = theme.fg("toolTitle", theme.bold("bash_cancel"));
+  const raw = typeof args?.job_id === "string" ? oneLine(args.job_id, 64) : "";
+  return new TruncatedText(raw ? `${title}  ${theme.fg("accent", raw)}` : title, 0, 0);
 }
 
 export function renderCancelResult(
   result: AgentToolResult<CancelDetails | undefined>,
-  { expanded }: ToolRenderResultOptions,
+  options: ToolRenderResultOptions,
   theme: Pick<Theme, "fg">,
-  context: Pick<KeybindingHints, "keyHint"> & {
+  context: {
     isError: boolean;
     durationMs: number | undefined;
+    keyHint: KeybindingHints["keyHint"];
   },
 ) {
   if (context.isError || !result.details) {
     const text = result.content
-      .flatMap((part) => (part.type === "text" ? [part.text] : []))
-      .join("\n");
-    return new Text(theme.fg("error", sanitizeDisplay(text)), 0, 0);
+      .filter((part): part is { type: "text"; text: string } => part.type === "text")
+      .map((part) => sanitizeDisplay(part.text))
+      .join("\n")
+      .trim();
+    return new Text(theme.fg("error", text || "Failed to cancel background job."), 0, 0);
   }
-  const { jobId, command, logPath, tail } = result.details;
-  const cleanCommand = sanitizeDisplay(command);
-  const cleanLogPath = logPath ? sanitizeDisplay(logPath) : "";
-  const cleanTail = sanitizeDisplay(tail);
-  const hasDetails = Boolean(cleanLogPath || cleanTail);
-  const parts = [
-    `Cancelled ${jobId}`,
-    ...(context.durationMs !== undefined ? [`${(context.durationMs / 1000).toFixed(1)}s`] : []),
-    cleanCommand,
-    ...(hasDetails
-      ? [context.keyHint("app.tools.expand", expanded ? "to collapse" : "to expand")]
-      : []),
-  ];
-  const headline = theme.fg("dim", parts.join(" · "));
-  if (!expanded) {
-    return new TruncatedText(headline, 0, 0);
+  const { details } = result;
+  const tail = sanitizeDisplay(details.tail).trim();
+  const parts = [`Cancelled ${sanitizeDisplay(details.jobId)}`, sanitizeDisplay(details.command)];
+  const duration = formatSeconds(context.durationMs);
+  if (duration) parts.push(duration);
+  if (tail) {
+    parts.push(context.keyHint("app.tools.expand", options.expanded ? "to collapse" : "to expand"));
   }
-  const view = new Container();
-  view.addChild(new Text(headline, 0, 0));
-  if (cleanLogPath) view.addChild(new Text(theme.fg("dim", cleanLogPath), 0, 0));
-  if (cleanTail) {
-    view.addChild(new Spacer(1));
-    view.addChild(new Text(theme.fg("muted", cleanTail), 0, 0));
+  if (!options.expanded) {
+    return new TruncatedText(theme.fg("dim", parts.join(" · ")), 0, 0);
   }
-  return view;
+  const header = new Text(theme.fg("dim", parts.join(" · ")), 0, 0);
+  if (!tail) return header;
+  const container = new Container();
+  container.addChild(header);
+  container.addChild(new Spacer(1));
+  container.addChild(new Text(theme.fg("toolOutput", tail), 0, 0));
+  return container;
+}
+
+export function renderNotification(
+  message: { details?: NotificationDetails },
+  { expanded, outputPad = 1 }: { expanded: boolean; outputPad?: number },
+  theme: Pick<Theme, "bg" | "fg" | "bold">,
+): Box | undefined {
+  const details = message.details;
+  if (!details) return undefined;
+
+  const ok = details.outcome === "completed";
+  const icon = ok ? theme.fg("success", "✓") : theme.fg("error", "✗");
+  const statusText =
+    details.outcome === "completed" || details.outcome === "failed"
+      ? `exit ${details.exitCode ?? "?"}`
+      : details.outcome;
+  const status = ok ? theme.fg("muted", statusText) : theme.fg("error", statusText);
+  const jobId = sanitizeDisplay(details.jobId);
+  const command = sanitizeDisplay(details.command);
+
+  const summary =
+    `${icon} ${theme.fg("accent", theme.bold(jobId))} ` +
+    `${theme.fg("dim", "·")} ${status} ` +
+    `${theme.fg("dim", `· ${formatDuration(details.durationMs)} ·`)} ` +
+    `${theme.fg("muted", command)}`;
+
+  const box = new Box(outputPad, 1, (text) => theme.bg("customMessageBg", text));
+  box.addChild(expanded ? new Text(summary, 0, 0) : new TruncatedText(summary, 0, 0));
+  if (expanded) {
+    const error = details.error ? sanitizeDisplay(details.error).trim() : "";
+    if (error) {
+      box.addChild(new Text(theme.fg("error", `Error: ${error}`), 0, 0));
+    }
+    const tail = sanitizeDisplay(details.tail).trim();
+    if (tail) {
+      box.addChild(new Text(theme.fg("toolOutput", tail), 0, 0));
+    }
+  }
+  return box;
 }

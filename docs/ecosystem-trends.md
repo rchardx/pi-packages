@@ -24,7 +24,7 @@ should maintain, delegate to Pi, hold, or reject (see
 | --- | --- | --- | --- |
 | Pre-execution clarification | `Strengthening` | `ctx.ui` dialogs + OSC 7501; no model tool | **`Maintain`** in [`ask`](../packages/ask/README.md) (`tui`/`rpc`, hidden in `print`/`json`) |
 | Hosted web search & fetch | `Strengthening` | None | **`Maintain`** in [`web-access`](../packages/web-access/README.md) over standalone tool APIs (Exa, Parallel, DeepSeek; opt-in, no chat-model wrappers) |
-| Async shell & reactive wakeup | `Strengthening` | Foreground `bash`/`powershell` only | **`Maintain`** in [`background`](../packages/background/README.md) (`bash` auto-backgrounding, `bash_cancel`, completion wakeup) |
+| Async shell & reactive wakeup | `Strengthening` | Foreground `bash`/`powershell` only | **`Maintain`** in [`background`](../packages/background/README.md) (`bash` `background: true`, `bash_cancel`, completion wakeup) |
 | Steerable subagents | `Strengthening` | `pi.appendUsage()`; no built-in subagent | **`Maintain`** in [`subagents`](../packages/subagents/README.md) (isolated child sessions, live messaging, role overrides, usage attribution) |
 | Shared-board worker swarms | `Strengthening` | `pi.events` + `pi.appendUsage()`; no coordinator | **`Maintain`** in [`swarm`](../packages/swarm/README.md) (`/swarm` persistent workers and `@`-routed board over `subagents`) |
 | Compact TUI telemetry | `Strengthening` | 2–3 line footer + `ctx.ui.setFooter` | **`Maintain`** in [`statusline`](../packages/statusline/README.md) (fixed 2-line footer with inline active extension statuses) |
