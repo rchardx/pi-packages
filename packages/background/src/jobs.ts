@@ -1,76 +1,258 @@
 import { randomBytes } from "node:crypto";
-import { createWriteStream, type WriteStream } from "node:fs";
-import { mkdir, readdir, rm, rmdir, stat } from "node:fs/promises";
-import { join } from "node:path";
-import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { StringDecoder } from "node:string_decoder";
 
-/** Raw output bytes kept in memory per job for notification tails. */
-const TAIL_BYTES = 16 * 1024;
+/** Concurrent background jobs allowed per session. */
+export const MAX_JOBS = 16;
+/** Sanitized UTF-8 bytes retained in memory per background job. */
+export const TAIL_BYTES = 64 * 1024;
+
+type VtState = "ground" | "esc" | "esc_int" | "csi" | "osc" | "osc_esc" | "dcs" | "dcs_esc";
+
+export interface VtSanitizer {
+  isGround(): boolean;
+  push(chunk: string): string;
+  reset(): void;
+}
+
 /**
- * Raw output bytes kept per job for seeding the log at backgrounding time.
- * Larger than the notification tail so early output of a chatty command
- * (for example a compile error seconds into a build) survives in the log.
+ * Stateful DEC VT500 / ECMA-48 sanitizer for decoded UTF-8 text that strips
+ * 7-bit escape/control sequences and Unicode C0/C1 controls across arbitrary
+ * stream chunk boundaries while preserving tabs/newlines and normalizing CR/CRLF.
  */
-export const SEED_BYTES = 256 * 1024;
-/** Maximum raw output persisted or queued per job; metadata is written separately. */
-export const LOG_OUTPUT_BYTES = 8 * 1024 * 1024;
-/** Log files whose mtime is older than this are pruned at session start. */
-export const LOG_RETENTION_MS = 24 * 60 * 60 * 1000;
+export function createVtSanitizer(): VtSanitizer {
+  let state: VtState = "ground";
+  let pendingCr = false;
 
-export type JobState = "running" | "ended";
+  return {
+    isGround() {
+      return state === "ground" && !pendingCr;
+    },
+    reset() {
+      state = "ground";
+      pendingCr = false;
+    },
+    push(chunk: string): string {
+      let out = "";
+      const emitWhitespace = (code: number) => {
+        if (code === 0x0d) {
+          pendingCr = true;
+          out += "\n";
+        } else if (code === 0x0a) {
+          if (pendingCr) pendingCr = false;
+          else out += "\n";
+        } else if (code === 0x09) {
+          pendingCr = false;
+          out += "\t";
+        }
+      };
+      const emitChar = (ch: string) => {
+        pendingCr = false;
+        out += ch;
+      };
+
+      for (let i = 0; i < chunk.length; ) {
+        if (state === "ground" && !pendingCr) {
+          let end = i;
+          while (end < chunk.length) {
+            const unit = chunk.charCodeAt(end);
+            if ((unit >= 0x20 && unit <= 0x7e) || unit === 0x09 || unit === 0x0a || unit >= 0xa0) {
+              end++;
+            } else {
+              break;
+            }
+          }
+          if (end > i) {
+            out += i === 0 && end === chunk.length ? chunk : chunk.slice(i, end);
+            i = end;
+            continue;
+          }
+        }
+        const code = chunk.codePointAt(i) ?? 0;
+        const step = code > 0xffff ? 2 : 1;
+        const ch = chunk.slice(i, i + step);
+        i += step;
+
+        if (state === "osc_esc" || state === "dcs_esc") {
+          if (code === 0x5c) {
+            state = "ground";
+            continue;
+          }
+          state = "esc";
+        }
+        // VT500 "Anywhere" transitions: CAN/SUB abort to ground; ESC and C1 preempt open sequences.
+        if (code === 0x18 || code === 0x1a) {
+          state = "ground";
+          continue;
+        }
+        if (code === 0x1b) {
+          state = state === "osc" ? "osc_esc" : state === "dcs" ? "dcs_esc" : "esc";
+          continue;
+        }
+        if (code >= 0x80 && code <= 0x9f) {
+          if (code === 0x9b) state = "csi";
+          else if (code === 0x9d) state = "osc";
+          else if (code === 0x90 || code === 0x98 || code === 0x9e || code === 0x9f) state = "dcs";
+          else state = "ground";
+          continue;
+        }
+        if (state === "osc") {
+          if (code === 0x07) state = "ground";
+          continue;
+        }
+        if (state === "dcs") {
+          continue;
+        }
+        if (state === "esc") {
+          if (code >= 0x20 && code <= 0x2f) state = "esc_int";
+          else if (code === 0x5b) state = "csi";
+          else if (code === 0x5d) state = "osc";
+          else if (code === 0x50 || code === 0x58 || code === 0x5e || code === 0x5f) state = "dcs";
+          else if (code >= 0x30 && code <= 0x7e) state = "ground";
+          else if (code === 0x09 || code === 0x0a || code === 0x0d) emitWhitespace(code);
+          else if (code >= 0xa0) {
+            state = "ground";
+            emitChar(ch);
+          }
+          continue;
+        }
+        if (state === "esc_int") {
+          if (code >= 0x30 && code <= 0x7e) state = "ground";
+          else if (code === 0x09 || code === 0x0a || code === 0x0d) emitWhitespace(code);
+          else if (code >= 0xa0) {
+            state = "ground";
+            emitChar(ch);
+          }
+          continue;
+        }
+        if (state === "csi") {
+          if (code >= 0x40 && code <= 0x7e) state = "ground";
+          else if (code === 0x09 || code === 0x0a || code === 0x0d) emitWhitespace(code);
+          else if (code >= 0xa0) {
+            state = "ground";
+            emitChar(ch);
+          }
+          continue;
+        }
+        if (code === 0x09 || code === 0x0a || code === 0x0d) {
+          emitWhitespace(code);
+        } else if (code >= 0x20 && code !== 0x7f) {
+          emitChar(ch);
+        }
+      }
+      return out;
+    },
+  };
+}
+
+/** Strip DEC VT500 / ECMA-48 escape and control strings from a complete string. */
+export function sanitizeDisplay(text: string): string {
+  return createVtSanitizer().push(text);
+}
+
+export type JobOutcome =
+  | { kind: "exit"; exitCode: number }
+  | { kind: "aborted" }
+  | { kind: "timeout"; seconds: number }
+  | { kind: "error"; message: string };
 
 export interface JobRecord {
   readonly id: string;
   readonly command: string;
   /**
-   * Per-job abort handle. Aborting it runs pi's built-in process-tree kill.
-   * The spawning turn's abort signal is forwarded to it only while the call
-   * is still in its foreground window, so backgrounded jobs survive Esc.
+   * Per-job abort handle. Aborting it kills the background process tree via
+   * Pi's local shell backend while keeping the job independent of turn Esc.
    */
   readonly controller: AbortController;
   readonly startedAtMs: number;
-  /** Set by SessionJobs.openLog; null until the log exists, or when the agent dir is unwritable. */
-  logPath: string | null;
-  log: WriteStream | null;
-  /** Raw output bytes admitted to the log, including its seed. */
-  logBytes: number;
-  /** Last 16KB of raw output, for notification tails and mid-flight previews. */
+  /** Bounded in-memory ring buffer of sanitized visible output. */
   readonly tail: TailBuffer;
-  /** Last 256KB before log creation; released once the seed is written. */
-  readonly seed: TailBuffer;
   /** Resolves once the underlying shell execution settles after exit or abort. */
-  settled?: Promise<void>;
-  /** Reason recorded when the job was explicitly stopped before natural completion. */
-  stopReason?: string;
-  state: JobState;
+  settled: Promise<void>;
 }
 
-/** Bounded last-N-bytes buffer of a job's raw output. */
+const encoder = new TextEncoder();
+const ENCODE_SCRATCH = new Uint8Array(4096);
+
+function isCleanAscii(data: Uint8Array): boolean {
+  for (let i = 0; i < data.length; i++) {
+    const byte = data[i] ?? 0;
+    if ((byte < 0x20 && byte !== 0x09 && byte !== 0x0a) || byte > 0x7e) return false;
+  }
+  return true;
+}
+
+/**
+ * Fixed-allocation circular byte buffer of a job's sanitized UTF-8 output.
+ * Clean ASCII chunks copy directly into the ring; mixed UTF-8/VT500 chunks
+ * decode and strip sequences across chunk boundaries without retaining objects.
+ */
 export class TailBuffer {
-  private chunks: Buffer[] = [];
+  private readonly ring: Uint8Array;
+  private readonly capacity: number;
+  private readonly decoder = new StringDecoder("utf8");
+  private readonly sanitizer = createVtSanitizer();
+  private hasPendingUtf8 = false;
+  private start = 0;
   private size = 0;
   private dropped = false;
-  private readonly capacity: number;
 
   constructor(capacity: number = TAIL_BYTES) {
     this.capacity = capacity;
+    this.ring = new Uint8Array(capacity);
   }
 
   append(data: Buffer): void {
-    this.chunks.push(data);
-    this.size += data.length;
-    if (this.size > this.capacity) this.dropped = true;
-    while (this.size > this.capacity && this.chunks.length > 0) {
-      const first = this.chunks[0];
-      if (!first) break;
-      const overflow = this.size - this.capacity;
-      if (overflow >= first.length) {
-        this.chunks.shift();
-        this.size -= first.length;
-      } else {
-        this.chunks[0] = first.subarray(overflow);
-        this.size -= overflow;
-      }
+    if (data.length === 0) return;
+    if (!this.hasPendingUtf8 && this.sanitizer.isGround() && isCleanAscii(data)) {
+      this.writeBytes(data);
+      return;
+    }
+    const decoded = this.decoder.write(data);
+    this.hasPendingUtf8 = (data[data.length - 1] ?? 0) >= 0x80;
+    const clean = this.sanitizer.push(decoded);
+    if (clean.length > 0) this.encodeAndWrite(clean);
+  }
+
+  /** Flush any trailing incomplete multi-byte UTF-8 sequence once the process exits. */
+  flush(): void {
+    if (!this.hasPendingUtf8) return;
+    this.hasPendingUtf8 = false;
+    const rest = this.sanitizer.push(this.decoder.end());
+    if (rest.length > 0) this.encodeAndWrite(rest);
+  }
+
+  private encodeAndWrite(clean: string): void {
+    if (clean.length * 3 <= ENCODE_SCRATCH.length) {
+      const { written } = encoder.encodeInto(clean, ENCODE_SCRATCH);
+      this.writeBytes(ENCODE_SCRATCH.subarray(0, written));
+    } else {
+      this.writeBytes(encoder.encode(clean));
+    }
+  }
+
+  private writeBytes(src: Uint8Array): void {
+    const { capacity, ring } = this;
+    if (capacity <= 0 || src.length === 0) return;
+    if (src.length >= capacity) {
+      if (this.size + src.length > capacity) this.dropped = true;
+      ring.set(src.subarray(src.length - capacity), 0);
+      this.start = 0;
+      this.size = capacity;
+      return;
+    }
+    const writePos = (this.start + this.size) % capacity;
+    const firstPart = Math.min(src.length, capacity - writePos);
+    ring.set(src.subarray(0, firstPart), writePos);
+    if (firstPart < src.length) {
+      ring.set(src.subarray(firstPart), 0);
+    }
+    if (this.size + src.length <= capacity) {
+      this.size += src.length;
+    } else {
+      const overflow = this.size + src.length - capacity;
+      this.start = (this.start + overflow) % capacity;
+      this.size = capacity;
+      this.dropped = true;
     }
   }
 
@@ -83,95 +265,90 @@ export class TailBuffer {
   }
 
   clear(): void {
-    this.chunks = [];
+    this.start = 0;
     this.size = 0;
     this.dropped = false;
-  }
-
-  raw(): Buffer {
-    return Buffer.concat(this.chunks);
+    this.hasPendingUtf8 = false;
+    this.decoder.end();
+    this.sanitizer.reset();
   }
 
   text(): string {
-    return Buffer.concat(this.chunks).toString("utf8");
+    if (this.size === 0) return "";
+    let view: Uint8Array;
+    if (this.start + this.size <= this.capacity) {
+      view = this.ring.subarray(this.start, this.start + this.size);
+    } else {
+      const merged = Buffer.allocUnsafe(this.size);
+      const firstLen = this.capacity - this.start;
+      merged.set(this.ring.subarray(this.start), 0);
+      merged.set(this.ring.subarray(0, this.size - firstLen), firstLen);
+      view = merged;
+    }
+    let offset = 0;
+    if (this.dropped) {
+      while (offset < 3 && offset < view.length && ((view[offset] ?? 0) & 0xc0) === 0x80) {
+        offset++;
+      }
+    }
+    return Buffer.from(view.buffer, view.byteOffset + offset, view.byteLength - offset).toString(
+      "utf8",
+    );
   }
-}
-
-function endLog(log: WriteStream): Promise<void> {
-  if (log.closed || log.destroyed) return Promise.resolve();
-  return new Promise((resolve) => {
-    log.once("error", () => resolve());
-    log.end(resolve);
-  });
 }
 
 export interface SessionJobs {
-  readonly sessionId: string;
-  readonly dir: string;
   readonly jobs: Map<string, JobRecord>;
   shuttingDown: boolean;
+  isActive(job: JobRecord): boolean;
   runningJobs(): JobRecord[];
   runningCount(): number;
   newJobId(): string;
-  ensureDir(): Promise<string>;
   /**
-   * Create the job's log file, seeded with the output so far. Logs are created
-   * lazily — foreground commands never touch disk. Returns false (and the job
-   * runs on with only its in-memory tail) when the agent dir is unwritable.
+   * Claim a running job for natural completion and remove it from the registry.
+   * Returns false when the job was already claimed by stop or shutdown.
    */
-  openLog(job: JobRecord): Promise<boolean>;
-  /** Write raw output within the per-job budget without blocking the command. */
-  writeOutput(job: JobRecord, data: Buffer): void;
-  /** Append lifecycle metadata outside the output budget; no-op without a log. */
-  appendLog(job: JobRecord, line: string): Promise<void>;
-  closeLog(job: JobRecord): Promise<void>;
+  finishJob(job: JobRecord, onClaimed?: () => void): boolean;
   /**
-   * Abort a running job's process tree, append a killed trailer, and close its
-   * log. Claims state synchronously and resolves to undefined when the job is
-   * unknown or already ended.
+   * Abort a running job's process tree and wait for exit. Claims settlement
+   * synchronously and resolves to undefined when unknown or already settling.
    */
-  stopJob(id: string, reason: string): Promise<JobRecord | undefined>;
-  /** Kill every running job's process tree and close its log. */
-  killAll(reason: string): Promise<void>;
+  stopJob(id: string): Promise<JobRecord | undefined>;
+  /** Abort every active job and await all in-flight process exits. */
+  killAll(): Promise<void>;
 }
 
-export function createSessionJobs(
-  sessionId: string,
-  rootDir = join(getAgentDir(), "bash-jobs"),
-): SessionJobs {
-  // Session ids are pi-generated and already name the session's own files.
-  const dir = join(rootDir, sessionId);
+export function createSessionJobs(): SessionJobs {
   const jobs = new Map<string, JobRecord>();
+  const closingJobs = new Map<string, Promise<void>>();
+  const settledJobs = new WeakSet<JobRecord>();
 
-  function killRecord(job: JobRecord, reason: string): Promise<void> {
-    // Mark first so the in-flight execution's settle handler skips the
-    // completion notification for a user-, model-, or session-initiated stop.
-    job.state = "ended";
-    job.stopReason = reason;
-    if (job.seed.bytes > 0) {
-      job.tail.append(job.seed.raw());
-      job.seed.clear();
-    }
+  function abortRecord(job: JobRecord): Promise<void> {
+    const existing = closingJobs.get(job.id);
+    if (existing) return existing;
+    settledJobs.add(job);
     job.controller.abort();
-    return Promise.allSettled([
-      job.settled ?? Promise.resolve(),
-      state
-        .appendLog(job, `\n[pi-background] job ${job.id} killed: ${reason}\n`)
-        .then(() => state.closeLog(job)),
-    ])
-      .then(() => {})
+    const run = job.settled
+      .catch(() => {})
+      .then(() => {
+        job.tail.flush();
+      })
       .finally(() => {
+        closingJobs.delete(job.id);
         jobs.delete(job.id);
       });
+    closingJobs.set(job.id, run);
+    return run;
   }
 
   const state: SessionJobs = {
-    sessionId,
-    dir,
     jobs,
     shuttingDown: false,
+    isActive(job) {
+      return !settledJobs.has(job) && !state.shuttingDown;
+    },
     runningJobs() {
-      return Array.from(jobs.values()).filter((job) => job.state === "running");
+      return Array.from(jobs.values()).filter((job) => state.isActive(job));
     },
     runningCount() {
       return state.runningJobs().length;
@@ -183,113 +360,26 @@ export function createSessionJobs(
       } while (jobs.has(id));
       return id;
     },
-    async ensureDir() {
-      await mkdir(dir, { recursive: true, mode: 0o700 });
-      return dir;
-    },
-    async openLog(job) {
-      if (job.log) return true;
-      try {
-        await state.ensureDir();
-      } catch {
-        return false;
-      }
-      // Shutdown can end the job while mkdir is pending. Never open a stream
-      // after its lifecycle owner has already closed it.
-      if (job.state !== "running" || state.shuttingDown) return false;
-      const logPath = join(dir, `${job.id}.log`);
-      const log = createWriteStream(logPath, { flags: "a", mode: 0o600 });
-      log.on("error", () => {}); // A log failure must not break command execution.
-      job.logPath = logPath;
-      job.log = log;
-      if (job.seed.truncated) log.write("[pi-background] earlier output omitted\n");
-      if (job.seed.bytes > 0) {
-        const seeded = job.seed.raw();
-        state.writeOutput(job, seeded);
-        if (job.tail.bytes === 0) job.tail.append(seeded);
-      }
-      job.seed.clear();
+    finishJob(job, onClaimed) {
+      if (!state.isActive(job)) return false;
+      settledJobs.add(job);
+      job.tail.flush();
+      jobs.delete(job.id);
+      onClaimed?.();
       return true;
     },
-    writeOutput(job, data) {
-      if (job.state !== "running") return;
-      const { log } = job;
-      if (!log || log.destroyed || log.closed || !log.writable) return;
-      const remaining = LOG_OUTPUT_BYTES - job.logBytes;
-      if (remaining <= 0) return;
-      const chunk = data.subarray(0, remaining);
-      job.logBytes += chunk.length;
-      // The total admitted bytes also bound the stream's pending write queue,
-      // even if disk throughput never catches up with command output.
-      log.write(chunk);
-      if (job.logBytes === LOG_OUTPUT_BYTES) {
-        log.write(
-          `\n[pi-background] output limit reached (${LOG_OUTPUT_BYTES} bytes); further output omitted, command continues\n`,
-        );
-      }
-    },
-    appendLog(job, line) {
-      const { log } = job;
-      if (!log || log.destroyed || log.closed || !log.writable) return Promise.resolve();
-      return new Promise((resolve) => {
-        log.write(line, () => resolve());
-      });
-    },
-    closeLog(job) {
-      return job.log ? endLog(job.log) : Promise.resolve();
-    },
-    async stopJob(id, reason) {
+    async stopJob(id) {
       const job = jobs.get(id);
-      if (job?.state !== "running") return undefined;
-      await killRecord(job, reason);
+      if (!job || !state.isActive(job)) return undefined;
+      await abortRecord(job);
       return job;
     },
-    async killAll(reason) {
-      const pending: Promise<unknown>[] = [];
+    async killAll() {
       for (const job of jobs.values()) {
-        if (job.state !== "running") continue;
-        pending.push(killRecord(job, reason));
+        if (!closingJobs.has(job.id)) abortRecord(job);
       }
-      await Promise.allSettled(pending);
+      await Promise.allSettled(closingJobs.values());
     },
   };
   return state;
-}
-
-/** Remove log files older than maxAgeMs and now-empty session directories. */
-export async function pruneOldLogs(
-  rootDir = join(getAgentDir(), "bash-jobs"),
-  maxAgeMs = LOG_RETENTION_MS,
-  now = Date.now(),
-  excludeSessionId?: string,
-): Promise<void> {
-  let sessionDirs: string[];
-  try {
-    sessionDirs = await readdir(rootDir);
-  } catch {
-    return; // No jobs directory yet.
-  }
-  for (const sessionDir of sessionDirs) {
-    if (sessionDir === excludeSessionId) continue;
-    const dirPath = join(rootDir, sessionDir);
-    let files: string[];
-    try {
-      if (!(await stat(dirPath)).isDirectory()) continue;
-      files = await readdir(dirPath);
-    } catch {
-      continue;
-    }
-    for (const file of files) {
-      if (!file.endsWith(".log")) continue;
-      const filePath = join(dirPath, file);
-      try {
-        if (now - (await stat(filePath)).mtimeMs > maxAgeMs) {
-          await rm(filePath, { force: true });
-        }
-      } catch {
-        // Best-effort cleanup only.
-      }
-    }
-    await rmdir(dirPath).catch(() => {}); // Succeeds only when empty.
-  }
 }

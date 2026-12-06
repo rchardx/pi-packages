@@ -1,19 +1,21 @@
 import {
+  type AgentToolResult,
+  type BashToolDetails,
   createBashToolDefinition,
   createLocalBashOperations,
   DEFAULT_MAX_BYTES,
   DEFAULT_MAX_LINES,
   type ExtensionAPI,
   type ExtensionContext,
+  type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
-import type { AutocompleteItem } from "@earendil-works/pi-tui";
+import { type AutocompleteItem, Container } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
-import { loadConfig } from "./src/config.ts";
 import {
   createSessionJobs,
+  type JobOutcome,
   type JobRecord,
-  pruneOldLogs,
-  SEED_BYTES,
+  MAX_JOBS,
   type SessionJobs,
   TailBuffer,
 } from "./src/jobs.ts";
@@ -21,30 +23,32 @@ import {
   buildNotification,
   type CancelDetails,
   formatDuration,
+  isStartDetails,
   NOTIFICATION_TYPE,
-  type JobOutcome,
   type NotificationDetails,
   oneLine,
   renderCancelCall,
   renderCancelResult,
   renderNotification,
+  renderStartResult,
+  sanitizeDisplay,
+  type StartDetails,
   tailText,
 } from "./src/notify.ts";
-import { createTeeOperations } from "./src/operations.ts";
 
 const CANCEL_TOOL_NAME = "bash_cancel";
+const MAX_TIMEOUT_MS = 2_147_483_647;
 
 const parameters = Type.Object({
   command: Type.String({ description: "Shell command to execute" }),
   timeout: Type.Optional(
     Type.Number({
-      description:
-        "Timeout in seconds; the command is killed when it expires. Without it, a long-running command may move to the background.",
+      description: "Timeout in seconds; kills the command when it expires",
     }),
   ),
   background: Type.Optional(
     Type.Boolean({
-      description: "Run the command in the background and return immediately.",
+      description: "Run the command in the background and return immediately (tui/rpc modes only).",
     }),
   ),
 });
@@ -55,31 +59,19 @@ const cancelParameters = Type.Object({
   }),
 });
 
-/** Structured result of a command that is still running as a background job. */
+/** Structured result of starting a background job. */
 const backgroundOutputSchema = Type.Object({
   job_id: Type.String(),
-  log_path: Type.Optional(Type.String()),
-  output: Type.String({ description: "Output captured before the job moved to the background" }),
 });
 
 /** Structured result of cancelling a running background job. */
 const bashCancelOutputSchema = Type.Object({
   job_id: Type.String(),
   command: Type.String(),
-  log_path: Type.Optional(Type.String()),
   output: Type.String({
     description: "Recent output tail captured before the job was cancelled",
   }),
 });
-
-function sleep(ms: number): { promise: Promise<void>; cancel: () => void } {
-  let handle: NodeJS.Timeout | undefined;
-  const promise = new Promise<void>((resolve) => {
-    handle = setTimeout(resolve, ms);
-    handle.unref();
-  });
-  return { promise, cancel: () => clearTimeout(handle) };
-}
 
 /** Background execution needs a long-lived session that outlives the turn. */
 function backgroundAllowed(ctx: ExtensionContext): boolean {
@@ -123,18 +115,40 @@ function completeBackgroundArgs(
 
 export default function background(pi: ExtensionAPI) {
   // Pi creates a new extension instance for each replacement session.
-  let current: SessionJobs | undefined;
+  const session = createSessionJobs();
+  let currentCtx: ExtensionContext | undefined;
   let persistentModeAvailable = false;
-  // Renderers, prompt metadata, and sampling config come from the built-in
-  // definition; only the description, schema, and execute behavior differ.
   const builtin = createBashToolDefinition(process.cwd(), {});
-
-  function sessionJobs(ctx: ExtensionContext): SessionJobs {
-    current ??= createSessionJobs(ctx.sessionManager.getSessionId());
-    return current;
-  }
+  type BashRenderState =
+    typeof builtin extends ToolDefinition<infer _P, infer _D, infer S> ? S : unknown;
+  type BashDetails = BashToolDetails | StartDetails | undefined;
+  const builtinRenderResult = builtin.renderResult;
+  const renderResult:
+    | ToolDefinition<typeof parameters, BashDetails, BashRenderState>["renderResult"]
+    | undefined = builtinRenderResult
+    ? (result, options, theme, context) => {
+        if (!context.isError && !options.isPartial && isStartDetails(result.details)) {
+          builtinRenderResult({ content: [], details: undefined }, options, theme, {
+            ...context,
+            lastComponent: undefined,
+          });
+          return renderStartResult(result.details, options, theme, context);
+        }
+        const nextContext =
+          context.lastComponent instanceof Container
+            ? context
+            : { ...context, lastComponent: undefined };
+        return builtinRenderResult(
+          result as AgentToolResult<BashToolDetails | undefined>,
+          options,
+          theme,
+          nextContext,
+        );
+      }
+    : undefined;
 
   pi.on("session_start", (_event, ctx) => {
+    currentCtx = ctx;
     persistentModeAvailable = backgroundAllowed(ctx);
     // createAgentSession evaluates prepareLoadout before bindExtensions sets ctx.mode;
     // re-apply active tools so session.systemPrompt and before_agent_start reflect the bound mode.
@@ -142,36 +156,30 @@ export default function background(pi: ExtensionAPI) {
     if (active.includes(CANCEL_TOOL_NAME)) {
       pi.setActiveTools(active);
     }
-    const session = sessionJobs(ctx);
     updateStatus(ctx, session);
-    void pruneOldLogs(undefined, undefined, undefined, session.sessionId).catch(() => {});
   });
 
   pi.on("session_shutdown", async (_event, ctx) => {
-    const state = current;
-    current = undefined;
-    if (!state) return;
-    state.shuttingDown = true;
-    updateStatus(ctx, state);
-    await state.killAll("session ended");
+    session.shuttingDown = true;
+    updateStatus(currentCtx ?? ctx, session);
+    await session.killAll();
   });
 
   pi.registerMessageRenderer<NotificationDetails>(NOTIFICATION_TYPE, renderNotification);
 
   pi.registerCommand("background", {
     description: "Show running background jobs (or stop <id>)",
-    getArgumentCompletions: (prefix) =>
-      completeBackgroundArgs(prefix, current?.runningJobs() ?? []),
+    getArgumentCompletions: (prefix) => completeBackgroundArgs(prefix, session.runningJobs()),
     handler: async (args, ctx) => {
-      const session = current;
       const trimmed = args.trim();
       if (trimmed === "") {
-        const jobs = session?.runningJobs() ?? [];
+        const jobs = session.runningJobs();
         const now = Date.now();
         const rows = jobs.map(
           (job) =>
             `${job.id}  running  ${formatDuration(now - job.startedAtMs)}\n` +
-            job.command
+            sanitizeDisplay(job.command)
+              .trim()
               .split("\n")
               .map((line) => `  ${line}`)
               .join("\n"),
@@ -188,7 +196,7 @@ export default function background(pi: ExtensionAPI) {
       const [subcommand, jobId, ...rest] = trimmed.split(/\s+/u);
       if (subcommand !== "stop") {
         ctx.ui.notify(
-          `Unknown /background subcommand "${subcommand}". Usage: /background [stop <job-id>]`,
+          `Unknown /background subcommand "${oneLine(subcommand ?? "", 64)}". Usage: /background [stop <job-id>]`,
           "error",
         );
         return;
@@ -197,14 +205,14 @@ export default function background(pi: ExtensionAPI) {
         ctx.ui.notify("Usage: /background stop <job-id>", "error");
         return;
       }
-
-      const stopped = await session?.stopJob(jobId, "stopped by user");
-      if (!session || !stopped) {
-        ctx.ui.notify(`No running background job ${jobId} in this session.`, "error");
+      const stopped = await session.stopJob(jobId);
+      if (!stopped) {
+        ctx.ui.notify(`No running background job ${oneLine(jobId, 64)} in this session.`, "error");
         return;
       }
-      if (session.shuttingDown) return;
-      updateStatus(ctx, session);
+      if (!session.shuttingDown) {
+        updateStatus(currentCtx ?? ctx, session);
+      }
       ctx.ui.notify(`Stopped background job ${stopped.id}: ${oneLine(stopped.command)}`, "info");
     },
   });
@@ -217,218 +225,157 @@ export default function background(pi: ExtensionAPI) {
       "Foreground execution returns stdout and stderr, truncated to the last " +
       `${DEFAULT_MAX_LINES} lines or ${DEFAULT_MAX_BYTES / 1024}KB (whichever is hit first). If truncated, full output ` +
       "is saved to a temp file.\n\n" +
-      "Background execution returns a job id and available log path, then " +
-      "notifies automatically on completion.",
+      "With background: true (tui/rpc modes only), returns a job_id immediately while the command keeps running, " +
+      "then notifies automatically with the exit status and output tail on completion.",
     ...(builtin.promptSnippet ? { promptSnippet: builtin.promptSnippet } : {}),
     promptGuidelines: [
       ...(builtin.promptGuidelines ?? []),
-      "Use bash background execution for long-running commands when available. Do not poll background jobs or launch duplicate copies; continue other work or end your turn and wait for the completion notification.",
+      "In tui/rpc modes, pass background: true for long-running commands or servers; in print/json modes, run commands in the foreground with timeout. Do not poll background jobs or launch duplicate copies; continue other work or end your turn and wait for the completion notification. Background notifications include only a bounded output tail—redirect stdout/stderr to a file in the command when you need live server logs or full output.",
     ],
     parameters,
-    // Every successful result carries structured content, so codemode scripts
-    // see foreground and background results through one declared type.
     ...(builtin.outputSchema
       ? { outputSchema: Type.Union([builtin.outputSchema, backgroundOutputSchema]) }
       : {}),
     ...(builtin.constrainedSampling ? { constrainedSampling: builtin.constrainedSampling } : {}),
     ...(builtin.renderCall ? { renderCall: builtin.renderCall } : {}),
-    ...(builtin.renderResult ? { renderResult: builtin.renderResult } : {}),
-    async execute(toolCallId, { command, timeout, background }, signal, onUpdate, ctx) {
-      if (background === true && !backgroundAllowed(ctx)) {
-        throw new Error(
-          `Background execution is unavailable in ${ctx.mode} mode: the session ` +
-            "ends when the turn ends, which would kill the job. Run the command in the " +
-            "foreground; use timeout to bound it.",
-        );
-      }
-
-      // Match the built-in tool's settings: custom shell and command prefix
-      // (used for example for shell aliases) apply to every command.
-      const runForeground = () => {
-        const settings = pi.getSettings();
-        const definition = createBashToolDefinition(ctx.cwd, {
+    ...(renderResult ? { renderResult } : {}),
+    async execute(
+      toolCallId,
+      { command, timeout, background: inBackground },
+      signal,
+      onUpdate,
+      ctx,
+    ) {
+      const settings = pi.getSettings();
+      if (inBackground !== true) {
+        return createBashToolDefinition(ctx.cwd, {
           ...(settings.shellPath
             ? { operations: createLocalBashOperations({ shellPath: settings.shellPath }) }
             : {}),
           ...(settings.shellCommandPrefix ? { commandPrefix: settings.shellCommandPrefix } : {}),
-        });
-        return definition.execute(
+        }).execute(
           toolCallId,
           { command, ...(timeout === undefined ? {} : { timeout }) },
           signal,
           onUpdate,
           ctx,
         );
-      };
-
-      // Commands with an explicit timeout or outside interactive sessions can
-      // never move to the background: delegate straight to the built-in tool.
-      if (background !== true && (timeout !== undefined || !backgroundAllowed(ctx))) {
-        return await runForeground();
       }
 
-      const config = await loadConfig();
-      if (background !== true && config.thresholdSeconds === 0) {
-        return await runForeground();
-      }
-
-      const session = sessionJobs(ctx);
-      if (background === true && session.runningCount() >= config.maxJobs) {
+      if (!backgroundAllowed(ctx)) {
         throw new Error(
-          `${session.runningCount()} background jobs are already running (max ${config.maxJobs}). ` +
-            "Wait for a completion notification before starting more.",
+          `Background execution is unavailable in ${ctx.mode} mode: the session ` +
+            "ends when the turn ends, which would kill the job. Run the command in the " +
+            "foreground; use timeout to bound it.",
         );
       }
-      const cwd = ctx.cwd;
-      const settings = pi.getSettings();
+      signal?.throwIfAborted();
+      if (timeout !== undefined) {
+        if (!Number.isFinite(timeout) || timeout <= 0) {
+          throw new Error("Invalid timeout: must be a finite number of seconds");
+        }
+        if (timeout * 1000 > MAX_TIMEOUT_MS) {
+          throw new Error(`Invalid timeout: maximum is ${MAX_TIMEOUT_MS / 1000} seconds`);
+        }
+      }
+
+      if (session.shuttingDown) {
+        throw new Error(
+          "Background execution is unavailable because the session is shutting down.",
+        );
+      }
+      if (session.jobs.size >= MAX_JOBS) {
+        throw new Error(
+          `${session.jobs.size} background jobs are already active (max ${MAX_JOBS}). ` +
+            "Wait for a running or stopping job to finish before starting more.",
+        );
+      }
+
+      const localOps = createLocalBashOperations(
+        settings.shellPath ? { shellPath: settings.shellPath } : undefined,
+      );
       const job: JobRecord = {
         id: session.newJobId(),
         command,
         controller: new AbortController(),
         startedAtMs: Date.now(),
-        logPath: null,
-        log: null,
-        logBytes: 0,
         tail: new TailBuffer(),
-        seed: new TailBuffer(SEED_BYTES),
-        state: "running",
+        settled: Promise.resolve(),
       };
-      // Explicit background jobs register before the first suspension point
-      // after the maxJobs check, so parallel calls in one turn are counted.
-      // Logs are created lazily only if the command actually backgrounds.
-      if (background === true) {
-        session.jobs.set(job.id, job);
-        updateStatus(ctx, session);
-      }
 
-      // Forward turn aborts (Esc) only while the call is in its foreground
-      // window; once backgrounded, the job is independent of the turn.
-      const forwardAbort = () => job.controller.abort();
-      if (signal) {
-        if (signal.aborted) job.controller.abort();
-        else signal.addEventListener("abort", forwardAbort);
-      }
-      const stopForwardingToTurn = () => signal?.removeEventListener("abort", forwardAbort);
+      session.jobs.set(job.id, job);
 
-      // Buffer only into seed during the foreground window; openLog promotes
-      // its tail to job.tail when the command actually backgrounds.
-      let bufferingSeed = true;
-      const tee = createTeeOperations(
-        (data) => {
-          if (job.state === "running") {
-            if (bufferingSeed) job.seed.append(data);
-            else job.tail.append(data);
-          }
-          session.writeOutput(job, data);
-        },
-        settings.shellPath ? { shellPath: settings.shellPath } : undefined,
-      );
-      const definition = createBashToolDefinition(cwd, {
-        operations: tee.operations,
+      let outcome: JobOutcome | undefined;
+      const execPromise = createBashToolDefinition(ctx.cwd, {
         ...(settings.shellCommandPrefix ? { commandPrefix: settings.shellCommandPrefix } : {}),
-      });
-      let uiForwarding = true;
-      const execPromise = definition.execute(
+        operations: {
+          exec: async (resolvedCommand, cwd, opts) => {
+            try {
+              const res = await localOps.exec(resolvedCommand, cwd, {
+                ...opts,
+                onData: (chunk) => {
+                  if (session.isActive(job)) job.tail.append(chunk);
+                },
+              });
+              outcome =
+                res.exitCode === null
+                  ? { kind: "error", message: "Command terminated without an exit code" }
+                  : { kind: "exit", exitCode: res.exitCode };
+              return res;
+            } catch (error) {
+              const message = error instanceof Error ? error.message : String(error);
+              if (message === "aborted") {
+                outcome = { kind: "aborted" };
+              } else if (message.startsWith("timeout:")) {
+                outcome = {
+                  kind: "timeout",
+                  seconds: Number(message.slice("timeout:".length)),
+                };
+              } else {
+                outcome = { kind: "error", message };
+              }
+              throw error;
+            }
+          },
+        },
+      }).execute(
         toolCallId,
         { command, ...(timeout === undefined ? {} : { timeout }) },
         job.controller.signal,
-        onUpdate
-          ? (update) => {
-              if (uiForwarding) onUpdate(update);
-            }
-          : undefined,
+        undefined,
         ctx,
       );
       job.settled = execPromise.then(
         () => {},
         () => {},
       );
-
-      const thresholdMs = background === true ? 0 : config.thresholdSeconds * 1000;
-      const timer = sleep(Math.max(thresholdMs, 0));
-      const outcome = await Promise.race([
-        execPromise.then(
-          () => "finished" as const,
-          () => "finished" as const,
-        ),
-        timer.promise.then(() => "backgrounded" as const),
-      ]);
-      timer.cancel();
-      stopForwardingToTurn();
-      uiForwarding = false;
-
-      if (outcome === "finished") {
-        if (background === true) {
-          session.jobs.delete(job.id);
-          updateStatus(ctx, session);
-        }
-        return await execPromise;
-      }
-
-      tee.stopForwarding();
-      if (background !== true) {
-        session.jobs.set(job.id, job);
-        updateStatus(ctx, session);
-      }
-      // Initialize before finalizing: execution can settle during mkdir, and
-      // attaching handlers afterwards still observes that settlement.
-      await session.openLog(job);
-      if (job.seed.bytes > 0) {
-        job.tail.append(job.seed.raw());
-        job.seed.clear();
-      }
-      bufferingSeed = false;
-      const tail = tailText(job.tail.text());
-      if (job.state !== "running") {
-        const status = session.shuttingDown
-          ? `Background job ${job.id} was stopped because the session ended.`
-          : job.stopReason === "cancelled"
-            ? `Background job ${job.id} was cancelled.`
-            : `Background job ${job.id} was stopped by user.`;
-        return {
-          content: [{ type: "text", text: tail ? `${tail}\n\n${status}` : status }],
-          details: undefined,
-          isError: true,
-        };
-      }
+      updateStatus(currentCtx ?? ctx, session);
       execPromise.then(
         () =>
-          void finalizeJob(
+          finalizeJob(
             pi,
-            ctx,
+            () => currentCtx ?? ctx,
             session,
             job,
-            tee.outcome() ?? { kind: "error", message: "bash tool returned no result" },
+            outcome ?? { kind: "error", message: "bash tool returned no result" },
           ),
         (error: unknown) =>
-          void finalizeJob(
+          finalizeJob(
             pi,
-            ctx,
+            () => currentCtx ?? ctx,
             session,
             job,
-            tee.outcome() ?? {
+            outcome ?? {
               kind: "error",
               message: error instanceof Error ? error.message : String(error),
             },
           ),
       );
-      const logLine = job.logPath
-        ? `Log: ${job.logPath}`
-        : "Log unavailable; completion notification will include the output tail.";
-      const text =
-        background === true
-          ? `Started background job ${job.id}.\n${logLine}`
-          : `Command exceeded the ${config.thresholdSeconds}s foreground threshold.\n` +
-            `Moved to background job ${job.id}.\n${logLine}` +
-            (tail ? `\n\nOutput so far:\n${tail}` : "");
+
       return {
-        content: [{ type: "text", text }],
-        details: undefined,
-        structuredContent: {
-          job_id: job.id,
-          ...(job.logPath ? { log_path: job.logPath } : {}),
-          output: tail,
-        },
+        content: [{ type: "text", text: `Started background job ${job.id}.` }],
+        details: { jobId: job.id },
+        structuredContent: { job_id: job.id },
       };
     },
   });
@@ -437,7 +384,7 @@ export default function background(pi: ExtensionAPI) {
     name: CANCEL_TOOL_NAME,
     label: CANCEL_TOOL_NAME,
     description:
-      "Stop a running background bash job owned by this session and wait for cleanup. " +
+      "Stop a running background bash job owned by this session (tui/rpc modes only) and wait for cleanup. " +
       "Does not emit a completion notification.",
     promptSnippet: "Stop a running background bash job owned by this session",
     parameters: cancelParameters,
@@ -456,16 +403,15 @@ export default function background(pi: ExtensionAPI) {
       signal?.throwIfAborted();
       const trimmedId = job_id.trim();
       const displayId = oneLine(trimmedId, 64) || "(empty)";
-      const session = current;
-      if (!trimmedId || !session) {
+      if (!trimmedId) {
         throw new Error(`No running background job ${displayId} in this session.`);
       }
-      const stopped = await session.stopJob(trimmedId, "cancelled");
+      const stopped = await session.stopJob(trimmedId);
       if (!stopped) {
         throw new Error(`No running background job ${displayId} in this session.`);
       }
       if (!session.shuttingDown) {
-        updateStatus(ctx, session);
+        updateStatus(currentCtx ?? ctx, session);
       }
       const command = oneLine(stopped.command);
       const tail = tailText(stopped.tail.text());
@@ -473,11 +419,9 @@ export default function background(pi: ExtensionAPI) {
         jobId: stopped.id,
         command,
         tail,
-        ...(stopped.logPath ? { logPath: stopped.logPath } : {}),
       };
       const text =
         `Cancelled background job ${stopped.id}: ${command}` +
-        (stopped.logPath ? `\nLog: ${stopped.logPath}` : "") +
         (tail ? `\n\nLast output:\n${tail}` : "");
       return {
         content: [{ type: "text", text }],
@@ -485,7 +429,6 @@ export default function background(pi: ExtensionAPI) {
         structuredContent: {
           job_id: stopped.id,
           command,
-          ...(stopped.logPath ? { log_path: stopped.logPath } : {}),
           output: tail,
         },
       };
@@ -493,38 +436,23 @@ export default function background(pi: ExtensionAPI) {
   });
 }
 
-async function finalizeJob(
+function finalizeJob(
   pi: ExtensionAPI,
-  ctx: ExtensionContext,
+  getCtx: () => ExtensionContext,
   session: SessionJobs,
   job: JobRecord,
   outcome: JobOutcome,
-): Promise<void> {
-  // Shutdown marks registered jobs ended before ctx becomes stale, so skip UI access then.
-  if (job.state !== "running") return;
-  job.state = "ended";
-  updateStatus(ctx, session);
+): void {
+  if (!session.finishJob(job, () => updateStatus(getCtx(), session))) return;
+  if (session.shuttingDown || outcome.kind === "aborted") return;
   const durationMs = Date.now() - job.startedAtMs;
   const { content, details } = buildNotification(job, outcome, durationMs);
-  const trailer =
-    outcome.kind === "exit"
-      ? `\n[pi-background] job ${job.id} ${details.outcome} (exit ${outcome.exitCode}) after ${formatDuration(durationMs)}\n`
-      : `\n[pi-background] job ${job.id} ${details.outcome} after ${formatDuration(durationMs)}\n`;
-  try {
-    await session.appendLog(job, trailer);
-  } finally {
-    await session.closeLog(job);
-  }
-  session.jobs.delete(job.id);
-  // Aborted jobs are user- or session-initiated stops: never wake the model
-  // for them (least of all right after the user pressed Esc).
-  if (session.shuttingDown || outcome.kind === "aborted") return;
   try {
     pi.sendMessage(
       { customType: NOTIFICATION_TYPE, content, display: true, details },
       { triggerTurn: true, deliverAs: "steer" },
     );
   } catch {
-    // The session is gone; the log file remains the record of the outcome.
+    // The session already closed.
   }
 }
