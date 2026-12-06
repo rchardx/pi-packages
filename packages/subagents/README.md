@@ -6,17 +6,9 @@ automatically. The parent can continue independent work.
 
 ## Usage
 
-From the repository checkout:
-
-```bash
-pi -e ./packages/subagents
-# Or install persistently:
-pi install ./packages/subagents
-```
-
-For a checkout-free development snapshot, follow the
-[nightly tarball installation guide](../../docs/installation.md#install-a-nightly-snapshot).
-Nightlies are rolling prereleases, not npm registry publications.
+Installed as part of the `pi-packages` suite; see
+[Installation and Nightly Snapshots](../../docs/installation.md) for local
+checkout and nightly snapshot setup.
 
 Ask Pi to delegate a concrete task, for example:
 

@@ -14,26 +14,10 @@ generation turn or Pi's chat-model provider registry.
 
 ## Install
 
-From the repository root, install dependencies and try it for one session:
-
-```bash
-npm ci
-pi -e ./packages/web-access
-```
-
-To enable it persistently for your Pi user instead:
-
-```bash
-pi install ./packages/web-access
-```
-
-For a checkout-free development snapshot, follow the
-[nightly tarball installation guide](../../docs/installation.md#install-a-nightly-snapshot).
-Nightlies are rolling prereleases, not npm registry publications.
-
-The local install refers to this checkout; keep it in place and reload Pi after
-changes. Do not install both the directory and its entrypoint. The repository
-root is not a Pi package.
+Installed as part of the `pi-packages` suite; see
+[Installation and Nightly Snapshots](../../docs/installation.md) for local
+checkout and nightly snapshot setup. The repository root is not an installable
+Pi bundle.
 
 ## Enable tools
 

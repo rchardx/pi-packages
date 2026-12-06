@@ -7,11 +7,12 @@
 [![Node.js](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Frchardx%2Fpi-packages%2Fmain%2Fpackage.json&query=%24.engines.node&style=flat-square&label=Node.js&logo=nodedotjs&logoColor=white&color=5fa04e)](#compatibility)
 [![License](https://img.shields.io/github/license/rchardx/pi-packages?style=flat-square&label=License&color=0969da)](LICENSE)
 
-Personal [Pi coding agent](https://github.com/earendil-works/pi) packages
+Personal [Pi coding agent](https://github.com/earendil-works/pi) package suite
 maintained in one npm-workspaces repository. Each capability lives in its own
-[`packages/<capability>/`](packages/README.md) directory.
+[`packages/<capability>/`](packages/README.md) directory and the suite is
+installed together.
 
-Install individual packages from a local checkout or the rolling
+Install the suite from a local checkout or the rolling
 [Nightly GitHub prerelease](https://github.com/rchardx/pi-packages/releases/tag/nightly).
 Packages are `private: true` and are not published to npm; the repository root
 is not an installable Pi bundle.
@@ -43,13 +44,14 @@ repository and install dependencies once:
 git clone https://github.com/rchardx/pi-packages.git
 cd pi-packages
 npm ci
+for pkg in ./packages/*/; do
+  pi install "$pkg"
+done
 ```
 
-Run `pi -e ./packages/<capability>` for one session or
-`pi install ./packages/<capability>` for a persistent local registration. For
-checkout-free nightly archives, upgrades, rollback, and isolated local tarball
-testing, see [Installation and Nightly Snapshots](docs/installation.md) and
-[Development, Packaging, and Nightly Operations](docs/development.md).
+For checkout-free nightly archives, upgrades, rollback, and isolated local
+tarball debugging, see [Installation and Nightly Snapshots](docs/installation.md)
+and [Development, Packaging, and Nightly Operations](docs/development.md).
 
 ## Compatibility
 

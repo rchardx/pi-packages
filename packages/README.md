@@ -1,8 +1,8 @@
 # Packages
 
-Each direct child directory is an independently owned Pi package and npm
-workspace. Install only the capabilities you need; the repository root is not an
-installable Pi bundle.
+Each direct child directory is a workspace package under
+`@rchardx/pi-<capability>`, and the suite is installed together; the repository
+root is not an installable Pi bundle.
 
 ## Available packages
 
@@ -12,7 +12,7 @@ installable Pi bundle.
 | `@rchardx/pi-web-access` | `packages/web-access/index.ts` | `web_fetch`, `web_search` tools | `~/.pi/agent/web-access.json` (required to enable tools) | `tui`, `rpc`, `print`, `json` | [web-access/README.md](web-access/README.md) |
 | `@rchardx/pi-background` | `packages/background/index.ts` | `bash` tool override, `bash_cancel`, `/background` | `~/.pi/agent/background.json` | Backgrounding and `bash_cancel` in `tui`/`rpc`; foreground-only in `print`/`json` | [background/README.md](background/README.md) |
 | `@rchardx/pi-subagents` | `packages/subagents/index.ts` | `subagent`, `subagent_cancel`, `subagent_list`, `subagent_send`, `subagent_wait`, `/subagents` | `~/.pi/agent/subagents.json` | `tui`, `rpc` on Linux/macOS (hidden in `print`/`json`) | [subagents/README.md](subagents/README.md) |
-| `@rchardx/pi-swarm` | `packages/swarm/index.ts` | `swarm`, `/swarm` (plus worker `swarm_post`) | `~/.pi/agent/subagents.json` (optional roles; requires `@rchardx/pi-subagents`) | `tui`, `rpc` on Linux/macOS (hidden in `print`/`json`) | [swarm/README.md](swarm/README.md) |
+| `@rchardx/pi-swarm` | `packages/swarm/index.ts` | `swarm`, `/swarm` (plus worker `swarm_post`) | `~/.pi/agent/subagents.json` (optional roles) | `tui`, `rpc` on Linux/macOS (hidden in `print`/`json`) | [swarm/README.md](swarm/README.md) |
 | `@rchardx/pi-statusline` | `packages/statusline/index.ts` | Custom 2-line footer | None | `tui` only | [statusline/README.md](statusline/README.md) |
 | `@rchardx/pi-skills` | `packages/skills/skills/` | `deep-research`, `/skill:talk-through`, `/skill:review-and-resolve` | `~/.pi/agent/subagents.json` (optional `reviewer` role) | Depends on skill (all modes for `deep-research`; `tui`/`rpc` for `talk-through` and `review-and-resolve`) | [skills/README.md](skills/README.md) |
 
@@ -51,12 +51,12 @@ set.
   other extension statuses inline on line 1 above model, context, cost, and
   token/cache statistics on line 2.
 - **[skills](skills/README.md):** bundles zero-runtime-dependency workflow
-  skills, including `deep-research` (read-only codebase and external research
-  with optional `subagents`, `web-access`, and `ask`), `talk-through`
-  (read-only design clarification and confirmation ending in a concise settled
-  brief), and `review-and-resolve` (multi-round blind pull or merge request
-  review orchestrated through `@rchardx/pi-subagents` and optional
-  `@rchardx/pi-ask`).
+  skills: `deep-research` (read-only codebase and external research composing
+  `subagents`, `ask`, and opt-in `web-access` when active in the session),
+  `talk-through` (interactive design clarification and confirmation via `ask`,
+  ending in a concise settled brief), and `review-and-resolve` (multi-round
+  blind pull or merge request review orchestrated through `subagents` and
+  `ask`).
 
 ## Installation and boundaries
 
