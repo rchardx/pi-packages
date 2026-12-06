@@ -1,6 +1,7 @@
 import type { ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import {
   type AskDetails,
+  type AskOption,
   type AskQuestion,
   OTHER_OPTION_LABEL,
   type QuestionAnswer,
@@ -11,55 +12,12 @@ type RpcDialogUI = Pick<ExtensionUIContext, "select" | "input">;
 
 const CONFIRM_MULTI_LABEL = "✓ Confirm selection";
 
-function formatOptionRow(label: string, description: string | undefined): string {
-  return description ? `${label} — ${description}` : label;
+function formatOptionRow(index: number, option: AskOption): string {
+  const body = option.description ? `${option.label} — ${option.description}` : option.label;
+  return `${index + 1}. ${body}`;
 }
 
-async function askSingleRpc(
-  question: AskQuestion,
-  title: string,
-  ui: RpcDialogUI,
-  signal?: AbortSignal,
-): Promise<QuestionAnswer | undefined> {
-  const labelByDisplay = new Map(
-    question.options.map((option) => [
-      formatOptionRow(option.label, option.description),
-      option.label,
-    ]),
-  );
-  const choices = [...labelByDisplay.keys(), OTHER_OPTION_LABEL];
-  const dialogOptions = signal ? { signal } : undefined;
-
-  for (;;) {
-    const choice = await ui.select(title, choices, dialogOptions);
-    signal?.throwIfAborted();
-    if (choice === undefined) return undefined;
-    if (choice === OTHER_OPTION_LABEL) {
-      const custom = await ui.input(title, "Type your answer…", dialogOptions);
-      signal?.throwIfAborted();
-      const trimmed = custom !== undefined ? singleLine(custom) : "";
-      if (!trimmed) continue;
-      return {
-        id: question.id,
-        header: question.header,
-        question: question.question,
-        selected: [],
-        customText: trimmed,
-      };
-    }
-    const selectedLabel = labelByDisplay.get(choice);
-    if (selectedLabel !== undefined) {
-      return {
-        id: question.id,
-        header: question.header,
-        question: question.question,
-        selected: [selectedLabel],
-      };
-    }
-  }
-}
-
-async function askMultiRpc(
+async function askQuestionRpc(
   question: AskQuestion,
   title: string,
   ui: RpcDialogUI,
@@ -67,52 +25,80 @@ async function askMultiRpc(
 ): Promise<QuestionAnswer | undefined> {
   const selectedIndices = new Set<number>();
   const dialogOptions = signal ? { signal } : undefined;
+  const dialogTitle = question.multiSelect ? `${title} (select one or more)` : title;
   let customText = "";
 
   for (;;) {
     const optionRows = question.options.map((option, index) => {
-      const marker = selectedIndices.has(index) ? "[✓]" : "[ ]";
-      return `${marker} ${formatOptionRow(option.label, option.description)}`;
+      const numbered = formatOptionRow(index, option);
+      return question.multiSelect
+        ? `${selectedIndices.has(index) ? "[✓]" : "[ ]"} ${numbered}`
+        : numbered;
     });
-    const otherRow = customText ? `[✓] Other: ${customText}` : `[ ] ${OTHER_OPTION_LABEL}`;
+    const otherRow = question.multiSelect
+      ? customText
+        ? `[✓] Other: ${customText}`
+        : `[ ] ${OTHER_OPTION_LABEL}`
+      : OTHER_OPTION_LABEL;
     const hasSelection = selectedIndices.size > 0 || customText.length > 0;
-    const choices = [...optionRows, otherRow, ...(hasSelection ? [CONFIRM_MULTI_LABEL] : [])];
+    const choices = [
+      ...optionRows,
+      otherRow,
+      ...(question.multiSelect && hasSelection ? [CONFIRM_MULTI_LABEL] : []),
+    ];
 
-    const choice = await ui.select(`${title} (select one or more)`, choices, dialogOptions);
+    const choice = await ui.select(dialogTitle, choices, dialogOptions);
     signal?.throwIfAborted();
     if (choice === undefined) return undefined;
 
-    if (choice === CONFIRM_MULTI_LABEL) {
-      const selected = question.options
-        .filter((_, index) => selectedIndices.has(index))
-        .map((option) => option.label);
+    if (question.multiSelect && choice === CONFIRM_MULTI_LABEL) {
       return {
         id: question.id,
         header: question.header,
         question: question.question,
-        selected,
+        selected: question.options
+          .filter((_, index) => selectedIndices.has(index))
+          .map((option) => option.label),
         ...(customText ? { customText } : {}),
       };
     }
 
     if (choice === otherRow) {
-      const custom = await ui.input(
-        title,
-        "Type your answer (leave empty to clear)…",
-        dialogOptions,
-      );
+      const placeholder = question.multiSelect
+        ? "Type your answer (leave empty to clear)…"
+        : "Type your answer…";
+      const custom = await ui.input(title, placeholder, dialogOptions);
       signal?.throwIfAborted();
       if (custom !== undefined) {
-        customText = singleLine(custom);
+        const trimmed = singleLine(custom);
+        if (!question.multiSelect) {
+          if (!trimmed) continue;
+          return {
+            id: question.id,
+            header: question.header,
+            question: question.question,
+            selected: [],
+            customText: trimmed,
+          };
+        }
+        customText = trimmed;
       }
       continue;
     }
 
     const rowIndex = optionRows.indexOf(choice);
-    if (rowIndex !== -1) {
-      if (selectedIndices.has(rowIndex)) selectedIndices.delete(rowIndex);
-      else selectedIndices.add(rowIndex);
+    const picked = question.options[rowIndex];
+    if (!picked) continue;
+    if (!question.multiSelect) {
+      return {
+        id: question.id,
+        header: question.header,
+        question: question.question,
+        selected: [picked.label],
+      };
     }
+    if (selectedIndices.has(rowIndex)) selectedIndices.delete(rowIndex);
+    else selectedIndices.add(rowIndex);
   }
 }
 
@@ -125,10 +111,7 @@ export async function runRpcAsk(
   const total = questions.length;
   for (const [index, question] of questions.entries()) {
     const prefix = total > 1 ? `[${index + 1}/${total} · ${question.header}] ` : "";
-    const title = `${prefix}${question.question}`;
-    const answer = question.multiSelect
-      ? await askMultiRpc(question, title, ui, signal)
-      : await askSingleRpc(question, title, ui, signal);
+    const answer = await askQuestionRpc(question, `${prefix}${question.question}`, ui, signal);
     if (!answer) {
       return { cancelled: true, answers: [] };
     }
