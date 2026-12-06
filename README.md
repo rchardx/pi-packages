@@ -64,8 +64,7 @@ and [Development, Packaging, and Nightly Operations](docs/development.md).
 | Verified Node.js runtimes | Node `22.19.0` and Node `26.13.1` on Linux |
 
 Each package's `README.md` records its platform scope and any external binary or
-provider requirements. See [AGENTS.md](AGENTS.md#compatibility) for how
-compatibility is verified and updated.
+provider requirements.
 
 ## Contributing and license
 
