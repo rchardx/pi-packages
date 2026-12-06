@@ -1,5 +1,9 @@
 export type WebToolKind = "search" | "fetch";
 
+export const FETCH_TIMEOUT_MS = 60_000;
+export const SEARCH_TIMEOUT_MS = 120_000;
+export const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
+
 export interface HttpErrorOptions {
   label: string;
   providerLabel: string;

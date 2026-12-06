@@ -57,6 +57,21 @@ export function normalizeSourceUrl(input: string): string | undefined {
   return url.href;
 }
 
+export function selectUsableResults<T extends { url: string }>(
+  items: readonly T[],
+  count: number,
+): { entries: T[]; omittedInvalidUrls: number } {
+  const usable: T[] = [];
+  for (const item of items) {
+    const normalizedUrl = normalizeSourceUrl(item.url);
+    if (normalizedUrl) usable.push({ ...item, url: normalizedUrl });
+  }
+  return {
+    entries: usable.slice(0, count),
+    omittedInvalidUrls: items.length - usable.length,
+  };
+}
+
 function invalidDomainFilterError(
   label: string,
   field: "include_domains" | "exclude_domains",

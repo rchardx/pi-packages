@@ -1,20 +1,16 @@
 import { type Static, Type } from "typebox";
 import { resolveDeepSeekHeaders, resolveExaHeaders, resolveParallelHeaders } from "./auth.ts";
 import {
+  DEFAULT_SEARCH_COUNT,
   MAX_MAX_AGE_HOURS,
   MIN_MAX_AGE_HOURS,
   type ResolvedSearchTarget,
   SEARCH_MODES,
 } from "./config.ts";
-import {
-  DEEPSEEK_MAX_QUERY_CHARACTERS,
-  DEFAULT_SEARCH_COUNT,
-  MAX_RESPONSE_BYTES,
-  SEARCH_TIMEOUT_MS,
-  searchDeepSeek,
-} from "./providers/deepseek.ts";
+import { DEEPSEEK_MAX_QUERY_CHARACTERS, searchDeepSeek } from "./providers/deepseek.ts";
 import { searchExa } from "./providers/exa.ts";
 import { PARALLEL_MAX_QUERY_CHARACTERS, searchParallel } from "./providers/parallel.ts";
+import { MAX_RESPONSE_BYTES, SEARCH_TIMEOUT_MS } from "./request.ts";
 import { MAX_DOMAIN_FILTERS } from "./url.ts";
 
 export {

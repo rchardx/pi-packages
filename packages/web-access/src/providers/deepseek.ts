@@ -1,7 +1,7 @@
-import { type Static, Type } from "typebox";
+import { Type } from "typebox";
 import { Check } from "typebox/value";
 import { DEEPSEEK_API_ORIGIN, resolveDeepSeekHeaders } from "../auth.ts";
-import type { SearchMode } from "../config.ts";
+import { DEFAULT_SEARCH_COUNT, type SearchInput } from "../config.ts";
 import {
   type FetchStructuredOutput,
   formatFetchOutput,
@@ -9,14 +9,17 @@ import {
   type SearchStructuredOutput,
   singleLine,
 } from "../output.ts";
-import { postJson, type WebToolKind, withDeadline } from "../request.ts";
-import { normalizeFetchUrl, normalizeSourceUrl } from "../url.ts";
+import {
+  FETCH_TIMEOUT_MS,
+  MAX_RESPONSE_BYTES,
+  postJson,
+  SEARCH_TIMEOUT_MS,
+  type WebToolKind,
+  withDeadline,
+} from "../request.ts";
+import { normalizeFetchUrl, selectUsableResults } from "../url.ts";
 
 export const DEEPSEEK_MAX_QUERY_CHARACTERS = 128;
-export const FETCH_TIMEOUT_MS = 60_000;
-export const SEARCH_TIMEOUT_MS = 120_000;
-export const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
-export const DEFAULT_SEARCH_COUNT = 10;
 
 const LABELS = { search: "DeepSeek Search", fetch: "DeepSeek Fetch" } as const;
 
@@ -48,17 +51,6 @@ const SearchResponse = Type.Object({
     }),
   ),
 });
-
-export interface SearchInput {
-  query: string;
-  count?: number;
-  need_content?: boolean;
-  mode?: SearchMode;
-  max_age_hours?: number;
-  include_domains?: string[];
-  exclude_domains?: string[];
-  after_date?: string;
-}
 
 export async function fetchDeepSeek(
   input: string,
@@ -159,14 +151,7 @@ export async function searchDeepSeek(
     if (!Check(SearchResponse, data)) {
       throw new Error("DeepSeek Search returned an invalid results schema.");
     }
-    const usable = data.results.flatMap(
-      (item): Array<Static<typeof SearchResponse>["results"][number]> => {
-        const normalizedUrl = normalizeSourceUrl(item.url);
-        return normalizedUrl ? [{ ...item, url: normalizedUrl }] : [];
-      },
-    );
-    const omittedInvalidUrls = data.results.length - usable.length;
-    const entries = usable.slice(0, count);
+    const { entries, omittedInvalidUrls } = selectUsableResults(data.results, count);
     const results = entries.map((item) => {
       const siteName = item.site_name ? singleLine(item.site_name) : "";
       const publishedDate = item.date ? singleLine(item.date) : "";

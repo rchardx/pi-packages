@@ -18,22 +18,32 @@ function searchGuidelines(config: Config): string[] {
   ];
   if (!config.search) return guidelines;
   const target = resolveSearchTarget(config.search);
-  if (target.provider === "exa") {
-    const mode = target.options.mode ?? DEFAULT_EXA_SEARCH_MODE;
-    const maxAge =
-      target.options.maxAgeHours !== undefined
-        ? `${target.options.maxAgeHours}h`
-        : "provider default";
-    guidelines.push(
-      `Active search provider is Exa (defaults: mode="${mode}", maxAgeHours=${maxAge}; mode="lite" cannot be combined with max_age_hours).`,
-    );
-  } else if (target.provider === "parallel") {
-    const mode = target.options.mode ?? DEFAULT_PARALLEL_SEARCH_MODE;
-    const maxAge =
-      target.options.maxAgeHours !== undefined ? `${target.options.maxAgeHours}h` : "index cache";
-    guidelines.push(
-      `Active search provider is Parallel (defaults: mode="${mode}", maxAgeHours=${maxAge}; omit need_content; domain/path prefixes require mode "fast", "basic", or "advanced", not "turbo").`,
-    );
+  switch (target.provider) {
+    case "exa": {
+      const mode = target.options.mode ?? DEFAULT_EXA_SEARCH_MODE;
+      const maxAge =
+        target.options.maxAgeHours !== undefined
+          ? `${target.options.maxAgeHours}h`
+          : "provider default";
+      guidelines.push(
+        `Active search provider is Exa (defaults: mode="${mode}", maxAgeHours=${maxAge}; mode="lite" cannot be combined with max_age_hours).`,
+      );
+      break;
+    }
+    case "parallel": {
+      const mode = target.options.mode ?? DEFAULT_PARALLEL_SEARCH_MODE;
+      const maxAge =
+        target.options.maxAgeHours !== undefined ? `${target.options.maxAgeHours}h` : "index cache";
+      guidelines.push(
+        `Active search provider is Parallel (defaults: mode="${mode}", maxAgeHours=${maxAge}; omit need_content; domain/path prefixes require mode "fast", "basic", or "advanced", not "turbo").`,
+      );
+      break;
+    }
+    case "deepseek":
+      guidelines.push(
+        "Active search provider is DeepSeek (queries: 1–128 characters; omit mode, max_age_hours, include_domains, exclude_domains, and after_date; use inline operators such as site: when needed).",
+      );
+      break;
   }
   return guidelines;
 }
@@ -44,15 +54,22 @@ function fetchGuidelines(config: Config): string[] {
   ];
   if (!config.fetch) return guidelines;
   const target = resolveFetchTarget(config.fetch);
-  if (target.provider === "exa" || target.provider === "parallel") {
-    const providerLabel = target.provider === "exa" ? "Exa" : "Parallel";
-    const maxAge =
-      target.options.maxAgeHours !== undefined
-        ? `${target.options.maxAgeHours}h`
-        : "provider default";
-    guidelines.push(
-      `Active fetch provider is ${providerLabel} (default maxAgeHours=${maxAge}). Pass objective on large pages to extract focused excerpts.`,
-    );
+  switch (target.provider) {
+    case "exa":
+    case "parallel": {
+      const providerLabel = target.provider === "exa" ? "Exa" : "Parallel";
+      const maxAge =
+        target.options.maxAgeHours !== undefined
+          ? `${target.options.maxAgeHours}h`
+          : "provider default";
+      guidelines.push(
+        `Active fetch provider is ${providerLabel} (default maxAgeHours=${maxAge}). Pass objective on large pages to extract focused excerpts.`,
+      );
+      break;
+    }
+    case "deepseek":
+      guidelines.push("Active fetch provider is DeepSeek (omit objective and max_age_hours).");
+      break;
   }
   return guidelines;
 }

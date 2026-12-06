@@ -85,8 +85,8 @@ filters, URLs, or fetch objectives to that provider:
 - Routing is independent of the active Pi chat model (`ctx.model`), and there is
   no cross-provider fallback: once the target provider is selected, failures
   report directly without forwarding the query or URL elsewhere.
-- When `exa` or `parallel` is the active provider on load or `/reload`, the
-  registered tool guidelines inform Pi of the configured defaults and
+- When a capability is enabled on load or `/reload`, the registered tool
+  guidelines inform Pi of the active provider, configured defaults, and
   provider-specific call constraints (per-call override parameters are declared
   in the tool schemas).
 
@@ -250,13 +250,14 @@ returned targeted or fallback excerpts, search mode when applicable, result
 count for Search, and Pi-reported execution time).
 
 Use Pi's expand-tools shortcut (normally `ctrl+o`) to reveal Markdown content,
-compact Fetch publication dates and objectives when present, numbered search
-results, source URLs, compact publication dates, provider-accurate body labels
-(`Summary` on DeepSeek, `Highlights` on Exa, `Excerpts` on Parallel, and
-`Page content` when `need_content` is `true`), and optional page content. The
-title and summary keep the same style in both views; the shortcut hint follows
-your keybindings. Errors, omitted-source notices, and full-output file paths
-remain visible on current provider cards when collapsed.
+the normalized requested URL, compact Fetch publication dates and objectives
+when present, numbered search results, source URLs, compact publication dates,
+provider-accurate body labels (`Summary` on DeepSeek, `Highlights` on Exa,
+`Excerpts` on Parallel, and `Page content` when `need_content` is `true`), and
+optional page content. Collapsed single-line titles wrap in full when expanded;
+the shortcut hint follows your keybindings and is omitted when a search returns
+zero results. Errors, omitted-source notices, and full-output file paths remain
+visible on current provider cards when collapsed.
 
 Expansion only reveals the existing bounded preview: it does not fetch again or
 read the full-output file. Use `read` for that file. Presentation metadata in
