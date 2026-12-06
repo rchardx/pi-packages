@@ -153,8 +153,6 @@ export function createAskComponent(
   let editingCustom = false;
   let componentFocused = false;
   let finished = false;
-  let cachedWidth: number | undefined;
-  let cachedLines: string[] | undefined;
 
   const input = new Input({
     prompt: "> ",
@@ -167,8 +165,6 @@ export function createAskComponent(
   }
 
   function invalidate(): void {
-    cachedWidth = undefined;
-    cachedLines = undefined;
     input.invalidate();
   }
 
@@ -387,7 +383,6 @@ export function createAskComponent(
 
   function render(width: number): string[] {
     const safeWidth = Math.max(1, width);
-    if (cachedLines && cachedWidth === safeWidth) return cachedLines;
 
     const confirmKey = bindingLabel(keybindings, "tui.select.confirm");
     const cancelKey = bindingLabel(keybindings, "tui.select.cancel");
@@ -453,8 +448,6 @@ export function createAskComponent(
         pushPrefixedWrapped(lines, " ", hint, safeWidth);
       }
       lines.push(theme.fg("border", "─".repeat(safeWidth)));
-      cachedWidth = safeWidth;
-      cachedLines = lines;
       return lines;
     }
 
@@ -554,8 +547,6 @@ export function createAskComponent(
     }
 
     lines.push(theme.fg("border", "─".repeat(safeWidth)));
-    cachedWidth = safeWidth;
-    cachedLines = lines;
     return lines;
   }
 

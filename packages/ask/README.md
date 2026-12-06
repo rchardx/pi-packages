@@ -65,11 +65,13 @@ ask({
   remappable TUI keybindings (`tui.select.*` and `tui.input.submit`), and
   `Tab` / `Shift+Tab` / `←` / `→` tab navigation across multi-question prompts
   before final review on `✓ Submit`. Pressing `Escape` (or your configured
-  `tui.select.cancel` key) cancels the entire prompt (`cancelled: true`,
+  `tui.select.cancel` key) backs out of the `Other…` text input to the option
+  list, or cancels the entire prompt from the option list (`cancelled: true`,
   `answers: []`).
 - **RPC (`rpc`):** falls back to sequential `ctx.ui.select()` and
-  `ctx.ui.input()` dialogs, preserving single-select, multi-select toggling,
-  `Other…` free-text entry, and `AbortSignal` cancellation.
+  `ctx.ui.input()` dialogs with numbered option rows, preserving single-select,
+  multi-select toggling, `Other…` free-text entry, and `AbortSignal`
+  cancellation.
 - **Headless (`print`, `json`, including delegated subagent runs):** `ask` stays
   active in the session loadout so resuming a session across `print` and `tui`
   modes preserves tool selection, while `prepareLoadout` hides `ask` from model
@@ -81,7 +83,8 @@ ask({
 Cards use a lowercase **`ask`** header (`ask  <question>` for one question or
 `ask (N questions)  <headers>` for multi-question calls) and a two-line
 collapsed summary (`Answered: …` or `Answered N questions`, or `Cancelled`).
-Expanding (`ctrl+o`) reveals each question and its selected or custom answer.
+Expanding (`app.tools.expand`, `ctrl+o` by default) reveals each question and
+its selected or custom answer.
 
 ## Compatibility
 
