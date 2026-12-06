@@ -28,7 +28,7 @@ current session and submits the request to the coordinator. Before activation,
 standalone `subagent*` declarations so the coordinator sees a single,
 unambiguous multi-agent tool surface, and `before_agent_start` maintains a
 sanitized `<swarm_roster>` system-prompt section listing active worker names,
-roles, and states (`starting`, `working`, `waiting`, `failed`).
+roles, and states (`starting`, `working`, `waiting`).
 
 Continue chatting directly with the coordinator in Pi's main editor on follow-up
 turns without repeating `/swarm`. Enter `/swarm` with no arguments at any time
@@ -45,7 +45,7 @@ the root session (`#1 [coordinator -> @parser]`, `#3 [parser -> @validator]`,
   worker `swarm_post` take an explicit `to` list (normalizing leading `@` and
   casing so `"@Parser"` and `"parser"` match alike, plus `"all"`, and
   `"coordinator"` from workers). Every recipient is validated against the live
-  roster—typos, crashed (`failed`) or killed workers, comma-joined strings, or
+  roster—typos, exited or killed workers, comma-joined strings, or
   self-only posts fail immediately with the current active member list rather
   than silently dropping wakeups, while message bodies can safely contain code
   tokens such as `@rchardx/pi-swarm` or `@param`.
@@ -68,6 +68,9 @@ the root session (`#1 [coordinator -> @parser]`, `#3 [parser -> @validator]`,
   3. *Autonomous hop bound:* after `16` consecutive worker-to-worker posts
      without coordinator input, automatic peer wakeups pause and the coordinator
      is awakened to review the board.
+  4. *Unexpected worker exit:* if a worker process exits unexpectedly, it is
+     removed from the active roster and a `system -> @coordinator` notice with
+     its exit summary is posted on the board.
 
 ### Coordinator and worker tool contracts
 
@@ -137,7 +140,6 @@ declarations and direct tool or command execution fails closed.
 | Concurrent active workers per session | `8` (`starting` + `working` + `waiting`), also bounded by `subagents.json` `maxConcurrent` |
 | Initial `brief` input | `31 KiB` UTF-8 (`31744` bytes), nonempty |
 | Board `message` input (`post` / `swarm_post`) | `15 KiB` UTF-8 (`15360` bytes), nonempty |
-| Retained failed worker records | `8` most recent |
 | Retained board history in memory | `200` posts |
 | Autonomous worker-to-worker post cap per coordinator turn | `16` posts |
 

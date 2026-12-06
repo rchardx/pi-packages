@@ -14,7 +14,6 @@ import {
   MAX_BRIEF_BYTES,
   MAX_BRIEF_INPUT_BYTES,
   MAX_CONCURRENT_WORKERS,
-  MAX_FAILED_WORKERS,
   MAX_MESSAGE_BYTES,
   MAX_POST_INPUT_BYTES,
   MAX_STATUS_POSTS,
@@ -42,7 +41,6 @@ interface WorkerRecord {
   pendingWake: boolean;
   startupAbort: AbortController;
   startupDone: Promise<void>;
-  error?: string;
   handle?: ManagedChildHandle;
 }
 
@@ -53,8 +51,8 @@ export interface SwarmBoardOptions {
   onCoordinatorWake: () => void;
 }
 
-export function isLiveState(state: WorkerState): boolean {
-  return state === "starting" || state === "working" || state === "waiting";
+function isLiveWorker(worker: WorkerRecord): boolean {
+  return worker.state !== "killed";
 }
 
 export function formatPostBlock(post: BoardPost): string {
@@ -80,27 +78,17 @@ export class SwarmBoard {
   }
 
   liveWorkerNames(): string[] {
-    const names: string[] = [];
-    for (const worker of this.workers.values()) {
-      if (isLiveState(worker.state)) names.push(worker.name);
-    }
-    return names;
+    return [...this.workers.keys()];
   }
 
-  counts(): { working: number; waiting: number; failed: number } {
+  counts(): { working: number; waiting: number } {
     let working = 0;
     let waiting = 0;
-    let failed = 0;
     for (const worker of this.workers.values()) {
-      if (worker.state === "starting" || worker.state === "working") working++;
-      else if (worker.state === "waiting") waiting++;
-      else if (worker.state === "failed") failed++;
+      if (worker.state === "waiting") waiting++;
+      else working++;
     }
-    return { working, waiting, failed };
-  }
-
-  hasAnyWorkers(): boolean {
-    return this.workers.size > 0;
+    return { working, waiting };
   }
 
   snapshots(now = Date.now()): WorkerSnapshot[] {
@@ -110,7 +98,6 @@ export class SwarmBoard {
       state: worker.state,
       elapsedMs: Math.max(0, now - worker.cycleStartedAt),
       briefSummary: worker.briefSummary,
-      ...(worker.error ? { error: worker.error } : {}),
     }));
   }
 
@@ -156,12 +143,6 @@ export class SwarmBoard {
           );
         }
         if (!liveWorkers.includes(target)) {
-          const dead = this.workers.get(target);
-          if (dead?.state === "failed") {
-            throw new Error(
-              `Worker "${target}" exited (failed) and cannot receive posts; respawn it with action "add" if needed. Active workers: ${liveWorkers.join(", ")}.`,
-            );
-          }
           throw new Error(
             `Unknown or inactive worker "${target}". Active workers: ${liveWorkers.join(", ")} (or "all").`,
           );
@@ -200,12 +181,6 @@ export class SwarmBoard {
         continue;
       }
       if (!validTargets.includes(target)) {
-        const dead = this.workers.get(target);
-        if (dead?.state === "failed") {
-          throw new Error(
-            `Target worker "${target}" exited (failed) and is no longer running. Active targets: ${[...validTargets, "all"].join(", ")}.`,
-          );
-        }
         throw new Error(
           `Unknown or inactive target "${target}". Active targets: ${[...validTargets, "all"].join(", ")}.`,
         );
@@ -227,7 +202,7 @@ export class SwarmBoard {
     params: { name: string | undefined; role?: string; brief: string | undefined },
     ctx: ExtensionToolContext,
     signal?: AbortSignal,
-  ): Promise<{ name: string; role?: string; postId: number }> {
+  ): Promise<{ name: string; role?: string; postId: number; body: string }> {
     if (this.closed) throw new Error("The owning session has ended.");
     const name = validateWorkerName(params.name);
     const brief = params.brief?.trim() ?? "";
@@ -235,12 +210,12 @@ export class SwarmBoard {
       throw new Error(`Worker brief must be nonempty and at most ${MAX_BRIEF_INPUT_BYTES} bytes.`);
     }
     const existing = this.workers.get(name);
-    if (existing && isLiveState(existing.state)) {
+    if (existing) {
       throw new Error(
         `Worker "${name}" already exists (${existing.state}). Use action "post" with to: ["${name}"] to message it instead of spawning a duplicate.`,
       );
     }
-    if (this.liveWorkerNames().length >= this.maxConcurrent) {
+    if (this.workers.size >= this.maxConcurrent) {
       throw new Error(
         `At most ${this.maxConcurrent} swarm workers may be active in one session. Message an existing worker with "post" or "kill" an unneeded worker first.`,
       );
@@ -324,6 +299,7 @@ export class SwarmBoard {
         name,
         ...(worker.role ? { role: worker.role } : {}),
         postId: briefPost.id,
+        body: briefPost.message,
       };
     } catch (error) {
       if (this.workers.get(name) === worker) {
@@ -351,7 +327,7 @@ export class SwarmBoard {
     const post = this.appendPost("coordinator", to, "post", message);
     for (const target of to) {
       const worker = this.workers.get(target);
-      if (worker && isLiveState(worker.state)) {
+      if (worker && isLiveWorker(worker)) {
         void this.flushToWorker(worker);
       }
     }
@@ -365,14 +341,12 @@ export class SwarmBoard {
       throw new Error("Worker 'name' (or 'all') is required for action 'kill'.");
     }
     if (normalized === "all") {
-      const targets = [...this.workers.values()].filter((w) => isLiveState(w.state));
-      for (const [key, worker] of this.workers) {
-        if (isLiveState(worker.state)) {
-          worker.state = "killed";
-          worker.startupAbort.abort();
-        }
-        this.workers.delete(key);
+      const targets = [...this.workers.values()];
+      for (const worker of targets) {
+        worker.state = "killed";
+        worker.startupAbort.abort();
       }
+      this.workers.clear();
       this.options.onUpdate();
       await Promise.allSettled(
         targets.map(async (worker) => {
@@ -521,7 +495,7 @@ export class SwarmBoard {
     worker: WorkerRecord,
     payload: unknown,
   ): { id: number; to: string[]; activeTargets: string[] } {
-    if (this.closed || !isLiveState(worker.state)) {
+    if (this.closed || !isLiveWorker(worker)) {
       throw new Error(`Worker "${worker.name}" is no longer active.`);
     }
     if (
@@ -573,7 +547,7 @@ export class SwarmBoard {
     for (const target of to) {
       if (target === "coordinator") continue;
       const recipient = this.workers.get(target);
-      if (recipient && isLiveState(recipient.state)) {
+      if (recipient && isLiveWorker(recipient)) {
         void this.flushToWorker(recipient);
       }
     }
@@ -585,7 +559,7 @@ export class SwarmBoard {
   }
 
   private handleWorkerIdle(worker: WorkerRecord, result: Result): void {
-    if (this.closed || !isLiveState(worker.state)) return;
+    if (this.closed || !isLiveWorker(worker)) return;
     const hadPost = worker.postedInCycle;
     worker.state = "waiting";
 
@@ -610,19 +584,16 @@ export class SwarmBoard {
   }
 
   private handleWorkerExit(worker: WorkerRecord, result: Result): void {
-    if (this.closed || worker.state === "killed" || worker.state === "failed") return;
-    worker.state = "failed";
+    if (this.closed || !isLiveWorker(worker)) return;
+    worker.state = "killed";
     delete worker.handle;
+    if (this.workers.get(worker.name) === worker) {
+      this.workers.delete(worker.name);
+    }
     const summary = boundedUtf8(
       result.report.trim() || `Worker "${worker.name}" exited (${result.status}).`,
       MAX_POST_INPUT_BYTES,
     );
-    worker.error = singleLine(summary, 160);
-    if (this.workers.get(worker.name) === worker) {
-      this.workers.delete(worker.name);
-      this.workers.set(worker.name, worker);
-    }
-    this.pruneFailedWorkers();
     this.appendPost(
       "system",
       ["coordinator"],
@@ -631,21 +602,6 @@ export class SwarmBoard {
     );
     this.markCoordinatorWake();
     this.options.onUpdate();
-  }
-
-  private pruneFailedWorkers(): void {
-    let failedCount = 0;
-    for (const worker of this.workers.values()) {
-      if (worker.state === "failed") failedCount++;
-    }
-    if (failedCount <= MAX_FAILED_WORKERS) return;
-    for (const [key, worker] of this.workers) {
-      if (failedCount <= MAX_FAILED_WORKERS) break;
-      if (worker.state === "failed") {
-        this.workers.delete(key);
-        failedCount--;
-      }
-    }
   }
 
   private hasUnseenTargetedPosts(worker: WorkerRecord): boolean {
@@ -665,10 +621,7 @@ export class SwarmBoard {
 
   private checkQuiescence(): void {
     const anyBusy = [...this.workers.values()].some(
-      (worker) =>
-        worker.state === "starting" ||
-        worker.state === "working" ||
-        (isLiveState(worker.state) && worker.flushing),
+      (worker) => worker.state === "starting" || worker.state === "working" || worker.flushing,
     );
     if (!anyBusy && this.hasUnseenForCoordinator()) {
       this.markCoordinatorWake();
@@ -681,7 +634,7 @@ export class SwarmBoard {
   }
 
   private async flushToWorker(worker: WorkerRecord): Promise<void> {
-    if (this.closed || !isLiveState(worker.state) || this.peerWakePaused) return;
+    if (this.closed || !isLiveWorker(worker) || this.peerWakePaused) return;
     if (worker.state === "starting" || !worker.handle) {
       worker.pendingWake = true;
       return;
@@ -692,7 +645,7 @@ export class SwarmBoard {
     }
     worker.flushing = true;
     try {
-      while (!this.closed && isLiveState(worker.state) && worker.handle && !this.peerWakePaused) {
+      while (!this.closed && isLiveWorker(worker) && worker.handle && !this.peerWakePaused) {
         worker.pendingWake = false;
         const unseen = this.posts.filter(
           (post) => post.id > worker.lastDeliveredPostId && post.from !== worker.name,
@@ -759,8 +712,7 @@ export function formatStatusReport(
   } else {
     const workerLines = snapshots.map((item) => {
       const roleTag = item.role ? `, role: ${item.role}` : "";
-      const head = `- ${item.name} [${item.state}${roleTag}]: ${item.briefSummary}`;
-      return item.error ? `${head}\n  Error: ${item.error}` : head;
+      return `- ${item.name} [${item.state}${roleTag}]: ${item.briefSummary}`;
     });
     sections.push(`Workers:\n${workerLines.join("\n")}`);
   }

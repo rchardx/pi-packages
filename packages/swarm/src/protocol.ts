@@ -21,7 +21,6 @@ export const RESERVED_WORKER_NAMES = new Set([
 ]);
 
 export const MAX_CONCURRENT_WORKERS = 8;
-export const MAX_FAILED_WORKERS = 8;
 export const MAX_BRIEF_BYTES = MAX_TASK_BYTES;
 /** Leave headroom for envelope headers inside subagents' task and message bounds. */
 export const MAX_BRIEF_INPUT_BYTES = MAX_BRIEF_BYTES - 1024;
@@ -33,7 +32,7 @@ export const MAX_AUTONOMOUS_POSTS = 16;
 export const SWARM_ACTIONS = ["add", "post", "status", "kill"] as const;
 export type SwarmAction = (typeof SWARM_ACTIONS)[number];
 
-export const WORKER_STATES = ["starting", "working", "waiting", "killed", "failed"] as const;
+export const WORKER_STATES = ["starting", "working", "waiting", "killed"] as const;
 export type WorkerState = (typeof WORKER_STATES)[number];
 
 export interface BoardPost {
@@ -51,7 +50,6 @@ export interface WorkerSnapshot {
   state: WorkerState;
   elapsedMs: number;
   briefSummary: string;
-  error?: string;
 }
 
 export interface BoardUpdateDetails {
@@ -130,6 +128,7 @@ export interface SwarmOutput {
   state?: WorkerState;
   postId?: number;
   to?: string[];
+  body?: string;
   killed?: string[];
   workers?: WorkerSnapshot[];
   posts?: BoardPost[];

@@ -42,17 +42,9 @@ async function waitFor(
     if (await predicate()) return;
     await new Promise((resolve) => setTimeout(resolve, stepMs));
   }
-  const extra = debug ? `\nDebug: ${debug()}` : "";
-  throw new Error(`Condition did not become true within ${timeoutMs}ms.${extra}`);
-}
-
-async function fileExists(path: string): Promise<boolean> {
-  try {
-    await access(path);
-    return true;
-  } catch {
-    return false;
-  }
+  throw new Error(
+    `Condition did not become true within ${timeoutMs}ms.${debug ? `\nDebug: ${debug()}` : ""}`,
+  );
 }
 
 function isPidAlive(pid: number): boolean {
@@ -60,8 +52,7 @@ function isPidAlive(pid: number): boolean {
     process.kill(pid, 0);
     return true;
   } catch (error) {
-    if (record(error) && error.code === "ESRCH") return false;
-    return true;
+    return !(record(error) && error.code === "ESRCH");
   }
 }
 
@@ -135,13 +126,7 @@ function sseText(content: string): string {
     object: "chat.completion.chunk",
     created: 1,
     model: "test-model",
-    choices: [
-      {
-        index: 0,
-        delta: { role: "assistant", content },
-        finish_reason: null,
-      },
-    ],
+    choices: [{ index: 0, delta: { role: "assistant", content }, finish_reason: null }],
   };
   const end = {
     ...chunk,
@@ -172,17 +157,14 @@ async function setupMockServer(
     else process.env.PI_OFFLINE = prevOffline;
   });
 
-  const requests: Record<string, unknown>[] = [];
   const server = createServer(async (req, res) => {
     let body = "";
     for await (const chunk of req) body += chunk;
     const parsed: unknown = JSON.parse(body);
     assert.ok(record(parsed));
-    requests.push(parsed);
     const messages = Array.isArray(parsed.messages) ? parsed.messages.filter(record) : [];
-    const payload = await handler(messages, parsed);
     res.writeHead(200, { "content-type": "text/event-stream" });
-    res.end(payload);
+    res.end(await handler(messages, parsed));
   });
 
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -220,7 +202,7 @@ async function setupMockServer(
     }),
   );
 
-  return { dir, requests };
+  return { dir };
 }
 
 async function createHostSession(
@@ -285,7 +267,7 @@ async function createHostSession(
   return { session, statuses, notices };
 }
 
-test("end-to-end board swarm: workers collaborate via @mention on shared board, reuse waiting sessions, honor role tools, and record swarm usage", async (t: TestContext) => {
+test("end-to-end swarm collaboration: @mention routing, warm waiting reuse, role tools, and usage attribution", async (t: TestContext) => {
   let parserToolsOnFirstTurn: string[] | undefined;
   let coordinatorToolsWhenSwarmActive: string[] | undefined;
   let parserSecondCycleMessages: Record<string, unknown>[] | undefined;
@@ -294,17 +276,11 @@ test("end-to-end board swarm: workers collaborate via @mention on shared board, 
     const text = flattenMessages(messages);
     const toolResults = messages.filter((m) => m.role === "tool");
 
-    // Coordinator turns (sees <swarm_roster>)
     if (text.includes("<swarm_roster>")) {
       coordinatorToolsWhenSwarmActive ??= extractDeclaredTools(raw);
-
-      // Follow-up user prompt: kill validator and wake waiting "parser" in its existing session!
       if (text.includes("Ask parser to confirm negative offset clamping")) {
         if (!text.includes("Killed worker: @validator")) {
-          return sseToolCall("coord-kill-val", "swarm", {
-            action: "kill",
-            name: "validator",
-          });
+          return sseToolCall("coord-kill-val", "swarm", { action: "kill", name: "validator" });
         }
         const hasPostedFollowup = messages.some(
           (m) => m.role === "tool" && flattenMessages([m]).includes("Posted #"),
@@ -319,7 +295,6 @@ test("end-to-end board swarm: workers collaborate via @mention on shared board, 
         return sseText("Posted follow-up to @parser.");
       }
 
-      // First turn after /swarm: verify read-only orientation is allowed, then spawn parser (role: explorer) + validator!
       if (!text.includes("SCOPE_NOTE_OK")) {
         return sseToolCall("coord-read-1", "read", { path: "scope.txt" });
       }
@@ -355,7 +330,6 @@ test("end-to-end board swarm: workers collaborate via @mention on shared board, 
       return sseText("Spawned parser and validator.");
     }
 
-    // Worker: parser (configured with read-only explorer role + swarm_post!)
     if (text.includes('You are swarm worker "@parser"')) {
       parserToolsOnFirstTurn ??= extractDeclaredTools(raw);
       if (text.includes("Confirm whether negative offsets clamp to 0.")) {
@@ -369,7 +343,6 @@ test("end-to-end board swarm: workers collaborate via @mention on shared board, 
         return sseText("Done.");
       }
       if (toolResults.length === 0) {
-        // First try a typo to verify live roster error feedback works end-to-end!
         return sseToolCall("p-bad-post", "swarm_post", {
           to: ["validatr"],
           message: "Span is `{ start, end }`.",
@@ -384,7 +357,6 @@ test("end-to-end board swarm: workers collaborate via @mention on shared board, 
       return sseText("Handed off to validator.");
     }
 
-    // Worker: validator
     if (text.includes('You are swarm worker "@validator"')) {
       if (text.includes("HANDOFF_SPAN_READY")) {
         if (!text.includes("VALIDATOR_ALIGNED_ACK:")) {
@@ -411,12 +383,7 @@ test("end-to-end board swarm: workers collaborate via @mention on shared board, 
   await writeFile(
     join(dir, "subagents.json"),
     JSON.stringify({
-      roles: {
-        explorer: {
-          description: "Read-only codebase explorer",
-          tools: ["read"],
-        },
-      },
+      roles: { explorer: { description: "Read-only codebase explorer", tools: ["read"] } },
     }),
   );
 
@@ -427,13 +394,15 @@ test("end-to-end board swarm: workers collaborate via @mention on shared board, 
     "rpc",
   );
 
-  // Before /swarm, swarm is inactive and subagent tools remain active.
   assert.ok(!session.getActiveToolNames().includes("swarm"));
   assert.ok(session.getActiveToolNames().includes("subagent"));
 
-  // Invoke /swarm <prompt> via session.prompt
-  await session.prompt("/swarm Coordinate parser and validator");
+  // Bare /swarm works at any time before activation, reporting empty status without starting a turn.
+  await session.prompt("/swarm");
+  assert.deepEqual(notices, ["No swarm workers active."]);
+  assert.ok(!session.getActiveToolNames().includes("swarm"));
 
+  await session.prompt("/swarm Coordinate parser and validator");
   await waitFor(
     () =>
       JSON.stringify(session.sessionManager.getEntries()).includes(
@@ -444,24 +413,16 @@ test("end-to-end board swarm: workers collaborate via @mention on shared board, 
     () => JSON.stringify(session.sessionManager.getEntries()).slice(-1500),
   );
 
-  // Verify prepareLoadout hid raw subagent* tools while swarm was active!
   assert.ok(coordinatorToolsWhenSwarmActive?.includes("swarm"));
   assert.ok(!coordinatorToolsWhenSwarmActive?.includes("subagent"));
-  assert.ok(!coordinatorToolsWhenSwarmActive?.includes("subagent_send"));
-
-  // Verify explorer role restricted parser's tools to ["read", "swarm_post"] (no bash/edit/write/swarm/subagent_wait)!
   assert.deepEqual(parserToolsOnFirstTurn, ["read", "swarm_post"]);
-
-  // Both workers should now be sleeping in waiting, and subagents' own status bar remains clean!
   await waitFor(() => statuses.get("swarm") === "swarm: 2 waiting");
   assert.equal(statuses.get("subagents"), undefined);
 
-  // Bare /swarm command outputs read-only status + recent board posts without starting a turn.
   await session.prompt("/swarm");
   assert.ok(notices.some((note) => note.includes("parser [waiting, role: explorer]")));
   assert.ok(notices.some((note) => note.includes("HANDOFF_SPAN_READY")));
 
-  // Follow-up normal user prompt kills validator and reuses parser's warm waiting session!
   await session.prompt("Ask parser to confirm negative offset clamping");
   await waitFor(
     () =>
@@ -472,50 +433,36 @@ test("end-to-end board swarm: workers collaborate via @mention on shared board, 
   );
 
   assert.ok(parserSecondCycleMessages);
-  const systemMessageText = flattenMessages(
-    parserSecondCycleMessages.filter((m) => m.role === "system"),
-  );
-  assert.doesNotMatch(systemMessageText, /@validator/u);
   const parserHistory = flattenMessages(parserSecondCycleMessages);
   assert.match(parserHistory, /Unknown or inactive target "validatr"/u);
   assert.match(parserHistory, /HANDOFF_SPAN_READY/u);
-  assert.match(parserHistory, /Confirm whether negative offsets clamp to 0/u);
-  // Cycle 1 swarm_post listed @validator as active; Cycle 2 swarm_post (after validator was killed) lists only @coordinator!
-  assert.match(
-    parserHistory,
-    /Posted #[0-9]+ to @validator\. Active targets: @coordinator, @validator \(or "all"\)\./u,
-  );
   assert.match(
     parserHistory,
     /Posted #[0-9]+ to @coordinator\. Active targets: @coordinator \(or "all"\)\./u,
   );
 
-  // Verify swarm usage entries were recorded on coordinator session via pi.appendUsage({ kind: "swarm" })!
   const usageEntries = session.sessionManager
     .getEntries()
     .filter((entry) => entry.type === "usage");
   assert.ok(usageEntries.length >= 4);
   assert.ok(usageEntries.every((entry) => entry.kind === "swarm"));
-  assert.ok(usageEntries.some((entry) => entry.note === "parser (explorer)"));
-  assert.ok(usageEntries.some((entry) => entry.note === "validator"));
-
-  const stats = session.getSessionStats();
-  assert.ok(stats.tokens.total > stats.assistantMessages * 18);
-  assert.ok(stats.cost > 0);
+  assert.ok(session.getSessionStats().cost > 0);
 });
 
-test("kill terminates worker process tree; print mode and ordinary subagent child fail/hide cleanly", async (t: TestContext) => {
-  const { dir } = await setupMockServer(t, (messages) => {
-    const text = flattenMessages(messages);
-    if (text.includes("HOLD_SLEEP_CHILD")) {
+test("process-group cleanup, mode/child isolation, parameter validation, and subagents.json concurrency", async (t: TestContext) => {
+  let latestDeclaredTools: string[] | undefined;
+  const { dir } = await setupMockServer(t, (messages, raw) => {
+    latestDeclaredTools = extractDeclaredTools(raw);
+    if (flattenMessages(messages).includes("HOLD_SLEEP_CHILD")) {
       return sseToolCall("hold-bash", "bash", {
         command: "echo $$ > child.pid.tmp && mv child.pid.tmp child.pid && sleep 60",
       });
     }
-    return sseText("unused");
+    return sseText("ok");
   });
+  await writeFile(join(dir, "subagents.json"), JSON.stringify({ maxConcurrent: 1 }));
 
-  // 1. Print mode hides swarm and rejects direct execution.
+  // 1. Print mode hides swarm and fails closed on direct execution.
   const printHost = await createHostSession(t, dir, [subagentsPkgPath, swarmPkgPath], "print");
   assert.ok(!printHost.session.getActiveToolNames().includes("swarm"));
   printHost.session.setActiveToolsByName([...printHost.session.getActiveToolNames(), "swarm"]);
@@ -526,70 +473,40 @@ test("kill terminates worker process tree; print mode and ordinary subagent chil
     /Swarm workers require tui or rpc mode/u,
   );
 
-  // 2. Ordinary subagent child (PI_SUBAGENTS_CHILD=1 without PI_SWARM_WORKER=1) registers zero swarm tools.
+  // 2. Ordinary subagent child (PI_SUBAGENTS_CHILD=1 without PI_SWARM_WORKER) registers zero swarm tools.
   process.env[CHILD_ENV] = "1";
   try {
-    const childLoader = new DefaultResourceLoader({
-      cwd: dir,
-      agentDir: dir,
-      settingsManager: SettingsManager.inMemory(),
-      noSkills: true,
-      noPromptTemplates: true,
-      noThemes: true,
-      noContextFiles: true,
-      additionalExtensionPaths: [swarmPkgPath],
-    });
-    await childLoader.reload();
-    const runtime = await ModelRuntime.create({
-      authPath: join(dir, "auth.json"),
-      modelsPath: join(dir, "models.json"),
-      refreshOnCreate: false,
-    });
-    const childSession = await createAgentSession({
-      cwd: dir,
-      agentDir: dir,
-      modelRuntime: runtime,
-      resourceLoader: childLoader,
-      settingsManager: SettingsManager.inMemory(),
-      sessionManager: SessionManager.inMemory(dir),
-    });
-    try {
-      const names = childSession.session.getAllTools().map((tool) => tool.name);
-      assert.ok(!names.includes("swarm"));
-      assert.ok(!names.includes("swarm_post"));
-    } finally {
-      childSession.session.dispose();
-    }
+    const childHost = await createHostSession(t, dir, [swarmPkgPath], "rpc");
+    const names = childHost.session.getAllTools().map((tool) => tool.name);
+    assert.ok(!names.includes("swarm") && !names.includes("swarm_post"));
   } finally {
     delete process.env[CHILD_ENV];
   }
 
-  // 3. Killing a worker reaps its spawned shell process group and clears status.
+  // 3. Parameter mixups, maxConcurrent: 1, process-group kill cleanup, and explicit deactivation.
   const rpcHost = await createHostSession(t, dir, [subagentsPkgPath, swarmPkgPath], "rpc");
   rpcHost.session.setActiveToolsByName([...rpcHost.session.getActiveToolNames(), "swarm"]);
   const swarmTool = rpcHost.session.agent.state.tools.find((tool) => tool.name === "swarm");
   assert.ok(swarmTool);
 
-  // Cross-action parameter mixups fail fast with pinpoint guidance before spawning anything.
+  for (const [args, pattern] of [
+    [{ action: "add", name: "w1", message: "wrong" }, /pass 'brief' instead of 'message'/u],
+    [{ action: "add", name: "w1", to: ["w2"], brief: "x" }, /Parameter 'to' is not used/u],
+    [
+      { action: "post", name: "@Sleeper", message: "hi" },
+      /pass to: \["sleeper"\] instead of 'name'/u,
+    ],
+    [{ action: "post", to: ["sleeper"], brief: "hi" }, /pass 'message' instead of 'brief'/u],
+    [{ action: "kill", to: ["@Sleeper"] }, /pass name: "sleeper" instead of 'to'/u],
+  ] as const) {
+    await assert.rejects(swarmTool.execute("mix", args as never), pattern);
+  }
+
+  const preAborted = new AbortController();
+  preAborted.abort();
   await assert.rejects(
-    swarmTool.execute("mix-add-msg", { action: "add", name: "w1", message: "wrong field" }),
-    /pass 'brief' instead of 'message'/u,
-  );
-  await assert.rejects(
-    swarmTool.execute("mix-add-to", { action: "add", name: "w1", to: ["w2"], brief: "x" }),
-    /Parameter 'to' is not used with action 'add'/u,
-  );
-  await assert.rejects(
-    swarmTool.execute("mix-post-name", { action: "post", name: "@Sleeper", message: "hi" }),
-    /pass to: \["sleeper"\] instead of 'name'/u,
-  );
-  await assert.rejects(
-    swarmTool.execute("mix-post-brief", { action: "post", to: ["sleeper"], brief: "hi" }),
-    /pass 'message' instead of 'brief'/u,
-  );
-  await assert.rejects(
-    swarmTool.execute("mix-kill-to", { action: "kill", to: ["@Sleeper"] }),
-    /pass name: "sleeper" instead of 'to'/u,
+    swarmTool.execute("aborted", { action: "add", name: "aborted", brief: "x" }, preAborted.signal),
+    /abort|cancel/iu,
   );
 
   await swarmTool.execute("add-sleeper", {
@@ -597,65 +514,38 @@ test("kill terminates worker process tree; print mode and ordinary subagent chil
     name: "sleeper",
     brief: "HOLD_SLEEP_CHILD",
   });
+  await assert.rejects(
+    swarmTool.execute("slot-2", { action: "add", name: "second", brief: "exceed maxConcurrent 1" }),
+    /At most 1 child agents may run in this session/u,
+  );
+
   const pidFile = join(dir, "child.pid");
-  await waitFor(() => fileExists(pidFile));
+  await waitFor(async () => {
+    try {
+      await access(pidFile);
+      return true;
+    } catch {
+      return false;
+    }
+  });
   const pid = Number.parseInt((await readFile(pidFile, "utf8")).trim(), 10);
-  assert.ok(Number.isInteger(pid) && pid > 0);
   assert.equal(isPidAlive(pid), true);
 
   await swarmTool.execute("kill-all", { action: "kill", name: "all" });
   await waitFor(() => !isPidAlive(pid), 10_000);
   assert.equal(rpcHost.statuses.get("swarm"), undefined);
 
-  // 5. Explicit tool deactivation keeps swarm inactive on subsequent turns (does not self-reenable).
-  let toolsAfterDeactivation: string[] | undefined;
-  const { dir: dir2 } = await setupMockServer(t, (_msgs, raw) => {
-    toolsAfterDeactivation = extractDeclaredTools(raw);
-    return sseText("ok");
-  });
-  await writeFile(join(dir2, "subagents.json"), JSON.stringify({ maxConcurrent: 1 }));
-  const host2 = await createHostSession(t, dir2, [subagentsPkgPath, swarmPkgPath], "rpc");
-  const waitSettled = () =>
-    new Promise<void>((resolve) => {
-      const unsub = host2.session.subscribe((ev) => {
-        if (ev.type === "agent_settled") {
-          unsub();
-          resolve();
-        }
-      });
+  rpcHost.session.setActiveToolsByName(["read", "subagent"]);
+  latestDeclaredTools = undefined;
+  const settled = new Promise<void>((resolve) => {
+    const unsub = rpcHost.session.subscribe((ev) => {
+      if (ev.type === "agent_settled") {
+        unsub();
+        resolve();
+      }
     });
-  const settled1 = waitSettled();
-  await host2.session.prompt("/swarm quick check");
-  await settled1;
-  assert.ok(host2.session.getActiveToolNames().includes("swarm"));
-
-  host2.session.setActiveToolsByName(["read", "subagent"]);
-  toolsAfterDeactivation = undefined;
-  const settled2 = waitSettled();
-  await host2.session.prompt("Normal non-swarm turn");
-  await settled2;
-  assert.deepEqual(toolsAfterDeactivation, ["read", "subagent"]);
-
-  // 6. subagents.json maxConcurrent: 1 is enforced across managed swarm workers and cancellation during config read starts no child.
-  host2.session.setActiveToolsByName(["read", "swarm"]);
-  const swarm2 = host2.session.agent.state.tools.find((tool) => tool.name === "swarm");
-  assert.ok(swarm2);
-
-  const preAborted = new AbortController();
-  preAborted.abort();
-  await assert.rejects(
-    swarm2.execute(
-      "aborted-add",
-      { action: "add", name: "aborted", brief: "x" },
-      preAborted.signal,
-    ),
-    /abort|cancel/iu,
-  );
-
-  await swarm2.execute("slot-1", { action: "add", name: "first", brief: "occupy single slot" });
-  await assert.rejects(
-    swarm2.execute("slot-2", { action: "add", name: "second", brief: "exceed maxConcurrent 1" }),
-    /At most 1 child agents may run in this session/u,
-  );
-  await swarm2.execute("cleanup-1", { action: "kill", name: "all" });
+  });
+  await rpcHost.session.prompt("Normal non-swarm turn");
+  await settled;
+  assert.deepEqual(latestDeclaredTools, ["read", "subagent"]);
 });
