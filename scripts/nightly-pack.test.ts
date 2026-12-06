@@ -25,6 +25,10 @@ async function fixture(t: TestContext, files = ["index.ts", "src", "README.md"])
     private: true,
     type: "module",
     files,
+    dependencies: {
+      "@rchardx/pi-example": "0.1.0",
+      "external-dep": "1.2.3",
+    },
     pi: { extensions: ["./index.ts"] },
     // npm pack must not run package lifecycle scripts.
     scripts: { prepack: "node -e 'process.exit(99)'" },
@@ -124,6 +128,10 @@ test("real npm pack changes only the staged version and retains private package 
     execFileSync("tar", ["-xOf", archive, "package/package.json"], { encoding: "utf8" }),
   );
   assert.equal(packed.version, `0.1.0-nightly.42.g${sha}`);
+  assert.deepEqual(packed.dependencies, {
+    "@rchardx/pi-example": `0.1.0-nightly.42.g${sha}`,
+    "external-dep": "1.2.3",
+  });
   assert.equal(packed.private, true);
   assert.deepEqual(packed.pi, { extensions: ["./index.ts"] });
   assert.equal(

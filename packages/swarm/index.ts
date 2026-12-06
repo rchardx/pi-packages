@@ -5,20 +5,22 @@ import type {
   SessionBoundaryDraft,
 } from "@earendil-works/pi-coding-agent";
 import {
+  CHILD_ENV,
+  record,
+  SUBAGENT_TOOL_NAMES,
+  type SubagentChildBridge,
+  subagentChildBridge,
+  subagentHostBridge,
+} from "@rchardx/pi-subagents/protocol";
+import {
   formatRosterSection,
   formatStatusReport,
   formatWorkerSection,
-  type SubagentHostBridge,
   SwarmBoard,
 } from "./src/board.ts";
 import {
   type BoardUpdateDetails,
-  CHILD_BRIDGE_EVENT,
-  HOST_BRIDGE_EVENT,
-  isRecord,
   normalizeTargetName,
-  SUBAGENT_TOOL_NAMES,
-  SUBAGENTS_CHILD_ENV,
   SWARM_NOTIFICATION_TYPE,
   SWARM_POST_TOOL_NAME,
   SWARM_TOOL_NAME,
@@ -38,10 +40,6 @@ import {
 
 const SWARM_EXTENSION_PATH = fileURLToPath(import.meta.url);
 
-interface ChildBridge {
-  callParent(payload: unknown, signal?: AbortSignal): Promise<unknown>;
-}
-
 function isPersistentHostMode(mode: ExtensionContext["mode"]): boolean {
   return mode === "tui" || mode === "rpc";
 }
@@ -52,51 +50,12 @@ function assertPersistentHostMode(ctx: ExtensionContext): void {
   }
 }
 
-function tryAcquireHostBridge(pi: ExtensionAPI): SubagentHostBridge | undefined {
-  let bridge: SubagentHostBridge | undefined;
-  pi.events.emit(HOST_BRIDGE_EVENT, {
-    accept: (candidate: unknown) => {
-      if (
-        isRecord(candidate) &&
-        typeof candidate.spawn === "function" &&
-        typeof candidate.getRolesPrompt === "function"
-      ) {
-        bridge = candidate as unknown as SubagentHostBridge;
-      }
-    },
-  });
-  return bridge;
-}
-
-function requireHostBridge(pi: ExtensionAPI): SubagentHostBridge {
-  const bridge = tryAcquireHostBridge(pi);
-  if (!bridge) {
-    throw new Error(
-      "@rchardx/pi-swarm requires @rchardx/pi-subagents to be loaded in this session.",
-    );
-  }
-  return bridge;
-}
-
 function registerWorkerMode(pi: ExtensionAPI, rawWorkerName: string): void {
   const workerName = WORKER_NAME_PATTERN.test(rawWorkerName) ? rawWorkerName : "worker";
-  let boundBridge: ChildBridge | undefined;
+  let boundBridge: SubagentChildBridge | undefined;
 
-  const ensureChildBridge = (): ChildBridge => {
-    if (!boundBridge) {
-      let resolved: ChildBridge | undefined;
-      pi.events.emit(CHILD_BRIDGE_EVENT, {
-        accept: (candidate: unknown) => {
-          if (isRecord(candidate) && typeof candidate.callParent === "function") {
-            resolved = candidate as unknown as ChildBridge;
-          }
-        },
-      });
-      if (!resolved) {
-        throw new Error("Swarm worker IPC bridge is unavailable.");
-      }
-      boundBridge = resolved;
-    }
+  const ensureChildBridge = (): SubagentChildBridge => {
+    boundBridge ??= subagentChildBridge.acquire(pi);
     return boundBridge;
   };
 
@@ -119,7 +78,7 @@ function registerWorkerMode(pi: ExtensionAPI, rawWorkerName: string): void {
         signal,
       );
       if (
-        !isRecord(raw) ||
+        !record(raw) ||
         typeof raw.id !== "number" ||
         !Array.isArray(raw.to) ||
         !raw.to.every((item): item is string => typeof item === "string")
@@ -152,7 +111,7 @@ export default function swarm(pi: ExtensionAPI) {
     registerWorkerMode(pi, workerEnv);
     return;
   }
-  if (process.env[SUBAGENTS_CHILD_ENV] === "1") {
+  if (process.env[CHILD_ENV] === "1") {
     return;
   }
 
@@ -216,7 +175,7 @@ export default function swarm(pi: ExtensionAPI) {
       event.systemPromptOptions.selectedTools.includes(SWARM_TOOL_NAME) &&
       !event.systemPromptOptions.hiddenTools.includes(SWARM_TOOL_NAME)
     ) {
-      const rolesPrompt = await tryAcquireHostBridge(pi)?.getRolesPrompt();
+      const rolesPrompt = await subagentHostBridge.tryAcquire(pi)?.getRolesPrompt();
       event.systemPromptOptions.sections.swarm_roster = formatRosterSection(
         board?.snapshots() ?? [],
         rolesPrompt,
@@ -279,7 +238,7 @@ export default function swarm(pi: ExtensionAPI) {
         return;
       }
 
-      requireHostBridge(pi);
+      subagentHostBridge.acquire(pi);
       activateSwarmTool();
       updateStatus(ctx);
       const userMessage = `/swarm ${prompt}`;
@@ -331,7 +290,7 @@ export default function swarm(pi: ExtensionAPI) {
               "Parameter 'brief' is required for action 'add' (pass 'brief' instead of 'message').",
             );
           }
-          const hostBridge = requireHostBridge(pi);
+          const hostBridge = subagentHostBridge.acquire(pi);
           const { name, role, postId } = await activeBoard.add(
             hostBridge,
             {

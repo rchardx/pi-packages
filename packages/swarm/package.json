@@ -30,5 +30,8 @@
     "extensions": [
       "./index.ts"
     ]
+  },
+  "dependencies": {
+    "@rchardx/pi-subagents": "0.1.0"
   }
 }

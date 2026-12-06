@@ -123,7 +123,9 @@ export function inspectPack(
 export async function packNightly(root: string, destination: string, run: string, sha: string) {
   const packages = await loadPackages(root);
   // Validate every version before producing any archive.
-  for (const pkg of packages) nightlyVersion(pkg.version, run, sha);
+  const versions = new Map(
+    packages.map((pkg) => [pkg.name, nightlyVersion(pkg.version, run, sha)]),
+  );
   await mkdir(destination, { recursive: true });
   if ((await readdir(destination)).length !== 0) throw new Error("Archive directory must be empty");
   const staging = await mkdtemp(join(tmpdir(), "pi-nightly-pack-"));
@@ -131,10 +133,18 @@ export async function packNightly(root: string, destination: string, run: string
     for (const pkg of packages) {
       const directory = join(staging, basename(pkg.directory));
       await cp(pkg.directory, directory, { recursive: true });
-      const version = nightlyVersion(pkg.version, run, sha);
+      const version = versions.get(pkg.name) ?? nightlyVersion(pkg.version, run, sha);
+      const deps = record(pkg.manifest.dependencies)
+        ? Object.fromEntries(
+            Object.entries(pkg.manifest.dependencies).map(([name, range]) => [
+              name,
+              versions.get(name) ?? range,
+            ]),
+          )
+        : undefined;
       await writeFile(
         join(directory, "package.json"),
-        `${JSON.stringify({ ...pkg.manifest, version }, null, 2)}\n`,
+        `${JSON.stringify({ ...pkg.manifest, version, ...(deps ? { dependencies: deps } : {}) }, null, 2)}\n`,
       );
       const output = execFileSync(
         "npm",

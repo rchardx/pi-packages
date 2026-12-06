@@ -2,14 +2,16 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { stripVTControlCharacters } from "node:util";
 import { type ExtensionToolContext, initTheme, type Theme } from "@earendil-works/pi-coding-agent";
+import type {
+  ManagedChildHandle,
+  ManagedSpawnRequest,
+  Result,
+  SubagentHostBridge,
+} from "@rchardx/pi-subagents/protocol";
 import {
   formatRosterSection,
   formatStatusReport,
   formatWorkerSection,
-  type SubagentChildHandle,
-  type SubagentHostBridge,
-  type SubagentResult,
-  type SubagentSpawnRequest,
   SwarmBoard,
 } from "../src/board.ts";
 import {
@@ -32,11 +34,11 @@ import {
 const stubCtx = {} as ExtensionToolContext;
 
 interface FakeWorker {
-  req: SubagentSpawnRequest;
+  req: ManagedSpawnRequest;
   deliveries: string[];
   cancelled: boolean;
   settle(report: string): void;
-  exit(status: SubagentResult["status"], report: string): void;
+  exit(status: Result["status"], report: string): void;
   post(
     to: string[],
     message: string,
@@ -84,7 +86,7 @@ function createFakeHostBridge(options?: { rolesPrompt?: string; holdSpawn?: stri
       };
       spawned.set(workerName, fake);
 
-      const handle: SubagentChildHandle = {
+      const handle: ManagedChildHandle = {
         id: `id-${workerName}`,
         ...(req.role ? { role: req.role } : {}),
         async deliver(message) {

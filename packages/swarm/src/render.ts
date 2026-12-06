@@ -10,7 +10,7 @@ import { formatPostBlock } from "./board.ts";
 import {
   type BoardPost,
   type BoardUpdateDetails,
-  isRecord,
+  record,
   sanitizeText,
   singleLine,
   type SwarmInput,
@@ -155,7 +155,7 @@ export function renderSwarmResult(
 
 function isBoardPost(value: unknown): value is BoardPost {
   return (
-    isRecord(value) &&
+    record(value) &&
     typeof value.id === "number" &&
     typeof value.from === "string" &&
     Array.isArray(value.to) &&
@@ -166,7 +166,7 @@ function isBoardPost(value: unknown): value is BoardPost {
 
 function isBoardUpdateDetails(value: unknown): value is BoardUpdateDetails {
   return (
-    isRecord(value) &&
+    record(value) &&
     Array.isArray(value.posts) &&
     value.posts.every(isBoardPost) &&
     Array.isArray(value.workers)
