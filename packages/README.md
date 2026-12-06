@@ -61,6 +61,6 @@ set.
 ## Installation and boundaries
 
 See [Installation and Nightly Snapshots](../docs/installation.md) for checkout
-and nightly tarball installation, and [AGENTS.md](../AGENTS.md#package-boundaries)
-before adding or modifying a package. Create a directory only when it contains a
-working capability.
+and nightly tarball installation, and [AGENTS.md](../AGENTS.md) before adding or
+modifying a package. Create a directory only when it contains a working
+capability.
