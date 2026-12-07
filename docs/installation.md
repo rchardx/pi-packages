@@ -53,8 +53,10 @@ while a workflow run is publishing and keep your previous local installation
 directory for rollback.
 
 1. Download all `pi-*-nightly.tgz` archives from the release into a fresh empty
-   directory, then install them together into a fresh prefix outside any
-   checkout:
+   directory, then install them together in one `npm install` call into a fresh
+   prefix outside any checkout (installing all archives together lets sibling
+   dependencies such as `@rchardx/pi-swarm` -> `@rchardx/pi-subagents` resolve
+   from the matching local tarballs):
 
    ```bash
    archives="/absolute/path/to/nightly-downloads"

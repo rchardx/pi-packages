@@ -143,12 +143,10 @@ declarations and direct tool or command execution fails closed.
 | Retained board history in memory | `200` posts |
 | Autonomous worker-to-worker post cap per coordinator turn | `16` posts |
 
-## Compatibility
+## Platform and requirements
 
-Developed against Pi `1.8.0` with Node `>=22.19.0`. Package discovery, extension
-loading, and representative tool execution (including `print`-mode rejection,
-shared-board `@` routing, worker-to-worker collaboration, `waiting`-session
-reuse, `subagents.json` role overrides, and `pi.appendUsage()` forwarding) have
-been verified on **Node 22.19.0 and Node 26.13.1 with Pi 1.8.0 on Linux**. The
-process-group implementation also targets macOS, which is unverified. Windows
-launches are rejected because process-tree cleanup is not implemented.
+Requires `@rchardx/pi-subagents` in the same `tui` or `rpc` session on Linux or
+macOS (macOS is unverified; Windows launches are rejected because process-tree
+cleanup is not implemented). See the
+[root compatibility matrix](../../README.md#compatibility) for verified Pi and
+Node.js versions.

@@ -86,9 +86,8 @@ collapsed summary (`Answered: …` or `Answered N questions`, or `Cancelled`).
 Expanding (`app.tools.expand`, `ctrl+o` by default) reveals each question and
 its selected or custom answer.
 
-## Compatibility
+## Platform and requirements
 
-Developed against Pi `1.8.0` with Node `>=22.19.0`. Verified on Linux with
-Pi `1.8.0` on Node `22.19.0` and `26.13.1`: Pi discovered and loaded the
-package, and a local mock model received the selected `ask` answer in both the
-interactive CLI (PTY) and RPC modes.
+Uses Pi's built-in TUI and RPC UI APIs with no external binaries or network
+access. See the [root compatibility matrix](../../README.md#compatibility) for
+verified Pi and Node.js versions.

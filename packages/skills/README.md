@@ -2,12 +2,11 @@
 
 Zero-runtime-dependency workflow skills for the `pi-packages` suite.
 
-## Install
+## Usage
 
-Installed as part of the full repository suite; see
+Installed as part of the `pi-packages` suite; see
 [Installation and Nightly Snapshots](../../docs/installation.md) for local
-checkout and rolling nightly snapshot setup. The repository root is not an
-installable Pi bundle.
+checkout and nightly snapshot setup.
 
 ## Skills
 
@@ -53,8 +52,9 @@ Omitting `tools` restrictions keeps the reviewer flexible for codebase
 investigation and targeted checks while instructed not to modify files or Git
 state.
 
-## Compatibility
+## Platform and requirements
 
-Developed against Pi `1.8.0` with Node `>=22.19.0`. Package discovery and skill
-loading have been verified on **Node 22.19.0 and Node 26.13.1 with Pi 1.8.0 on
-Linux**.
+Pure Markdown skills with no runtime dependencies; runtime requirements follow
+the suite tools active in the session (`ask`, `subagents`, and optional
+`web-access`). See the [root compatibility matrix](../../README.md#compatibility)
+for verified Pi and Node.js versions.
