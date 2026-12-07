@@ -34,9 +34,8 @@ resumes automatically.
 Each background job retains the last **64KiB** of sanitized UTF-8 output in a
 fixed circular buffer (no automatic background log files are written to disk);
 notifications and cancellation results include up to the last **40 lines / 4,000
-characters** with 7-bit terminal escape/control sequences (and decoded Unicode
-C0/C1 controls) stripped across UTF-8 stream chunks and `CR`/`CRLF` progress
-updates normalized to newlines. When a workflow needs live server logs or full
+characters** with terminal escape and control sequences stripped across UTF-8
+stream chunks and `CR`/`CRLF` progress updates normalized to newlines. When a workflow needs live server logs or full
 untruncated output, redirect `stdout`/`stderr` to a file in the shell command
 itself (for example `npm run dev > /tmp/dev.log 2>&1`) and inspect it with
 `read` or `grep`.
@@ -104,10 +103,9 @@ confirms the stop without waking the model.
 - If another extension also replaces `bash`, the last one registered wins (Pi
   emits no warning). Do not combine this package with other `bash` overrides.
 
-## Compatibility
+## Platform and requirements
 
-With **Pi 1.8.0 on Linux**, package discovery, extension loading, foreground
-delegation, background job execution, cancellation, and notifications were
-verified on **Node 22.19.0 and 26.13.1**. Process-tree cleanup also covers macOS
-(process groups) and Windows (`taskkill /T`), though those platforms are not
-continuously tested.
+Process-tree cleanup uses Unix process groups (`SIGKILL`) on Linux and macOS
+and `taskkill /F /T` on Windows (macOS and Windows are not continuously tested).
+See the [root compatibility matrix](../../README.md#compatibility) for verified
+Pi and Node.js versions.

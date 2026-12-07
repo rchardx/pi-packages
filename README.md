@@ -29,9 +29,9 @@ is not an installable Pi bundle.
 | [statusline](packages/statusline/README.md) | Interactive TUI footer | Fixed two-line TUI footer with inline `swarm`, `subagents`, and `background` statuses above model, context, cost, and token stats |
 | [skills](packages/skills/README.md) | `deep-research`, `/skill:talk-through`, `/skill:review-and-resolve` | Zero-runtime-dependency workflow skills (`deep-research` for evidence-backed technical research, `talk-through` for pre-implementation design clarification and settled briefs, and `review-and-resolve` for multi-round blind code review) |
 
-See [`packages/README.md`](packages/README.md) for package overviews and
-configuration files, and each package's `README.md` for full behavior, limits,
-and mode support.
+See [`packages/README.md`](packages/README.md) for entrypoints, modes, and
+configuration files, and each package's `README.md` for full behavior and
+limits.
 
 ## Quick start
 

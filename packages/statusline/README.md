@@ -53,9 +53,9 @@ finishes.
   fields not exposed to extensions (such as active virtual-model routing
   targets) are not displayed.
 
-## Compatibility
+## Platform and requirements
 
-Developed against Pi `1.8.0` with Node `>=22.19.0`. Verified on Linux with
-Pi `1.8.0` on Node `22.19.0` and `26.13.1`: Pi discovered and loaded the
-package, and its interactive CLI (PTY) rendered an extension status inline on
-the path line.
+Interactive (`tui`) mode only; uses Pi's public footer, session, and settings
+APIs with no external binaries or network access. See the
+[root compatibility matrix](../../README.md#compatibility) for verified Pi and
+Node.js versions.

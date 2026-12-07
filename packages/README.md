@@ -1,8 +1,7 @@
 # Packages
 
 Each direct child directory is a workspace package under
-`@rchardx/pi-<capability>`, and the suite is installed together; the repository
-root is not an installable Pi bundle.
+`@rchardx/pi-<capability>`, installed together as one suite.
 
 ## Available packages
 
@@ -19,47 +18,10 @@ root is not an installable Pi bundle.
 All user configuration paths honor `--agent-dir` and `PI_CODING_AGENT_DIR` when
 set.
 
-## Summaries
-
-- **[ask](ask/README.md):** collects structured pre-execution clarification
-  through 1–4 multiple-choice questions (2–5 options each, optional
-  `multiSelect`, plus automatic `Other…` free-text input) with a custom TUI
-  prompt and RPC dialog fallback.
-- **[web-access](web-access/README.md):** provides opt-in hosted `web_fetch`
-  (full-page or `objective`-focused excerpt extraction) and `web_search` (with
-  structured domain and publication-date filters) across standalone tool
-  endpoints (**Exa**, **Parallel**, and **DeepSeek**) using dedicated
-  environment API keys, independent of Pi's chat-model registry and without
-  cross-provider fallback.
-- **[background](background/README.md):** replaces `bash` with a same-named
-  override supporting explicit `background: true` launches (up to `16`
-  concurrent jobs per session with `64KiB` in-memory output tails), adds
-  `bash_cancel` and `/background` for inspecting and stopping running jobs, and
-  delivers collapsible completion notifications.
-- **[subagents](subagents/README.md):** delegates tasks to child Pi CLI
-  processes with fresh context, configurable limits and roles, cancellation,
-  and live bidirectional messaging between the root session and running
-  children.
-- **[swarm](swarm/README.md):** coordinates persistent named workers over a
-  shared message board on top of `@rchardx/pi-subagents`, activated via
-  `/swarm <prompt>` with roster-validated `to` (`@`) routing, worker-to-worker
-  `swarm_post` collaboration, `subagents.json` role support, and
-  `waiting`-session reuse.
-- **[statusline](statusline/README.md):** replaces Pi's interactive footer with
-  a fixed two-line layout that renders `swarm`, `subagents`, `background`, and
-  other extension statuses inline on line 1 above model, context, cost, and
-  token/cache statistics on line 2.
-- **[skills](skills/README.md):** bundles zero-runtime-dependency workflow
-  skills: `deep-research` (read-only codebase and external research composing
-  `subagents`, `ask`, and opt-in `web-access` when active in the session),
-  `talk-through` (interactive design clarification and confirmation via `ask`,
-  ending in a concise settled brief), and `review-and-resolve` (multi-round
-  blind pull or merge request review orchestrated through `subagents` and
-  `ask`).
-
 ## Installation and boundaries
 
 See [Installation and Nightly Snapshots](../docs/installation.md) for checkout
-and nightly tarball installation, and [AGENTS.md](../AGENTS.md) before adding or
-modifying a package. Create a directory only when it contains a working
-capability.
+and nightly tarball installation, [Compatibility](../README.md#compatibility)
+for verified Pi and Node.js versions, and [AGENTS.md](../AGENTS.md) before
+adding or modifying a package. Create a directory only when it contains a
+working capability.
