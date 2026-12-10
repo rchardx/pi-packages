@@ -16,25 +16,25 @@ import {
 import {
   bounded,
   CHILD_ENV,
+  type ChildConfig,
   childInstructions,
   type DeliveryAck,
   formatIncompleteReport,
   hasNonZeroUsage,
-  isMessageEnvelope,
-  isRoleName,
+  isToolReachable,
   MAIN_AGENT_ID,
   MAX_ACTIVITY_ENTRIES,
   MAX_INBOX_MESSAGES,
   MAX_MESSAGE_BYTES,
   MAX_PARTIAL_TEXT_BYTES,
-  MAX_REQUESTS,
   MAX_WAIT_SECONDS,
   MESSAGE_TYPE,
   type MessageEnvelope,
+  type ParentToChildMessage,
   type Progress,
-  subagentChildBridge,
   type Result,
   record,
+  subagentChildBridge,
 } from "./protocol.ts";
 
 /** Loaded only in the managed CLI process; IPC is separate from extension stdout. */
@@ -81,67 +81,18 @@ export default async function child(pi: ExtensionAPI) {
     release = resolve;
   });
 
-  const config = await new Promise<{
-    id: string;
-    role: string | undefined;
-    instructions: string | undefined;
-    requiredTools: string[];
-    activeTools: string[];
-    provider: string;
-    model: string;
-    modelConfig: { api: string; baseUrl: string } | undefined;
-    maxRequests: number;
-    keepAlive: boolean;
-    managed: boolean;
-  }>((resolve) => {
-    process.on("message", (message: unknown) => {
-      if (!record(message)) return;
+  const config = await new Promise<ChildConfig>((resolve) => {
+    process.on("message", (raw: unknown) => {
+      if (!record(raw) || typeof raw.type !== "string") return;
+      const message = raw as ParentToChildMessage;
       switch (message.type) {
         case "run":
           release?.();
           break;
         case "configure":
-          if (
-            typeof message.provider === "string" &&
-            typeof message.model === "string" &&
-            Array.isArray(message.requiredTools) &&
-            message.requiredTools.every((tool): tool is string => typeof tool === "string") &&
-            Array.isArray(message.activeTools) &&
-            message.activeTools.every((tool): tool is string => typeof tool === "string")
-          ) {
-            const maxRequests =
-              typeof message.maxRequests === "number" &&
-              Number.isInteger(message.maxRequests) &&
-              message.maxRequests >= 1
-                ? message.maxRequests
-                : MAX_REQUESTS;
-            resolve({
-              id: typeof message.id === "string" && message.id.length > 0 ? message.id : "child",
-              role: isRoleName(message.role) ? message.role : undefined,
-              instructions:
-                typeof message.instructions === "string" && message.instructions.trim().length > 0
-                  ? message.instructions
-                  : undefined,
-              requiredTools: message.requiredTools,
-              activeTools: message.activeTools,
-              provider: message.provider,
-              model: message.model,
-              modelConfig:
-                record(message.modelConfig) &&
-                typeof message.modelConfig.api === "string" &&
-                typeof message.modelConfig.baseUrl === "string"
-                  ? { api: message.modelConfig.api, baseUrl: message.modelConfig.baseUrl }
-                  : undefined,
-              maxRequests,
-              keepAlive: message.keepAlive === true,
-              managed: message.managed === true,
-            });
-          }
+          resolve(message.config);
           break;
         case "deliver": {
-          if (typeof message.deliveryId !== "string" || !isMessageEnvelope(message.envelope)) {
-            break;
-          }
           const replyAck = (ack: DeliveryAck) => {
             send({ type: "delivery_ack", deliveryId: message.deliveryId, ...ack });
           };
@@ -167,7 +118,7 @@ export default async function child(pi: ExtensionAPI) {
             replyAck({ accepted: false, reason: "finished" });
             break;
           }
-          if (!inbox.acceptMessage(message.envelope.id)) {
+          if (!inbox.acceptMessage()) {
             replyAck({ accepted: false, reason: "queue_full" });
             break;
           }
@@ -185,22 +136,21 @@ export default async function child(pi: ExtensionAPI) {
             );
             replyAck({ accepted: true });
           } catch {
-            inbox.markMessageCommitted(message.envelope.id);
+            inbox.consumeMessage();
             replyAck({ accepted: false, reason: "finished" });
           }
           break;
         }
         case "send_result":
-        case "extension_result":
-          if (typeof message.requestId === "string") {
-            const pending = pendingRequests.get(message.requestId);
-            if (pending) {
-              pendingRequests.delete(message.requestId);
-              if (typeof message.error === "string") pending.reject(new Error(message.error));
-              else pending.resolve(message.data);
-            }
+        case "extension_result": {
+          const pending = pendingRequests.get(message.requestId);
+          if (pending) {
+            pendingRequests.delete(message.requestId);
+            if (message.error !== undefined) pending.reject(new Error(message.error));
+            else pending.resolve(message.data);
           }
           break;
+        }
       }
     });
     send({ type: "hello" });
@@ -287,8 +237,13 @@ export default async function child(pi: ExtensionAPI) {
         "Wait without polling for a message from the parent session. " +
         "Call this when you need a reply before completing your task; ending your turn without waiting completes and closes your agent.",
       parameters: Type.Object({ timeoutSeconds: waitTimeoutParameter(MAX_WAIT_SECONDS) }),
-      async execute(_callId, { timeoutSeconds }, signal) {
-        const outcome = await inbox.wait(timeoutSeconds, signal);
+      async execute(_callId, { timeoutSeconds }, signal, _onUpdate, ctx) {
+        const outcome = await inbox.wait(
+          timeoutSeconds,
+          signal,
+          undefined,
+          () => ctx.hasPendingMessages() || inbox.hasQueued(),
+        );
         return {
           content: [{ type: "text", text: formatWaitOutcome(outcome) }],
           details: outcome,
@@ -348,7 +303,6 @@ export default async function child(pi: ExtensionAPI) {
       }
     }
   };
-  process.on("exit", flushSessionUsageEntries);
 
   const currentProgress = (): Progress => {
     const partial = formatPartialProgress(lastAssistantText, activity, totalToolCalls);
@@ -361,8 +315,8 @@ export default async function child(pi: ExtensionAPI) {
   };
 
   pi.on("before_agent_start", async (event, ctx) => {
-    const active = new Set(pi.getActiveTools());
     if (!prepared) {
+      const active = new Set(pi.getActiveTools());
       const available = new Set(
         pi
           .getAllTools()
@@ -396,12 +350,16 @@ export default async function child(pi: ExtensionAPI) {
       await run;
     }
     const communication = {
-      canSend: active.has("subagent_send"),
-      canWait: active.has("subagent_wait"),
+      canSend: isToolReachable("subagent_send", event.systemPromptOptions, true),
+      canWait: isToolReachable("subagent_wait", event.systemPromptOptions),
     };
-    return {
-      systemPrompt: `${event.systemPrompt}\n\n${childInstructions(config.id, communication, config.role, config.instructions, config.managed)}`,
-    };
+    event.systemPromptOptions.sections.subagent_child = childInstructions(
+      config.id,
+      communication,
+      config.role,
+      config.instructions,
+      config.managed,
+    );
   });
 
   pi.on("turn_start", (_event, ctx) => {
@@ -441,13 +399,8 @@ export default async function child(pi: ExtensionAPI) {
   });
 
   pi.on("message_end", (event) => {
-    if (
-      event.message.role === "custom" &&
-      event.message.customType === MESSAGE_TYPE &&
-      record(event.message.details) &&
-      typeof event.message.details.id === "string"
-    ) {
-      inbox.markMessageCommitted(event.message.details.id);
+    if (event.message.role === "custom" && event.message.customType === MESSAGE_TYPE) {
+      inbox.consumeMessage();
       return;
     }
     if (event.message.role !== "assistant") return;

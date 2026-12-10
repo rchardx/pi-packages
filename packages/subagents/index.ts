@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import { isAbsolute } from "node:path";
 import type {
   ExtensionAPI,
@@ -44,19 +43,18 @@ import {
   CHILD_ENV,
   COMMUNICATION_TOOLS,
   type DeliveryAck,
+  isToolReachable,
   type Launch,
-  MAIN_AGENT_ID,
   MANAGEMENT_TOOLS,
-  type ManagedChildHandle,
-  type ManagedSpawnRequest,
   MAX_MESSAGE_BYTES,
   MAX_ROOT_WAIT_SECONDS,
   MAX_TASK_BYTES,
+  type ManagedChildHandle,
+  type ManagedSpawnRequest,
   type MessageEnvelope,
   type ModelUsage,
   SUBAGENT_TOOL_NAMES,
   subagentHostBridge,
-  validateMessage,
 } from "./src/protocol.ts";
 import {
   renderCancelCall,
@@ -71,7 +69,6 @@ import {
   renderWaitResult,
   type WaitDetails,
 } from "./src/render.ts";
-import { type Execution, startChild } from "./src/runner.ts";
 import { type Task, Tasks } from "./src/tasks.ts";
 
 export interface ResolvedRole {
@@ -152,7 +149,9 @@ export function environment(
   ctx: ExtensionToolContext,
   task: string,
   role?: ResolvedRole,
-  overrides?: Pick<ManagedSpawnRequest, "extraExtensions" | "includeTools" | "omitTools">,
+  overrides?: Pick<ManagedSpawnRequest, "extraExtensions" | "includeTools" | "omitTools"> & {
+    managed?: boolean;
+  },
 ): Launch {
   let provider: string;
   let model: string;
@@ -180,7 +179,10 @@ export function environment(
   const extensions = new Set([...options.extensions, ...(overrides?.extraExtensions ?? [])]);
   const allTools = pi.getAllTools();
   const resolvedTools = resolveTools(pi, ctx, allTools, role);
-  const omitSet = new Set(overrides?.omitTools ?? []);
+  const omitSet = new Set([
+    ...(overrides?.omitTools ?? []),
+    ...(overrides?.managed ? COMMUNICATION_TOOLS : []),
+  ]);
   const activeTools = resolvedTools.activeTools.filter((name) => !omitSet.has(name));
   const selected = new Set([...resolvedTools.selected].filter((name) => !omitSet.has(name)));
   // Pi registers these as each process connects its MCP servers, and waits for a server when
@@ -245,7 +247,11 @@ function assertPersistentHostMode(ctx: ExtensionContext): void {
   }
 }
 
-function completeSubagentArgs(prefix: string, running: readonly Task[]): AutocompleteItem[] | null {
+export function completeSubagentArgs(
+  prefix: string,
+  running: readonly Pick<Task, "id" | "role" | "startedAt" | "task">[],
+  now = Date.now(),
+): AutocompleteItem[] | null {
   if (running.length === 0) return null;
   const [subcommand, agentId, ...rest] = prefix.trimStart().split(/\s+/u);
   if (rest.length > 0) return null;
@@ -261,7 +267,6 @@ function completeSubagentArgs(prefix: string, running: readonly Task[]): Autocom
       : null;
   }
   if (subcommand !== "stop") return null;
-  const now = Date.now();
   const items = running
     .filter((child) => child.id.startsWith(agentId))
     .map((child) => ({
@@ -281,7 +286,6 @@ export default function subagents(pi: ExtensionAPI) {
   if (process.env[CHILD_ENV] === "1") return;
   // Pi creates a new extension instance for each replacement session.
   let tasks: Tasks | undefined;
-  const managedExecutions = new Set<Execution>();
   let currentCtx: ExtensionContext | undefined;
   let persistentModeAvailable = false;
   let sessionClosed = false;
@@ -295,6 +299,11 @@ export default function subagents(pi: ExtensionAPI) {
     if (!ctx) return;
     const count = tasks?.runningCount() ?? 0;
     ctx.ui.setStatus("subagents", count > 0 ? `subagents: ${count} running` : undefined);
+  }
+
+  async function getRolesPrompt(target?: string): Promise<string | undefined> {
+    const config = await loadConfig().catch(() => undefined);
+    return config ? formatRolesPrompt(config.roles, target) : undefined;
   }
 
   // Updates reach the root agent through handoffs Pi completes synchronously: the
@@ -313,13 +322,15 @@ export default function subagents(pi: ExtensionAPI) {
   }
   pi.on("before_agent_start", async (event) => {
     wakeRequested = false;
+    // While swarm is reachable it owns delegation, and its <swarm_roster> lists roles for `swarm add`.
+    const opts = event.systemPromptOptions;
     if (
-      event.systemPromptOptions.selectedTools.includes("subagent") &&
-      !event.systemPromptOptions.hiddenTools.includes("subagent")
+      persistentModeAvailable &&
+      isToolReachable("subagent", opts, true) &&
+      !isToolReachable("swarm", opts)
     ) {
-      const config = await loadConfig().catch(() => undefined);
-      const rolesSection = config ? formatRolesPrompt(config.roles) : undefined;
-      if (rolesSection) event.systemPromptOptions.sections.subagent_roles = rolesSection;
+      const rolesSection = await getRolesPrompt();
+      if (rolesSection) opts.sections.subagent_roles = rolesSection;
     }
     // Pi accepts one extra starting message per handler, so the oldest pending update
     // reaches the first model request; any others follow at the first turn boundary.
@@ -362,127 +373,66 @@ export default function subagents(pi: ExtensionAPI) {
   }
 
   function ensureTasks(): Tasks {
+    if (sessionClosed) throw new Error("The owning session has ended.");
     if (!tasks) {
-      tasks = new Tasks(
-        (child, result) => {
+      tasks = new Tasks({
+        notify: (child, result) => {
           mailbox.addResult(
             { customType: NOTIFICATION_TYPE, ...buildNotification(child, result) },
             child.id,
           );
           wakeIdleSession();
         },
-        undefined,
-        () => {
+        onChange: () => {
           updateStatus();
         },
         deliverToMain,
-        () => {
+        onSettled: () => {
           mailbox.wake();
         },
-        (child, entry) => {
-          appendDelegatedUsage("subagent", entry, child.role);
-        },
-        () => managedExecutions.size,
-      );
+        onUsage: appendDelegatedUsage,
+      });
     }
     return tasks;
   }
 
   const hostBridge = {
-    async getRolesPrompt(): Promise<string | undefined> {
-      const config = await loadConfig().catch(() => undefined);
-      return config ? formatRolesPrompt(config.roles) : undefined;
-    },
+    getRolesPrompt,
     async spawn(
       req: ManagedSpawnRequest,
       ctx: ExtensionToolContext,
       signal?: AbortSignal,
     ): Promise<ManagedChildHandle> {
-      currentCtx = ctx;
       assertPersistentHostMode(ctx);
       if (process.platform === "win32") {
         throw new Error("Subagent process-tree cleanup currently requires Linux or macOS.");
       }
-      if (sessionClosed) throw new Error("The owning session has ended.");
       if (signal?.aborted) throw new Error("Subagent startup cancelled.");
 
       const config = await loadConfig();
-      if (sessionClosed) throw new Error("The owning session has ended.");
-      if (signal?.aborted) throw new Error("Subagent startup cancelled.");
+      const taskTable = ensureTasks();
       const role = resolveRole(config, req.role);
-      const totalActive = (tasks?.activeCount() ?? 0) + managedExecutions.size;
-      if (totalActive >= config.maxConcurrent) {
-        throw new Error(`At most ${config.maxConcurrent} child agents may run in this session.`);
-      }
-      const id = randomUUID();
       const launch: Launch = {
         ...environment(pi, ctx, req.task, role, {
+          managed: true,
           ...(req.extraExtensions ? { extraExtensions: req.extraExtensions } : {}),
           ...(req.includeTools ? { includeTools: req.includeTools } : {}),
           ...(req.omitTools ? { omitTools: req.omitTools } : {}),
         }),
-        id,
         maxRequests: role?.config.maxRequests ?? config.maxRequests,
         deadlineMs: Math.round((role?.config.deadlineSeconds ?? config.deadlineSeconds) * 1000),
-        keepAlive: true,
-        managed: true,
         ...(req.env ? { env: req.env } : {}),
       };
 
-      let cancelledByCaller = false;
-      let started = false;
-      const execution = startChild(launch, {
-        onUsage: (entry) =>
-          appendDelegatedUsage(req.usageKind ?? "subagent", entry, req.usageNote ?? role?.name),
+      return taskTable.spawnManaged(launch, {
+        maxConcurrent: config.maxConcurrent,
+        ...(signal ? { signal } : {}),
+        ...(req.usageKind ? { usageKind: req.usageKind } : {}),
+        ...(req.usageNote ? { usageNote: req.usageNote } : {}),
         ...(req.onIdle ? { onIdle: req.onIdle } : {}),
+        ...(req.onExit ? { onExit: req.onExit } : {}),
         ...(req.onExtensionCall ? { onExtensionCall: req.onExtensionCall } : {}),
       });
-      managedExecutions.add(execution);
-      void execution.done.then((result) => {
-        managedExecutions.delete(execution);
-        if (started && !cancelledByCaller && !sessionClosed) {
-          req.onExit?.(result);
-        }
-      });
-
-      const onAbort = () => {
-        cancelledByCaller = true;
-        void execution.cancel();
-      };
-      signal?.addEventListener("abort", onAbort, { once: true });
-      try {
-        await execution.ready;
-        if (sessionClosed || signal?.aborted) {
-          throw new Error("Subagent ended during startup.");
-        }
-        signal?.removeEventListener("abort", onAbort);
-        started = true;
-        setImmediate(() => execution.run());
-        return {
-          id,
-          ...(role ? { role: role.name } : {}),
-          deliver(message: string) {
-            validateMessage(message);
-            return execution.deliver({
-              id: randomUUID(),
-              from: MAIN_AGENT_ID,
-              to: id,
-              message,
-            });
-          },
-          cancel() {
-            cancelledByCaller = true;
-            return execution.cancel();
-          },
-        };
-      } catch (error) {
-        cancelledByCaller = true;
-        await execution.cancel();
-        managedExecutions.delete(execution);
-        throw error;
-      } finally {
-        signal?.removeEventListener("abort", onAbort);
-      }
     },
   };
 
@@ -524,16 +474,11 @@ export default function subagents(pi: ExtensionAPI) {
     for (const update of mailbox.drain()) pi.sendMessage({ ...update, display: true });
   });
 
-  pi.on("session_shutdown", async (_event, ctx) => {
-    currentCtx = ctx;
+  pi.on("session_shutdown", async () => {
     sessionClosed = true;
     mailbox.clear();
     try {
-      await Promise.allSettled([
-        tasks?.shutdown(),
-        ...[...managedExecutions].map((execution) => execution.cancel()),
-      ]);
-      managedExecutions.clear();
+      await tasks?.shutdown();
     } finally {
       usageClosed = true;
     }
@@ -546,7 +491,6 @@ export default function subagents(pi: ExtensionAPI) {
     description: "Show running subagents (or stop <id>)",
     getArgumentCompletions: (prefix) => completeSubagentArgs(prefix, tasks?.runningTasks() ?? []),
     handler: async (args, ctx) => {
-      currentCtx = ctx;
       const trimmed = args.trim();
       if (trimmed === "") {
         const running = tasks?.runningTasks() ?? [];
@@ -627,11 +571,11 @@ export default function subagents(pi: ExtensionAPI) {
     renderCall: renderSubagentCall,
     renderResult: renderSubagentResult,
     async execute(_id, { task, role: rawRole }, signal, _update, ctx) {
-      currentCtx = ctx;
       assertPersistentHostMode(ctx);
       if (process.platform === "win32")
         throw new Error("Subagent process-tree cleanup currently requires Linux or macOS.");
       const config = await loadConfig();
+      const taskTable = ensureTasks();
       const role = resolveRole(config, rawRole);
       const maxRequests = role?.config.maxRequests ?? config.maxRequests;
       const deadlineSeconds = role?.config.deadlineSeconds ?? config.deadlineSeconds;
@@ -640,7 +584,7 @@ export default function subagents(pi: ExtensionAPI) {
         maxRequests,
         deadlineMs: Math.round(deadlineSeconds * 1000),
       };
-      const id = await ensureTasks().launch(launch, signal, config.maxConcurrent);
+      const id = await taskTable.launch(launch, signal, config.maxConcurrent);
       const started = role
         ? `Started subagent ${id} (role: ${role.name}).`
         : `Started subagent ${id}.`;
@@ -665,8 +609,7 @@ export default function subagents(pi: ExtensionAPI) {
     prepareLoadout: prepareRootLoadout("subagent_cancel"),
     renderCall: renderCancelCall,
     renderResult: renderCancelResult,
-    async execute(_call, { id }, _signal, _update, ctx) {
-      currentCtx = ctx;
+    async execute(_call, { id }) {
       if (!tasks) throw new Error("No subagents belong to this session.");
       const cancelled = await tasks.cancel(id);
       return {
@@ -688,11 +631,6 @@ export default function subagents(pi: ExtensionAPI) {
     },
   });
 
-  const useRootTool = (ctx: ExtensionToolContext) => {
-    currentCtx = ctx;
-    assertPersistentHostMode(ctx);
-  };
-
   pi.registerTool({
     name: "subagent_list",
     label: "subagent_list",
@@ -704,7 +642,7 @@ export default function subagents(pi: ExtensionAPI) {
     renderCall: renderListCall,
     renderResult: renderListResult,
     async execute(_callId, _params, _signal, _update, ctx) {
-      useRootTool(ctx);
+      assertPersistentHostMode(ctx);
       const agents = tasks?.list() ?? [];
       return {
         content: [{ type: "text", text: formatAgentList(agents) }],
@@ -737,7 +675,7 @@ export default function subagents(pi: ExtensionAPI) {
     renderCall: renderSendCall,
     renderResult: renderSendResult,
     async execute(_callId, { to: rawTo, message }, _signal, _update, ctx) {
-      useRootTool(ctx);
+      assertPersistentHostMode(ctx);
       if (!tasks) throw new Error("No subagents belong to this session.");
       const to = await tasks.sendToChild(rawTo, message);
       return {
@@ -781,7 +719,7 @@ export default function subagents(pi: ExtensionAPI) {
     renderCall: renderWaitCall,
     renderResult: renderWaitResult,
     async execute(_callId, { timeoutSeconds, all, ids }, signal, _update, ctx) {
-      useRootTool(ctx);
+      assertPersistentHostMode(ctx);
       let filterIds: Set<string> | undefined;
       if (ids !== undefined) {
         if (ids.length === 0) throw new Error("ids must contain at least one subagent ID.");

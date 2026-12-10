@@ -89,6 +89,27 @@ export interface Launch {
   task: string;
 }
 
+export interface ChildConfig {
+  id: string;
+  role?: string;
+  instructions?: string;
+  requiredTools: string[];
+  activeTools: string[];
+  provider: string;
+  model: string;
+  modelConfig?: { api: string; baseUrl: string };
+  maxRequests: number;
+  keepAlive: boolean;
+  managed: boolean;
+}
+
+export type ParentToChildMessage =
+  | { type: "configure"; config: ChildConfig }
+  | { type: "run" }
+  | { type: "deliver"; deliveryId: string; envelope: MessageEnvelope }
+  | { type: "send_result"; requestId: string; data?: unknown; error?: string }
+  | { type: "extension_result"; requestId: string; data?: unknown; error?: string };
+
 export interface MessageEnvelope {
   id: string;
   from: string;
@@ -244,6 +265,20 @@ Do not delegate work or launch agent processes.
 If a necessary decision or permission is missing and cannot be resolved, report the blocker instead of expanding your authority.
 Finish with a concise report of work completed, files changed, validation actually performed, and remaining issues.`;
 
+export function isToolReachable(
+  name: string,
+  options: { readonly selectedTools: readonly string[]; readonly hiddenTools: readonly string[] },
+  viaCodemode = false,
+): boolean {
+  if (!options.selectedTools.includes(name)) return false;
+  if (!options.hiddenTools.includes(name)) return true;
+  return (
+    viaCodemode &&
+    options.selectedTools.includes("codemode") &&
+    !options.hiddenTools.includes("codemode")
+  );
+}
+
 export function childInstructions(
   id: string,
   communication: { canSend: boolean; canWait: boolean },
@@ -295,7 +330,7 @@ export interface ManagedChildHandle {
 }
 
 export interface SubagentHostBridge {
-  getRolesPrompt(): Promise<string | undefined>;
+  getRolesPrompt(target?: string): Promise<string | undefined>;
   spawn(
     req: ManagedSpawnRequest,
     ctx: ExtensionToolContext,

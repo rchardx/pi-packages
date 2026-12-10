@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { setImmediate } from "node:timers/promises";
 import { test } from "node:test";
+import { setImmediate } from "node:timers/promises";
 import { CURSOR_MARKER, visibleWidth } from "@earendil-works/pi-tui";
 import {
   createSessionJobs,

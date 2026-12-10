@@ -2,27 +2,19 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { setImmediate, setTimeout as sleep } from "node:timers/promises";
 import { before, test } from "node:test";
+import { setImmediate, setTimeout as sleep } from "node:timers/promises";
 import { stripVTControlCharacters } from "node:util";
 import {
   initTheme,
-  ToolExecutionComponent,
-  type ToolRenderers,
+  type MessageRenderer,
+  type Theme,
+  type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
-import {
-  KeybindingsManager,
-  setKeybindings,
-  type Terminal,
-  TuiMainScreen,
-  TUI_KEYBINDINGS,
-  visibleWidth,
-} from "@earendil-works/pi-tui";
+import { type Component, visibleWidth } from "@earendil-works/pi-tui";
+import { completeSubagentArgs } from "../index.ts";
 import { parentOptions } from "../src/cli.ts";
 import {
-  DEFAULT_DEADLINE_SECONDS,
-  DEFAULT_MAX_CONCURRENT,
-  DEFAULT_MAX_REQUESTS,
   formatRolesPrompt,
   loadConfig,
   MAX_DEADLINE_SECONDS,
@@ -36,6 +28,8 @@ import {
   formatDuration,
   formatMessage,
   formatPartialProgress,
+  MESSAGE_TYPE,
+  NOTIFICATION_TYPE,
   oneLine,
   renderMessageNotification,
   renderNotification,
@@ -45,15 +39,18 @@ import {
 import {
   bounded,
   childInstructions,
+  DEADLINE_MS,
   type DeliveryAck,
   formatIncompleteReport,
   isProgress,
+  isToolReachable,
   type Launch,
   MAX_CONCURRENT,
   MAX_HEADLINE_BYTES,
   MAX_MESSAGE_BYTES,
   MAX_PROGRESS_BYTES,
   MAX_REPORT_BYTES,
+  MAX_REQUESTS,
   MAX_ROLE_DESCRIPTION_BYTES,
   MAX_ROLE_INSTRUCTIONS_BYTES,
   MAX_ROLE_TOOLS,
@@ -82,42 +79,64 @@ const ESC = "\u001B";
 const CHILD_ID = "ebb6911b-2339-4d69-9a4b-25270d2c1ebf";
 const OTHER_CHILD_ID = "11111111-2222-4333-8444-555555555555";
 
+type ToolRenderContext = Parameters<NonNullable<ToolDefinition["renderResult"]>>[3];
+type CustomMessageInput<T> = Parameters<MessageRenderer<T>>[0];
+type CustomMessageOptions = Parameters<MessageRenderer<unknown>>[1];
+
 const plainTheme = {
   bg: (_token: string, text: string) => text,
   fg: (_token: string, text: string) => text,
   bold: (text: string) => text,
-};
+} as unknown as Theme;
 
-const defaultBindings = new KeybindingsManager({
-  ...TUI_KEYBINDINGS,
-  "app.tools.expand": { defaultKeys: "ctrl+o" },
-});
-
-function createStubTui(): TuiMainScreen {
-  const terminal: Terminal = {
-    columns: 80,
-    rows: 24,
-    kittyProtocolActive: false,
-    start() {},
-    stop() {},
-    write() {},
-    moveBy() {},
-    hideCursor() {},
-    showCursor() {},
-    clearLine() {},
-    clearFromCursor() {},
-    clearScreen() {},
-    setTitle() {},
-    setProgress() {},
-    setProgramStatus() {},
-    async drainInput() {},
+function renderCtx(overrides: Partial<ToolRenderContext> = {}): ToolRenderContext {
+  return {
+    args: {},
+    toolCallId: "call-1",
+    invalidate() {},
+    lastComponent: undefined,
+    state: undefined,
+    cwd: process.cwd(),
+    executionStarted: true,
+    argsComplete: true,
+    isPartial: false,
+    expanded: false,
+    showImages: false,
+    isError: false,
+    durationMs: undefined,
+    outputPad: 0,
+    keyText: () => "alt+o",
+    keyHint: (_binding, label) => `alt+o ${label}`,
+    ...overrides,
   };
-  return new TuiMainScreen(terminal);
+}
+
+function customMsg<T>(customType: string, details: T): CustomMessageInput<T> {
+  return {
+    role: "custom",
+    customType,
+    content: "",
+    display: true,
+    details,
+    timestamp: 1,
+  };
+}
+
+function msgOptions(expanded: boolean, outputPad = 1): CustomMessageOptions {
+  return {
+    expanded,
+    outputPad,
+    keyText: () => "ctrl+o",
+    keyHint: (_binding, label) => `ctrl+o ${label}`,
+  };
+}
+
+function renderLines(component: Component, width = 120): string[] {
+  return component.render(width).map((line) => stripVTControlCharacters(line).trimEnd());
 }
 
 before(() => {
   initTheme("dark");
-  setKeybindings(defaultBindings);
 });
 
 test("parentOptions forwards explicit extensions, restrictions, and prompt files while stripping --agent-dir", async (t) => {
@@ -197,9 +216,9 @@ test("parentOptions forwards explicit extensions, restrictions, and prompt files
 test("parseConfig, resolveRole, formatRolesPrompt, and loadConfig enforce role and limit contracts", async (t) => {
   const empty = parseConfig({});
   assert.deepEqual(empty, {
-    maxConcurrent: DEFAULT_MAX_CONCURRENT,
-    maxRequests: DEFAULT_MAX_REQUESTS,
-    deadlineSeconds: DEFAULT_DEADLINE_SECONDS,
+    maxConcurrent: MAX_CONCURRENT,
+    maxRequests: MAX_REQUESTS,
+    deadlineSeconds: DEADLINE_MS / 1000,
     roles: {},
   });
   assert.equal(formatRolesPrompt(empty.roles), undefined);
@@ -227,6 +246,12 @@ test("parseConfig, resolveRole, formatRolesPrompt, and loadConfig enforce role a
   assert.equal(
     formatRolesPrompt(configured.roles),
     "Configured subagent roles (pass `role` to `subagent`, or omit `role` for a general-purpose child):\n" +
+      "- explorer (anthropic/claude-haiku-4-5; thinking: low; tools: read, grep): Fast read-only navigation.\n" +
+      "- solver (tools: none)",
+  );
+  assert.equal(
+    formatRolesPrompt(configured.roles, "`swarm` `add`"),
+    "Configured subagent roles (pass `role` to `swarm` `add`, or omit `role` for a general-purpose child):\n" +
       "- explorer (anthropic/claude-haiku-4-5; thinking: low; tools: read, grep): Fast read-only navigation.\n" +
       "- solver (tools: none)",
   );
@@ -276,8 +301,38 @@ test("parseConfig, resolveRole, formatRolesPrompt, and loadConfig enforce role a
   await assert.rejects(loadConfig(cfgPath), /Invalid subagents configuration/u);
 });
 
-test("childInstructions, sanitizers, progress bounds, and notification cards preserve independent tool/UTF-8 contracts", () => {
-  // Independent canSend / canWait instructions never mention ungranted communication tools!
+test("isToolReachable, childInstructions, sanitizers, completions, and notification cards preserve tool/UTF-8 contracts", () => {
+  // Reachability distinguishes direct declarations, codemode `only` hiding, and swarm/headless hiding.
+  assert.equal(
+    isToolReachable("subagent", { selectedTools: ["subagent"], hiddenTools: [] }, true),
+    true,
+  );
+  assert.equal(
+    isToolReachable(
+      "subagent",
+      { selectedTools: ["subagent", "codemode"], hiddenTools: ["subagent"] },
+      true,
+    ),
+    true,
+  );
+  assert.equal(
+    isToolReachable(
+      "subagent",
+      { selectedTools: ["subagent", "swarm"], hiddenTools: ["subagent"] },
+      true,
+    ),
+    false,
+  );
+  assert.equal(
+    isToolReachable(
+      "subagent_wait",
+      { selectedTools: ["subagent_wait", "codemode"], hiddenTools: ["subagent_wait"] },
+      false,
+    ),
+    false,
+  );
+
+  // Independent canSend / canWait instructions never mention ungranted communication tools.
   const sendOnly = childInstructions(CHILD_ID, { canSend: true, canWait: false }, "reporter");
   assert.match(sendOnly, /subagent_send/u);
   assert.doesNotMatch(sendOnly, /subagent_wait/u);
@@ -295,6 +350,29 @@ test("childInstructions, sanitizers, progress bounds, and notification cards pre
   );
   assert.doesNotMatch(managed, /Your agent ID|subagent_send|subagent_wait/u);
   assert.match(managed, /Role instructions \(worker\):\nStay scoped\./u);
+
+  // /subagents argument completion.
+  assert.equal(completeSubagentArgs("stop ", []), null);
+  const running = [
+    { id: CHILD_ID, role: "explorer", startedAt: 1_000, task: "Inspect auth" },
+    { id: OTHER_CHILD_ID, startedAt: 11_000, task: "Run tests" },
+  ];
+  assert.deepEqual(completeSubagentArgs("st", running, 13_000), [
+    {
+      value: "stop ",
+      label: "stop",
+      description: "Stop a running subagent (2 running)",
+    },
+  ]);
+  assert.equal(completeSubagentArgs("stop ", running, 13_000)?.length, 2);
+  assert.deepEqual(completeSubagentArgs("stop ebb", running, 13_000), [
+    {
+      value: `stop ${CHILD_ID}`,
+      label: CHILD_ID,
+      description: "explorer · 12s · Inspect auth",
+    },
+  ]);
+  assert.equal(completeSubagentArgs("unknown ", running, 13_000), null);
 
   // Codepoint-safe truncation and terminal escape stripping.
   assert.equal(sanitizeDisplayText(`${ESC}[31mred${ESC}[0m\r\nnext\u0007`), "red\nnext");
@@ -329,20 +407,20 @@ test("childInstructions, sanitizers, progress bounds, and notification cards pre
     false,
   );
 
-  // Result and message notification cards.
+  // Result and message notification cards via public MessageRenderer<T>.
   const built = buildNotification(
     { id: CHILD_ID, role: "reviewer", task: "Review changes\nLine 2", startedAt: 1_000 },
     { status: "completed", report: `${ESC}[2J**Clean** pass.`, requests: 1, tokens: 95 },
     73_000,
   );
   const collapsed = renderNotification(
-    { details: built.details },
-    { expanded: false, outputPad: 1 },
+    customMsg(NOTIFICATION_TYPE, built.details),
+    msgOptions(false),
     plainTheme,
   );
   const expanded = renderNotification(
-    { details: built.details },
-    { expanded: true, outputPad: 1 },
+    customMsg(NOTIFICATION_TYPE, built.details),
+    msgOptions(true),
     plainTheme,
   );
   assert.ok(collapsed && expanded);
@@ -360,8 +438,8 @@ test("childInstructions, sanitizers, progress bounds, and notification cards pre
   };
   assert.match(formatMessage(envelope), new RegExp(`^Message from subagent ${CHILD_ID}:`, "u"));
   const msgExpanded = renderMessageNotification(
-    { details: envelope },
-    { expanded: true, outputPad: 1 },
+    customMsg(MESSAGE_TYPE, envelope),
+    msgOptions(true),
     plainTheme,
   );
   assert.match(
@@ -370,98 +448,69 @@ test("childInstructions, sanitizers, progress bounds, and notification cards pre
   );
 });
 
-test("tool card renderers derive solely from details, wrap expanded UUIDs, and distinguish active state", (t) => {
-  const customExpand = new KeybindingsManager(
-    { ...TUI_KEYBINDINGS, "app.tools.expand": { defaultKeys: "ctrl+o" } },
-    { "app.tools.expand": "alt+o" },
-  );
-  setKeybindings(customExpand);
-  t.after(() => setKeybindings(defaultBindings));
-
-  const ui = createStubTui();
-  t.after(() => ui.stop());
-  const renderers: Record<string, ToolRenderers> = {
-    subagent: {
-      renderCall: (args, theme) => renderSubagentCall(args as never, theme),
-      renderResult: (res, opts, theme, ctx) => renderSubagentResult(res as never, opts, theme, ctx),
-    },
-    subagent_send: {
-      renderCall: (args, theme) => renderSendCall(args as never, theme),
-      renderResult: (res, opts, theme, ctx) => renderSendResult(res as never, opts, theme, ctx),
-    },
-    subagent_list: {
-      renderCall: renderListCall,
-      renderResult: (res, opts, theme, ctx) => renderListResult(res as never, opts, theme, ctx),
-    },
-    subagent_wait: {
-      renderCall: (args, theme) => renderWaitCall(args as never, theme),
-      renderResult: (res, opts, theme, ctx) => renderWaitResult(res as never, opts, theme, ctx),
-    },
-    subagent_cancel: {
-      renderCall: (args, theme) => renderCancelCall(args as never, theme),
-      renderResult: (res, opts, theme, ctx) => renderCancelResult(res as never, opts, theme, ctx),
-    },
-  };
-  const card = (name: keyof typeof renderers, args: unknown = {}) =>
-    new ToolExecutionComponent(
-      name,
-      "call-1",
-      args,
-      { outputPad: 0 },
-      renderers[name] ?? {},
-      ui,
-      process.cwd(),
-    );
-  const cardLines = (comp: ToolExecutionComponent, expanded = false, width = 120) => {
-    comp.setExpanded(expanded);
-    return comp
-      .render(width)
-      .map((line) => stripVTControlCharacters(line).trimEnd())
-      .slice(2, -1);
-  };
-
+test("tool renderers derive solely from details, wrap expanded UUIDs, and distinguish active state", () => {
   // 1. subagent & subagent_send render details.task / details.message rather than stale args.
-  const launchCard = card("subagent", { task: "STALE_ARG_TASK", role: "explorer" });
-  launchCard.updateResult({
-    content: [{ type: "text", text: "Started" }],
-    details: { id: CHILD_ID, role: "explorer", task: "## Real task\n\nCheck **pricing.py**." },
-    isError: false,
-    durationMs: 300,
-  });
-  assert.deepEqual(cardLines(launchCard, true), [
-    "subagent (explorer)  STALE_ARG_TASK",
-    `Started ${CHILD_ID} · 0.3s · alt+o to collapse`,
-    "",
-    "Real task",
-    "",
-    "Check pricing.py.",
-  ]);
+  assert.deepEqual(
+    renderLines(renderSubagentCall({ task: "STALE_ARG_TASK", role: "explorer" }, plainTheme)),
+    ["subagent (explorer)  STALE_ARG_TASK"],
+  );
+  assert.deepEqual(
+    renderLines(
+      renderSubagentResult(
+        {
+          content: [{ type: "text", text: "Started" }],
+          details: {
+            id: CHILD_ID,
+            role: "explorer",
+            task: "## Real task\n\nCheck **pricing.py**.",
+          },
+        },
+        { expanded: true, isPartial: false },
+        plainTheme,
+        renderCtx({ args: { task: "STALE_ARG_TASK" }, expanded: true, durationMs: 300 }),
+      ),
+    ),
+    [`Started ${CHILD_ID} · 0.3s · alt+o to collapse`, "", "Real task", "", "Check pricing.py."],
+  );
 
-  const sendCard = card("subagent_send", { to: CHILD_ID, message: "STALE_MSG" });
-  sendCard.updateResult({
-    content: [{ type: "text", text: "Queued" }],
-    details: { to: CHILD_ID, message: "Use port **9090**." },
-    isError: false,
-    durationMs: 100,
-  });
-  assert.deepEqual(cardLines(sendCard, true), [
-    "subagent_send → ebb6911b  STALE_MSG",
-    `main → ${CHILD_ID} · queued · 0.1s · alt+o to collapse`,
-    "",
-    "Use port 9090.",
-  ]);
+  assert.deepEqual(
+    renderLines(renderSendCall({ to: CHILD_ID, message: "STALE_MSG" }, plainTheme)),
+    ["subagent_send → ebb6911b  STALE_MSG"],
+  );
+  assert.deepEqual(
+    renderLines(
+      renderSendResult(
+        {
+          content: [{ type: "text", text: "Queued" }],
+          details: { to: CHILD_ID, message: "Use port **9090**." },
+        },
+        { expanded: true, isPartial: false },
+        plainTheme,
+        renderCtx({ args: { message: "STALE_MSG" }, expanded: true, durationMs: 100 }),
+      ),
+    ),
+    [`main → ${CHILD_ID} · queued · 0.1s · alt+o to collapse`, "", "Use port 9090."],
+  );
 
-  // 2. Expanded subagent_list wraps full 36-char UUIDs on narrow screens instead of truncating them!
-  const listCard = card("subagent_list", {});
-  listCard.updateResult({
-    content: [{ type: "text", text: "Running" }],
-    details: {
-      agents: [{ id: CHILD_ID, role: "explorer", elapsedMs: 12_000, task: "Inspect repository" }],
-    },
-    isError: false,
-  });
-  const narrowLines = cardLines(listCard, true, 24);
-  assert.ok(narrowLines.length >= 5, "wrap 38-column UUID row across narrow 24-column lines");
+  // 2. Expanded subagent_list wraps full 36-char UUIDs on narrow screens instead of truncating them.
+  assert.deepEqual(renderLines(renderListCall({}, plainTheme)), ["subagent_list"]);
+  const narrowLines = renderLines(
+    renderListResult(
+      {
+        content: [{ type: "text", text: "Running" }],
+        details: {
+          agents: [
+            { id: CHILD_ID, role: "explorer", elapsedMs: 12_000, task: "Inspect repository" },
+          ],
+        },
+      },
+      { expanded: true, isPartial: false },
+      plainTheme,
+      renderCtx({ expanded: true }),
+    ),
+    24,
+  );
+  assert.ok(narrowLines.length >= 4, "wrap 38-column UUID row across narrow 24-column lines");
   assert.ok(
     narrowLines
       .map((line) => line.trim())
@@ -471,47 +520,74 @@ test("tool card renderers derive solely from details, wrap expanded UUIDs, and d
   );
 
   // 3. subagent_wait derives scoped state and expandable full UUIDs from details.ids, using active wording.
-  const waitScoped = card("subagent_wait", {
-    ids: [CHILD_ID, OTHER_CHILD_ID],
-    all: true,
-    timeoutSeconds: 300,
-  });
-  assert.deepEqual(cardLines(waitScoped), ["subagent_wait  all · ebb6911b, 11111111 · 300s"]);
-  waitScoped.updateResult({
-    content: [{ type: "text", text: "Still active." }],
+  assert.deepEqual(
+    renderLines(
+      renderWaitCall(
+        { ids: [CHILD_ID, OTHER_CHILD_ID], all: true, timeoutSeconds: 300 },
+        plainTheme,
+      ),
+    ),
+    ["subagent_wait  all · ebb6911b, 11111111 · 300s"],
+  );
+  const waitResult = {
+    content: [{ type: "text" as const, text: "Still active." }],
     details: {
-      outcome: "timeout",
+      outcome: "timeout" as const,
       waitedMs: 300_000,
       unsettled: 1,
       ids: [CHILD_ID, OTHER_CHILD_ID],
     },
-    isError: false,
-  });
-  assert.deepEqual(cardLines(waitScoped, false), [
-    "subagent_wait  all · ebb6911b, 11111111 · 300s",
-    "1 targeted still active after 5m0s · alt+o to expand",
-  ]);
-  assert.deepEqual(cardLines(waitScoped, true), [
-    "subagent_wait  all · ebb6911b, 11111111 · 300s",
-    "1 targeted still active after 5m0s · alt+o to collapse",
-    "",
-    `- ${CHILD_ID}`,
-    `- ${OTHER_CHILD_ID}`,
-  ]);
+  };
+  assert.deepEqual(
+    renderLines(
+      renderWaitResult(waitResult, { expanded: false, isPartial: false }, plainTheme, renderCtx()),
+    ),
+    ["1 targeted still active after 5m0s · alt+o to expand"],
+  );
+  assert.deepEqual(
+    renderLines(
+      renderWaitResult(
+        waitResult,
+        { expanded: true, isPartial: false },
+        plainTheme,
+        renderCtx({ expanded: true }),
+      ),
+    ),
+    [
+      "1 targeted still active after 5m0s · alt+o to collapse",
+      "",
+      `- ${CHILD_ID}`,
+      `- ${OTHER_CHILD_ID}`,
+    ],
+  );
 
-  const cancelCard = card("subagent_cancel", { id: CHILD_ID });
-  cancelCard.updateResult({
-    content: [{ type: "text", text: "Cancelled." }],
-    details: { id: CHILD_ID, status: "cancelled", report: "Stopped.", requests: 2, tokens: 180 },
-    isError: false,
-    durationMs: 200,
-  });
-  assert.deepEqual(cardLines(cancelCard, true), [
+  assert.deepEqual(renderLines(renderCancelCall({ id: CHILD_ID }, plainTheme)), [
     "subagent_cancel  ebb6911b",
-    `${CHILD_ID} · cancelled · 2 requests · 180 tokens · 0.2s · alt+o to collapse`,
-    "",
-    "Stopped.",
   ]);
+  assert.deepEqual(
+    renderLines(
+      renderCancelResult(
+        {
+          content: [{ type: "text", text: "Cancelled." }],
+          details: {
+            id: CHILD_ID,
+            status: "cancelled",
+            report: "Stopped.",
+            requests: 2,
+            tokens: 180,
+          },
+        },
+        { expanded: true, isPartial: false },
+        plainTheme,
+        renderCtx({ expanded: true, durationMs: 200 }),
+      ),
+    ),
+    [
+      `${CHILD_ID} · cancelled · 2 requests · 180 tokens · 0.2s · alt+o to collapse`,
+      "",
+      "Stopped.",
+    ],
+  );
 });
 
 test("AgentInbox and Mailbox bound messages, coalesce wakes, and scope waitForUpdates", async (t) => {
@@ -519,11 +595,14 @@ test("AgentInbox and Mailbox bound messages, coalesce wakes, and scope waitForUp
   t.after(() => clearInterval(timer));
 
   const inbox = new AgentInbox(2);
-  assert.equal(inbox.acceptMessage("m1"), true);
-  assert.equal(inbox.acceptMessage("m2"), true);
-  assert.equal(inbox.acceptMessage("m3"), false);
-  inbox.markMessageCommitted("m1");
-  assert.equal(inbox.acceptMessage("m3"), true);
+  assert.equal(inbox.acceptMessage(), true);
+  assert.equal(inbox.acceptMessage(), true);
+  assert.equal(inbox.acceptMessage(), false);
+  inbox.consumeMessage();
+  assert.equal(inbox.acceptMessage(), true);
+  assert.equal(inbox.hasQueued(), true);
+  inbox.clear();
+  assert.equal(inbox.hasQueued(), false);
   await assert.rejects(inbox.wait(MAX_WAIT_SECONDS + 1), /at most 300/u);
 
   const update = (content: string) => ({ customType: "test", content, details: { content } });
@@ -580,7 +659,7 @@ test("AgentInbox and Mailbox bound messages, coalesce wakes, and scope waitForUp
   await assert.rejects(mailbox.wait(MAX_ROOT_WAIT_SECONDS + 1), /at most 3600/u);
 });
 
-test("Tasks manages concurrency, bidirectional messaging, synchronous stop claims, and wait IDs", async () => {
+test("Tasks unifies ordinary and managed concurrency while isolating ordinary subagent controls", async () => {
   const baseLaunch: Launch = {
     cwd: process.cwd(),
     provider: "test",
@@ -646,28 +725,29 @@ test("Tasks manages concurrency, bidirectional messaging, synchronous stop claim
 
   const childA = fake();
   const childB = fake();
+  const managedChild = fake();
   const startupChild = fake();
-  const queue = [childA, childB, startupChild];
-  const sendToMain: Array<(msg: string) => void> = [];
+  const queue = [childA, childB, managedChild, startupChild];
+  const sendToMain: Array<((msg: string) => void) | undefined> = [];
   const mainMessages: MessageEnvelope[] = [];
   const notifications: Result[] = [];
+  const managedExits: Result[] = [];
 
-  const tasks = new Tasks(
-    (_task, result) => notifications.push(result),
-    (_launch, opts) => {
+  const tasks = new Tasks({
+    notify: (_task, result) => notifications.push(result),
+    start: (_launch, opts) => {
       const next = queue.shift();
-      assert.ok(next && opts?.onSend);
-      sendToMain.push(opts.onSend);
+      assert.ok(next);
+      sendToMain.push(opts?.onSend);
       return next.execution;
     },
-    () => {},
-    (env) => {
+    deliverToMain: (env) => {
       mainMessages.push(env);
       return { accepted: true };
     },
-  );
+  });
 
-  // Reserve concurrency before ready; unhanded startup is not yet valid for stop or resolveWaitIds.
+  // Ordinary + managed children share activeCount() / maxConcurrent, while managed stays hidden from ordinary subagent views.
   const launchA = tasks.launch(
     { ...baseLaunch, role: "explorer", task: "Task A" },
     undefined,
@@ -679,6 +759,32 @@ test("Tasks manages concurrency, bidirectional messaging, synchronous stop claim
   const launchB = tasks.launch({ ...baseLaunch, task: "Task B" });
   childB.ready.resolve();
   const idB = await launchB;
+
+  const spawnManagedPromise = tasks.spawnManaged(
+    { ...baseLaunch, role: "explorer", task: "Managed worker" },
+    { maxConcurrent: 3, onExit: (res) => managedExits.push(res) },
+  );
+  managedChild.ready.resolve();
+  const managedHandle = await spawnManagedPromise;
+
+  assert.equal(tasks.activeCount(), 3);
+  assert.equal(tasks.runningCount(), 2);
+  assert.equal(tasks.unsettledCount(), 2);
+  await assert.rejects(
+    tasks.launch({ ...baseLaunch, task: "Over cap" }, undefined, 3),
+    /At most 3 subagents may run/u,
+  );
+  assert.deepEqual(await tasks.stop(managedHandle.id), { status: "not_found" });
+  assert.throws(() => tasks.resolveWaitIds([managedHandle.id]), /No subagent/u);
+  await assert.rejects(tasks.cancel(managedHandle.id), /No subagent/u);
+  await assert.rejects(tasks.sendToChild(managedHandle.id, "hi"), /No subagent/u);
+  assert.deepEqual(await managedHandle.deliver("board update"), { accepted: true });
+  assert.equal(managedChild.received[0]?.message, "board update");
+
+  managedChild.done.resolve(completed);
+  await setImmediate();
+  assert.equal(managedExits.length, 1);
+  assert.equal(tasks.activeCount(), 2);
 
   const pendingStartup = tasks.launch({ ...baseLaunch, task: "Starting" });
   const startupId = [...tasks.records.keys()].find((id) => id !== idA && id !== idB);

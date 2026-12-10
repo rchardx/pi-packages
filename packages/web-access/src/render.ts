@@ -1,10 +1,9 @@
 import {
   type AgentToolResult,
   getMarkdownTheme,
-  type KeybindingHints,
   type Theme,
+  type ToolDefinition,
   type ToolRenderResultOptions,
-  truncateHead,
 } from "@earendil-works/pi-coding-agent";
 import { Container, Markdown, Spacer, Text, TruncatedText } from "@earendil-works/pi-tui";
 import { type Static, Type } from "typebox";
@@ -26,7 +25,7 @@ const Details = Type.Object({
   omittedInvalidUrls: Type.Optional(Type.Integer()),
 });
 type Kind = "fetch" | "search";
-type Context = KeybindingHints & { isError: boolean; durationMs: number | undefined };
+type RenderContext = Parameters<NonNullable<ToolDefinition["renderResult"]>>[3];
 
 const PROVIDER_LABELS: Readonly<Record<WebProviderId, string>> = {
   deepseek: "DeepSeek",
@@ -201,28 +200,17 @@ export function renderWebCall(kind: Kind, args: unknown, theme: Theme) {
 export function renderWebResult(
   kind: Kind,
   result: AgentToolResult<unknown>,
-  { expanded, isPartial }: ToolRenderResultOptions,
+  { expanded }: ToolRenderResultOptions,
   theme: Theme,
-  context: Context,
+  context: RenderContext,
 ) {
   const text = result.content
     .flatMap((item) => (item.type === "text" ? [item.text] : []))
     .join("\n");
   if (context.isError) return new Text(theme.fg("error", displayText(text)), 0, 0);
-  if (isPartial) {
-    return new Text(theme.fg("muted", kind === "fetch" ? "Fetching…" : "Searching…"), 0, 0);
-  }
   const details = result.details;
-  // Older session entries or results from removed providers do not match current presentation metadata; keep their text readable.
   if (!Check(Details, details)) {
-    const preview = truncateHead(displayText(text), { maxLines: 5 });
-    return new Text(
-      expanded || !preview.truncated
-        ? displayText(text)
-        : `${preview.content}\n${context.keyHint("app.tools.expand", "to expand")}`,
-      0,
-      0,
-    );
+    throw new Error("Invalid web tool result details");
   }
   const { display } = details;
   const read = (range: { start: number; end: number }) =>

@@ -225,10 +225,13 @@ launch. Each role object supports:
 ## Lifetime, cancellation, and limits
 
 - **Modes:** requires `tui` or `rpc` in the root session. In `print` and `json`
-  sessions, `prepareLoadout` hides root tool declarations, prompt guidelines,
-  and `<subagent_roles>` (preserving selection on resume; `codemode.mode: "only"`
-  still lists callable `direct` tools), and direct calls fail closed. Children
-  themselves run in headless JSON mode.
+  sessions, `prepareLoadout` hides top-level root tool declarations and prompt
+  guidelines and `<subagent_roles>` is omitted (preserving tool selection on
+  resume; callable `direct` tools remain visible to Codemode `api()` lookup and
+  to `sections.codemode` under `codemode.mode: "only"`), while calls fail
+  closed (`subagent`, `subagent_list`, `subagent_send`, and `subagent_wait`
+  reject non-`tui`/`rpc` modes, and `subagent_cancel` rejects when no subagents
+  belong to the session). Children themselves run in headless JSON mode.
 - **Lifecycle and cleanup:** running children survive parent turn completion and
   `Esc`, but are cancelled on quit, `/new`, `/resume`, `/fork`, `/reload`, or
   parent IPC disconnect. Cancellation (`subagent_cancel` or

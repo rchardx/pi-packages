@@ -73,8 +73,9 @@ export function inspectPack(
   manifest: Record<string, unknown> = { pi: { extensions: ["./index.ts"] } },
 ): string {
   const kind = packKind(manifest);
-  const results: unknown = JSON.parse(output);
-  if (!Array.isArray(results) || results.length !== 1) throw new Error("Expected one npm tarball");
+  const parsed: unknown = JSON.parse(output);
+  const results = Array.isArray(parsed) ? parsed : record(parsed) ? Object.values(parsed) : [];
+  if (results.length !== 1) throw new Error("Expected one npm tarball");
   const result: unknown = results[0];
   if (!record(result) || typeof result.filename !== "string" || !Array.isArray(result.files)) {
     throw new Error("Invalid npm pack result");

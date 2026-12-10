@@ -28,8 +28,8 @@
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.9",
-    "@earendil-works/pi-coding-agent": "1.8.0",
-    "@earendil-works/pi-tui": "1.8.0",
+    "@earendil-works/pi-coding-agent": "1.9.0",
+    "@earendil-works/pi-tui": "1.9.0",
     "@types/node": "22.20.7",
     "markdownlint-cli2": "0.24.2",
     "tsx": "4.23.15",
@@ -37,7 +37,7 @@
     "typescript": "7.0.2"
   },
   "overrides": {
-    "@earendil-works/pi-coding-agent@1.8.0": {
+    "@earendil-works/pi-coding-agent@1.9.0": {
       "minimatch": "11.0.10"
     },
     "micromark-extension-math": {

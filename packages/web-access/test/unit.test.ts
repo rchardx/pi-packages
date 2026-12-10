@@ -5,7 +5,7 @@ import { createServer, type RequestListener } from "node:http";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { test, type TestContext } from "node:test";
+import { type TestContext, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { stripVTControlCharacters } from "node:util";
 import { gzipSync } from "node:zlib";
@@ -21,8 +21,8 @@ import {
   KeybindingsManager,
   setKeybindings,
   type Terminal,
-  TuiMainScreen,
   TUI_KEYBINDINGS,
+  TuiMainScreen,
   visibleWidth,
 } from "@earendil-works/pi-tui";
 import { Check } from "typebox/value";
@@ -712,7 +712,7 @@ test("TUI call/result cards render normalized fetch URLs, wrap expanded headings
   const text = (component: ToolExecutionComponent, expanded = false, width = 100) =>
     lines(component, expanded, width).join("\n");
 
-  // 1. Streaming args, partial progress, error cards, and VT500 display sanitizer (including APC BEL CURSOR_MARKER, non-SGR CSI, DCS, C1).
+  // 1. Streaming args, error cards, and VT500 display sanitizer (including APC BEL CURSOR_MARKER, non-SGR CSI, DCS, C1).
   assert.equal(displayText(`before${CURSOR_MARKER}after`), "beforeafter");
   assert.equal(
     displayText(
@@ -726,13 +726,9 @@ test("TUI call/result cards render normalized fetch URLs, wrap expanded headings
   fetchCard.updateArgs({ url: `${url}#ignored-fragment` });
   fetchCard.setArgsComplete();
   fetchCard.markExecutionStarted();
-  fetchCard.updateResult({ content: [], isError: false }, true);
-  assert.match(text(fetchCard), /Fetching…/u);
 
-  const progressAndErrorSearch = card("search");
-  progressAndErrorSearch.updateResult({ content: [], isError: false }, true);
-  assert.match(text(progressAndErrorSearch), /Searching…/u);
-  for (const errCard of [fetchCard, progressAndErrorSearch]) {
+  const errorSearchCard = card("search");
+  for (const errCard of [fetchCard, errorSearchCard]) {
     errCard.updateResult({
       content: [{ type: "text", text: `${ESC}[2JHTTP 401: invalid API key` }],
       isError: true,
@@ -955,7 +951,7 @@ test("TUI call/result cards render normalized fetch URLs, wrap expanded headings
     }
   }
 
-  // 4. Truncated preview never re-reads deleted fullOutputPath; legacy results fall back to 5-line plain preview.
+  // 4. Truncated preview never re-reads deleted fullOutputPath; invalid/legacy details delegate to Pi's native raw-text fallback.
   const truncatedFetch = await fetchDeepSeek(url, dsAuth, undefined, async () =>
     Response.json({ title: "Long", content: `${"Line\n".repeat(2200)}OutsidePreview` }),
   );
@@ -988,7 +984,7 @@ test("TUI call/result cards render normalized fetch URLs, wrap expanded headings
 
   const legacyCard = card("fetch");
   legacyCard.updateResult({
-    content: [{ type: "text", text: `${"Legacy\n".repeat(8)}Last line` }],
+    content: [{ type: "text", text: `${"Legacy\n".repeat(12)}Last line` }],
     isError: false,
   });
   assert.match(text(legacyCard, false), /alt\+o to expand/u);

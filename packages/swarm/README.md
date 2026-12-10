@@ -65,9 +65,9 @@ the root session (`#1 [coordinator -> @parser]`, `#3 [parser -> @validator]`,
      consolidated `swarm:board` update (updates arriving while manual session
      maintenance such as `/compact` or `/tree` is running remain queued on the
      board for the next coordinator turn).
-  3. *Autonomous hop bound:* after `16` consecutive worker-to-worker posts
-     without coordinator input, automatic peer wakeups pause and the coordinator
-     is awakened to review the board.
+  3. *Autonomous hop bound:* up to `16` consecutive worker-to-worker posts wake
+     peers without coordinator input; when a `17`th post exceeds that budget,
+     automatic peer wakeups pause and the coordinator wakes to review the board.
   4. *Unexpected worker exit:* if a worker process exits unexpectedly, it is
      removed from the active roster and a `system -> @coordinator` notice with
      its exit summary is posted on the board.
@@ -141,7 +141,7 @@ declarations and direct tool or command execution fails closed.
 | Initial `brief` input | `31 KiB` UTF-8 (`31744` bytes), nonempty |
 | Board `message` input (`post` / `swarm_post`) | `15 KiB` UTF-8 (`15360` bytes), nonempty |
 | Retained board history in memory | `200` posts |
-| Autonomous worker-to-worker post cap per coordinator turn | `16` posts |
+| Autonomous worker-to-worker post budget without coordinator input | `16` posts (pauses peer wakeups on the `17`th) |
 
 ## Platform and requirements
 

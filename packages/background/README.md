@@ -16,11 +16,7 @@ stopping running background jobs in interactive (`tui`) and RPC sessions:
   handling, `timeout`, and `Esc` cancellation.
 - **Explicit background calls (`background: true`)** in `tui` and `rpc` modes
   return `{ job_id }` immediately while the command runs in its own process
-  group. Up to **16** background jobs may run concurrently per session. Print
-  and JSON modes support foreground execution only (`bash` and `bash_cancel`
-  descriptions state `tui`/`rpc`-only backgrounding, `prepareLoadout` hides
-  top-level `bash_cancel` declarations while `codemode` still lists callable
-  tools with that mode restriction, and background/cancel calls fail closed).
+  group. Up to **16** background jobs may run concurrently per session.
 - **`bash_cancel({ job_id })`** stops one running background job owned by the
   current session, waits for process-tree cleanup, and returns the command
   summary and captured output tail without emitting a `bash-job:notification`
@@ -88,11 +84,13 @@ confirms the stop without waking the model.
 - **`Esc` kills foreground commands only.** Interrupting a turn kills a
   foreground `bash` command as usual; an already-started background job runs
   independently of the turn and survives `Esc`.
-- **Print and JSON mode have no background execution.** `background: true` and
-  `bash_cancel` calls are rejected, and top-level `bash_cancel` declarations are
-  hidden via `prepareLoadout` (preserving tool selection if the session resumes
-  in `tui` or `rpc`; under `codemode.mode: "only"`, `codemode` still lists
-  callable tools with their `tui`/`rpc`-only description).
+- **Print and JSON modes have no background execution.** `background: true` and
+  `bash_cancel` calls fail closed, while `prepareLoadout` hides top-level
+  `bash_cancel` declarations without removing `bash_cancel` from the session's
+  selected tools (preserving selection if resumed in `tui` or `rpc`). Both
+  `bash` and `bash_cancel` carry `tui`/`rpc`-only backgrounding descriptions
+  when surfaced through Codemode `api()` lookup or the `codemode` system-prompt
+  section (`sections.codemode` under `codemode.mode: "only"`).
 - **Session end kills jobs.** Quit, `/reload`, `/new`, resume, and fork all emit
   `session_shutdown`, which kills all remaining background jobs owned by the
   session and awaits process-tree exit before returning.

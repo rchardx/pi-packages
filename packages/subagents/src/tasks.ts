@@ -6,6 +6,7 @@ import {
   MAIN_AGENT_ID,
   MAX_CONCURRENT,
   MAX_TERMINAL_RECORDS,
+  type ManagedChildHandle,
   type MessageEnvelope,
   type ModelUsage,
   type Result,
@@ -19,6 +20,7 @@ export interface Task {
   role?: string;
   task: string;
   startedAt: number;
+  managed: boolean;
   handedOff: boolean;
   cancelRequested: boolean;
   execution?: Execution;
@@ -39,6 +41,25 @@ function unknownSubagent(id: string): Error {
 
 export type StartChild = (launch: Launch, options?: RunnerOptions) => Execution;
 
+export interface TasksOptions {
+  notify?: (task: Task, result: Result) => void;
+  start?: StartChild;
+  onChange?: () => void;
+  deliverToMain?: (envelope: MessageEnvelope) => DeliveryAck;
+  onSettled?: () => void;
+  onUsage?: (kind: string, usage: ModelUsage, note?: string) => void;
+}
+
+export interface ManagedLaunchOptions {
+  maxConcurrent?: number;
+  signal?: AbortSignal;
+  usageKind?: string;
+  usageNote?: string;
+  onIdle?: (result: Result) => void;
+  onExit?: (result: Result) => void;
+  onExtensionCall?: (payload: unknown) => Promise<unknown> | unknown;
+}
+
 export class Tasks {
   readonly records = new Map<string, Task>();
   private closed = false;
@@ -48,31 +69,23 @@ export class Tasks {
   private readonly onChange: () => void;
   private readonly deliverToMain: (envelope: MessageEnvelope) => DeliveryAck;
   private readonly onSettled: () => void;
-  private readonly onUsage: (task: Task, usage: ModelUsage) => void;
-  private readonly externalActiveCount: () => number;
+  private readonly onUsage: (kind: string, usage: ModelUsage, note?: string) => void;
 
-  constructor(
-    notify: (task: Task, result: Result) => void,
-    start: StartChild = startChild,
-    onChange: () => void = () => {},
-    deliverToMain: (envelope: MessageEnvelope) => DeliveryAck = () => ({
-      accepted: false,
-      reason: "finished",
-    }),
-    onSettled: () => void = () => {},
-    onUsage: (task: Task, usage: ModelUsage) => void = () => {},
-    externalActiveCount: () => number = () => 0,
-  ) {
-    this.notify = notify;
-    this.start = start;
-    this.onChange = onChange;
-    this.deliverToMain = deliverToMain;
-    this.onSettled = onSettled;
-    this.onUsage = onUsage;
-    this.externalActiveCount = externalActiveCount;
+  constructor(options: TasksOptions = {}) {
+    this.notify = options.notify ?? (() => {});
+    this.start = options.start ?? startChild;
+    this.onChange = options.onChange ?? (() => {});
+    this.deliverToMain =
+      options.deliverToMain ??
+      (() => ({
+        accepted: false,
+        reason: "finished",
+      }));
+    this.onSettled = options.onSettled ?? (() => {});
+    this.onUsage = options.onUsage ?? (() => {});
   }
 
-  /** Total active records in this table, including startups and stopping tasks. */
+  /** Total active records in this table, including startups, stopping tasks, and managed children. */
   activeCount(): number {
     if (this.closed) return 0;
     return [...this.records.values()].filter((task) => !task.result).length;
@@ -81,7 +94,7 @@ export class Tasks {
   runningTasks(): Task[] {
     if (this.closed) return [];
     return [...this.records.values()].filter(
-      (task) => task.handedOff && !task.result && !task.cancelRequested,
+      (task) => !task.managed && task.handedOff && !task.result && !task.cancelRequested,
     );
   }
 
@@ -89,16 +102,18 @@ export class Tasks {
     return this.runningTasks().length;
   }
 
-  /** Handed-off children whose process has not yet settled, including those stopping. */
+  /** Handed-off ordinary children whose process has not yet settled, including those stopping. */
   unsettledCount(ids?: ReadonlySet<string>): number {
     if (this.closed) return 0;
     if (!ids) {
-      return [...this.records.values()].filter((task) => task.handedOff && !task.result).length;
+      return [...this.records.values()].filter(
+        (task) => !task.managed && task.handedOff && !task.result,
+      ).length;
     }
     let count = 0;
     for (const id of ids) {
       const task = this.records.get(id);
-      if (task?.handedOff && !task.result) count++;
+      if (task && !task.managed && task.handedOff && !task.result) count++;
     }
     return count;
   }
@@ -110,7 +125,7 @@ export class Tasks {
     for (const rawId of rawIds) {
       const id = rawId.trim();
       const target = this.records.get(id);
-      if (!target || (!target.handedOff && !target.result)) {
+      if (!target || target.managed || (!target.handedOff && !target.result)) {
         throw unknownSubagent(id);
       }
       resolved.add(id);
@@ -133,7 +148,7 @@ export class Tasks {
     validateMessage(message);
     const to = rawTo.trim();
     const target = this.records.get(to);
-    if (!target || (!target.handedOff && !target.result)) {
+    if (!target || target.managed || (!target.handedOff && !target.result)) {
       throw unknownSubagent(to);
     }
     if (target.result) {
@@ -175,23 +190,31 @@ export class Tasks {
     }
   }
 
-  async launch(
+  private async startTask(
     launch: Launch,
-    signal?: AbortSignal,
-    maxConcurrent = MAX_CONCURRENT,
-  ): Promise<string> {
+    options: {
+      managed: boolean;
+      maxConcurrent: number;
+      signal?: AbortSignal;
+      buildRunnerOptions: (task: Task) => RunnerOptions;
+      onExit?: (result: Result) => void;
+    },
+  ): Promise<{ task: Task; execution: Execution }> {
     if (this.closed) throw new Error("The owning session has ended.");
-    if (signal?.aborted) throw new Error("Subagent startup cancelled.");
-    const active = this.activeCount() + this.externalActiveCount();
-    if (active >= maxConcurrent)
+    if (options.signal?.aborted) throw new Error("Subagent startup cancelled.");
+    if (this.activeCount() >= options.maxConcurrent) {
       throw new Error(
-        `At most ${maxConcurrent} subagents may run in this session. Wait for a completion notification.`,
+        options.managed
+          ? `At most ${options.maxConcurrent} child agents may run in this session.`
+          : `At most ${options.maxConcurrent} subagents may run in this session. Wait for a completion notification.`,
       );
+    }
     const task: Task = {
       id: randomUUID(),
       ...(launch.role ? { role: launch.role } : {}),
       task: launch.task,
       startedAt: Date.now(),
+      managed: options.managed,
       handedOff: false,
       cancelRequested: false,
     };
@@ -199,13 +222,7 @@ export class Tasks {
     this.records.set(task.id, task);
     let execution: Execution;
     try {
-      execution = this.start(
-        { ...launch, id: task.id },
-        {
-          onSend: (message) => this.sendToMain(task.id, message),
-          onUsage: (usage) => this.onUsage(task, usage),
-        },
-      );
+      execution = this.start({ ...launch, id: task.id }, options.buildRunnerOptions(task));
     } catch (error) {
       this.records.delete(task.id);
       throw error;
@@ -215,8 +232,15 @@ export class Tasks {
       this.claimCancel(task);
       void execution.cancel();
     };
-    signal?.addEventListener("abort", abort, { once: true });
+    options.signal?.addEventListener("abort", abort, { once: true });
     void execution.done.then((result) => {
+      if (task.managed) {
+        this.records.delete(task.id);
+        if (task.handedOff && !task.cancelRequested && !this.closed) {
+          options.onExit?.(result);
+        }
+        return;
+      }
       const wasRunning = task.handedOff && !task.result && !task.cancelRequested;
       task.result = result;
       delete task.execution;
@@ -229,25 +253,82 @@ export class Tasks {
     });
     try {
       await execution.ready;
-      if (this.closed || signal?.aborted || task.result)
+      if (this.closed || options.signal?.aborted || task.result || !this.records.has(task.id)) {
         throw new Error("Subagent ended during startup.");
-      signal?.removeEventListener("abort", abort);
+      }
+      options.signal?.removeEventListener("abort", abort);
       task.handedOff = true;
-      this.onChange();
+      if (!task.managed) this.onChange();
       // Resume the child after the launch tool has returned its acknowledgement.
       setImmediate(() => execution.run());
-      return task.id;
+      return { task, execution };
     } catch (error) {
+      this.claimCancel(task);
       await execution.cancel();
       this.records.delete(task.id);
       throw error;
     } finally {
-      signal?.removeEventListener("abort", abort);
+      options.signal?.removeEventListener("abort", abort);
     }
   }
 
+  async launch(
+    launch: Launch,
+    signal?: AbortSignal,
+    maxConcurrent = MAX_CONCURRENT,
+  ): Promise<string> {
+    const { task } = await this.startTask(launch, {
+      managed: false,
+      maxConcurrent,
+      ...(signal ? { signal } : {}),
+      buildRunnerOptions: (created) => ({
+        onSend: (message) => this.sendToMain(created.id, message),
+        onUsage: (usage) => this.onUsage("subagent", usage, created.role),
+      }),
+    });
+    return task.id;
+  }
+
+  async spawnManaged(
+    launch: Launch,
+    options: ManagedLaunchOptions = {},
+  ): Promise<ManagedChildHandle> {
+    const { task, execution } = await this.startTask(
+      { ...launch, keepAlive: true, managed: true },
+      {
+        managed: true,
+        maxConcurrent: options.maxConcurrent ?? MAX_CONCURRENT,
+        ...(options.signal ? { signal: options.signal } : {}),
+        ...(options.onExit ? { onExit: options.onExit } : {}),
+        buildRunnerOptions: (created) => ({
+          onUsage: (usage) =>
+            this.onUsage(options.usageKind ?? "subagent", usage, options.usageNote ?? created.role),
+          ...(options.onIdle ? { onIdle: options.onIdle } : {}),
+          ...(options.onExtensionCall ? { onExtensionCall: options.onExtensionCall } : {}),
+        }),
+      },
+    );
+    return {
+      id: task.id,
+      ...(task.role ? { role: task.role } : {}),
+      deliver(message: string) {
+        validateMessage(message);
+        return execution.deliver({
+          id: randomUUID(),
+          from: MAIN_AGENT_ID,
+          to: task.id,
+          message,
+        });
+      },
+      cancel: () => {
+        this.claimCancel(task);
+        return execution.cancel();
+      },
+    };
+  }
+
   private claimCancel(task: Task): void {
-    const wasRunning = task.handedOff && !task.result && !task.cancelRequested;
+    const wasRunning = !task.managed && task.handedOff && !task.result && !task.cancelRequested;
     task.cancelRequested = true;
     if (wasRunning && !this.closed) this.onChange();
   }
@@ -256,7 +337,7 @@ export class Tasks {
   async cancel(rawId: string): Promise<Result & { id: string }> {
     const id = rawId.trim();
     const task = this.records.get(id);
-    if (!task) throw unknownSubagent(id);
+    if (!task || task.managed) throw unknownSubagent(id);
     if (task.result) return { id, ...task.result };
     if (!task.execution) throw new Error("Subagent has no running execution.");
     this.claimCancel(task);
@@ -270,7 +351,7 @@ export class Tasks {
   async stop(id: string): Promise<StopOutcome> {
     if (this.closed) return { status: "not_found" };
     const task = this.records.get(id);
-    if (!task?.handedOff || task.result || !task.execution) {
+    if (!task || task.managed || !task.handedOff || task.result || !task.execution) {
       return { status: "not_found" };
     }
     if (task.cancelRequested) return { status: "stopping" };
@@ -294,7 +375,7 @@ export class Tasks {
   }
 
   private prune() {
-    const terminal = [...this.records.values()].filter((task) => task.result);
+    const terminal = [...this.records.values()].filter((task) => !task.managed && task.result);
     for (const task of terminal.slice(0, Math.max(0, terminal.length - MAX_TERMINAL_RECORDS)))
       this.records.delete(task.id);
   }

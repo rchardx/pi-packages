@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test, type TestContext } from "node:test";
+import { type TestContext, test } from "node:test";
 import {
   assetName,
   inspectPack,
@@ -66,7 +66,12 @@ test("pack inspection rejects missing runtime files and accidental private files
   const files = ["index.ts", "src/runtime.ts", "package.json", "README.md", "LICENSE"];
   const output = (paths: string[], filename = "fixture.tgz") =>
     JSON.stringify([{ filename, files: paths.map((path) => ({ path })) }]);
+  const keyedOutput = (paths: string[], filename = "fixture.tgz") =>
+    JSON.stringify({
+      "@rchardx/pi-example": { filename, files: paths.map((path) => ({ path })) },
+    });
   assert.equal(inspectPack(output(files)), "fixture.tgz");
+  assert.equal(inspectPack(keyedOutput(files)), "fixture.tgz");
   for (const extra of [
     ".env",
     "test/a.test.ts",
@@ -81,6 +86,17 @@ test("pack inspection rejects missing runtime files and accidental private files
   }
   assert.throws(() => inspectPack(output(files, "../escape.tgz")), /filename/u);
   assert.throws(() => inspectPack("[]"), /one npm tarball/u);
+  assert.throws(() => inspectPack("{}"), /one npm tarball/u);
+  assert.throws(
+    () =>
+      inspectPack(
+        JSON.stringify({
+          "@rchardx/pi-a": { filename: "a.tgz", files: [] },
+          "@rchardx/pi-b": { filename: "b.tgz", files: [] },
+        }),
+      ),
+    /one npm tarball/u,
+  );
 });
 
 test("pack inspection accepts skill-only packages and rejects invalid skill paths or manifests", () => {

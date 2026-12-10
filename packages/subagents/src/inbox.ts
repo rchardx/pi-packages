@@ -124,12 +124,11 @@ export abstract class Waitable {
 }
 
 /**
- * Child-side record of steering messages accepted into the host queue and not yet
- * committed to the transcript. A child runs headless, where nothing clears that
- * queue, so every accepted message reaches a message_end.
+ * Bounded counter of child steering deliveries accepted into Pi's agent queue and not yet
+ * emitted to `message_end` (custom `pi.sendMessage` steering is outside `ctx.hasPendingMessages()`).
  */
 export class AgentInbox extends Waitable {
-  private readonly queuedMessageIds = new Set<string>();
+  private pending = 0;
   private readonly maxMessages: number;
 
   constructor(maxMessages = MAX_INBOX_MESSAGES) {
@@ -137,23 +136,23 @@ export class AgentInbox extends Waitable {
     this.maxMessages = maxMessages;
   }
 
-  acceptMessage(id: string): boolean {
-    if (this.queuedMessageIds.size >= this.maxMessages) return false;
-    this.queuedMessageIds.add(id);
+  acceptMessage(): boolean {
+    if (this.pending >= this.maxMessages) return false;
+    this.pending++;
     this.wake();
     return true;
   }
 
-  markMessageCommitted(id: string): void {
-    this.queuedMessageIds.delete(id);
+  consumeMessage(): void {
+    if (this.pending > 0) this.pending--;
   }
 
   hasQueued(): boolean {
-    return this.queuedMessageIds.size > 0;
+    return this.pending > 0;
   }
 
   clear(): void {
-    this.queuedMessageIds.clear();
+    this.pending = 0;
     this.wake();
   }
 }

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { stripVTControlCharacters } from "node:util";
 import { test } from "node:test";
+import { stripVTControlCharacters } from "node:util";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import { CURSOR_MARKER } from "@earendil-works/pi-tui";
 import {
@@ -9,10 +9,10 @@ import {
   formatTokens,
   orderExtensionStatuses,
   renderStatuslineRows,
+  type StatuslineState,
   sanitizeIdentifier,
   sanitizePlainText,
   sanitizeStatusText,
-  type StatuslineState,
 } from "../src/footer.ts";
 
 const ESC = "\u001b";

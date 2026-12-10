@@ -1,4 +1,4 @@
-import { getMarkdownTheme, type Theme } from "@earendil-works/pi-coding-agent";
+import { getMarkdownTheme, type MessageRenderer } from "@earendil-works/pi-coding-agent";
 import {
   Box,
   Markdown,
@@ -14,8 +14,8 @@ import {
   isRoleName,
   MAIN_AGENT_ID,
   type MessageEnvelope,
-  record,
   type Result,
+  record,
   type Status,
 } from "./protocol.ts";
 
@@ -158,11 +158,7 @@ export function formatMessage(envelope: MessageEnvelope): string {
 }
 
 /** Collapsed one-line card; expanded view adds full ID, usage counts, and report. */
-export function renderNotification(
-  message: { details?: unknown },
-  options: { expanded: boolean; outputPad: number },
-  theme: Pick<Theme, "bg" | "fg" | "bold">,
-) {
+export const renderNotification: MessageRenderer<ResultDetails> = (message, options, theme) => {
   const details = message.details;
   if (!isResultDetails(details)) return undefined;
   const succeeded = details.status === "completed";
@@ -187,14 +183,14 @@ export function renderNotification(
     }
   }
   return box;
-}
+};
 
 /** Collapsed one-line message card; expanded view reveals full endpoints and Markdown body. */
-export function renderMessageNotification(
-  message: { details?: unknown },
-  options: { expanded: boolean; outputPad: number },
-  theme: Pick<Theme, "bg" | "fg" | "bold">,
-) {
+export const renderMessageNotification: MessageRenderer<MessageEnvelope> = (
+  message,
+  options,
+  theme,
+) => {
   const details = message.details;
   if (!isMessageEnvelope(details)) return undefined;
   const senderLabel =
@@ -212,4 +208,4 @@ export function renderMessageNotification(
     }
   }
   return box;
-}
+};
