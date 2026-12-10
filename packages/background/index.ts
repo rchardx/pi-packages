@@ -1,6 +1,7 @@
 import {
   type AgentToolResult,
   type BashToolDetails,
+  type BashToolOptions,
   createBashToolDefinition,
   createLocalBashOperations,
   DEFAULT_MAX_BYTES,
@@ -31,8 +32,8 @@ import {
   renderCancelResult,
   renderNotification,
   renderStartResult,
-  sanitizeDisplay,
   type StartDetails,
+  sanitizeDisplay,
   tailText,
 } from "./src/notify.ts";
 
@@ -246,14 +247,13 @@ export default function background(pi: ExtensionAPI) {
       onUpdate,
       ctx,
     ) {
-      const settings = pi.getSettings();
+      const { shellPath, shellCommandPrefix: commandPrefix } = pi.getSettings();
+      const bashOptions: BashToolOptions = {
+        ...(shellPath !== undefined ? { shellPath } : {}),
+        ...(commandPrefix !== undefined ? { commandPrefix } : {}),
+      };
       if (inBackground !== true) {
-        return createBashToolDefinition(ctx.cwd, {
-          ...(settings.shellPath
-            ? { operations: createLocalBashOperations({ shellPath: settings.shellPath }) }
-            : {}),
-          ...(settings.shellCommandPrefix ? { commandPrefix: settings.shellCommandPrefix } : {}),
-        }).execute(
+        return createBashToolDefinition(ctx.cwd, bashOptions).execute(
           toolCallId,
           { command, ...(timeout === undefined ? {} : { timeout }) },
           signal,
@@ -292,7 +292,7 @@ export default function background(pi: ExtensionAPI) {
       }
 
       const localOps = createLocalBashOperations(
-        settings.shellPath ? { shellPath: settings.shellPath } : undefined,
+        shellPath !== undefined ? { shellPath } : undefined,
       );
       const job: JobRecord = {
         id: session.newJobId(),
@@ -307,7 +307,7 @@ export default function background(pi: ExtensionAPI) {
 
       let outcome: JobOutcome | undefined;
       const execPromise = createBashToolDefinition(ctx.cwd, {
-        ...(settings.shellCommandPrefix ? { commandPrefix: settings.shellCommandPrefix } : {}),
+        ...bashOptions,
         operations: {
           exec: async (resolvedCommand, cwd, opts) => {
             try {

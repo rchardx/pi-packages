@@ -1,7 +1,7 @@
 import type {
   AgentToolResult,
-  KeybindingHints,
   Theme,
+  ToolDefinition,
   ToolRenderResultOptions,
 } from "@earendil-works/pi-coding-agent";
 import { Container, Spacer, Text, TruncatedText, truncateToWidth } from "@earendil-works/pi-tui";
@@ -13,10 +13,7 @@ import {
   singleLine,
 } from "./schema.ts";
 
-type RenderContext = KeybindingHints & {
-  isError: boolean;
-  durationMs: number | undefined;
-};
+type RenderContext = Parameters<NonNullable<ToolDefinition["renderResult"]>>[3];
 
 type PartialQuestion = Partial<{
   id: string;

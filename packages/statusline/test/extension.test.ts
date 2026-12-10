@@ -1,26 +1,78 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test, type TestContext } from "node:test";
+import { type TestContext, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { stripVTControlCharacters } from "node:util";
 import {
-  createAgentSession,
   createAgentSessionFromServices,
   createAgentSessionRuntime,
   createAgentSessionServices,
-  DefaultResourceLoader,
   type ExtensionContext,
-  initTheme,
+  type ExtensionFactory,
+  type ExtensionUIContext,
   InteractiveMode,
+  initTheme,
   ModelRuntime,
   SessionManager,
   SettingsManager,
+  type Theme,
 } from "@earendil-works/pi-coding-agent";
 import type { Terminal } from "@earendil-works/pi-tui";
 
 const statuslineRoot = fileURLToPath(new URL("../", import.meta.url));
+const ENV_KEYS = ["HOME", "USERPROFILE", "PI_OFFLINE", "PI_CODING_AGENT_DIR"] as const;
+
+function isolatePiEnv(t: TestContext, agentDir: string, homeDir: string): void {
+  const previous = new Map<string, string | undefined>(
+    ENV_KEYS.map((key) => [key, process.env[key]]),
+  );
+  process.env.HOME = homeDir;
+  process.env.USERPROFILE = homeDir;
+  process.env.PI_OFFLINE = "1";
+  process.env.PI_CODING_AGENT_DIR = agentDir;
+  t.after(() => {
+    for (const [key, value] of previous) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+}
+
+function createUIContext(overrides: Partial<ExtensionUIContext> = {}): ExtensionUIContext {
+  return {
+    select: async () => undefined,
+    confirm: async () => false,
+    input: async () => undefined,
+    notify: () => {},
+    onTerminalInput: () => () => {},
+    setStatus: () => {},
+    setWorkingMessage: () => {},
+    setWorkingVisible: () => {},
+    setWorkingIndicator: () => {},
+    setHiddenThinkingLabel: () => {},
+    setWidget: () => {},
+    setFooter: () => {},
+    setHeader: () => {},
+    setTitle: () => {},
+    custom: async () => undefined as never,
+    pasteToEditor: () => {},
+    setEditorText: () => {},
+    getEditorText: () => "",
+    editor: async () => undefined,
+    addAutocompleteProvider: () => {},
+    setEditorComponent: () => {},
+    getEditorComponent: () => undefined,
+    theme: {} as Theme,
+    getAllThemes: () => [],
+    getTheme: () => undefined,
+    setTheme: () => ({ success: false, error: "UI not available" }),
+    getToolsExpanded: () => false,
+    setToolsExpanded: () => {},
+    ...overrides,
+  };
+}
 
 function createCaptureTerminal(initialColumns = 140): {
   terminal: Terminal;
@@ -75,28 +127,29 @@ function createCaptureTerminal(initialColumns = 140): {
   };
 }
 
-test("statusline renders prioritized inline statuses, adapts to narrow widths, and strips non-SGR sequences in TUI mode", async (t: TestContext) => {
-  const agentDir = await mkdtemp(join(tmpdir(), "pi-statusline-agent-"));
-  const cwd = await mkdtemp(join(tmpdir(), "pi-statusline-cwd-"));
-  t.after(() => rm(agentDir, { recursive: true, force: true }));
-  t.after(() => rm(cwd, { recursive: true, force: true }));
-
-  const oldOffline = process.env.PI_OFFLINE;
-  const oldAgentDir = process.env.PI_CODING_AGENT_DIR;
-  process.env.PI_OFFLINE = "1";
-  process.env.PI_CODING_AGENT_DIR = agentDir;
-  t.after(() => {
-    if (oldOffline === undefined) delete process.env.PI_OFFLINE;
-    else process.env.PI_OFFLINE = oldOffline;
-    if (oldAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
-    else process.env.PI_CODING_AGENT_DIR = oldAgentDir;
-  });
+async function createStatuslineRuntime(
+  t: TestContext,
+  options: {
+    extensionFactories?: ExtensionFactory[];
+    tools?: string[];
+  } = {},
+) {
+  const root = await mkdtemp(join(tmpdir(), "pi-statusline-"));
+  const homeDir = join(root, "home");
+  const agentDir = join(root, "agent");
+  const cwd = join(root, "cwd");
+  await Promise.all([
+    mkdir(homeDir, { recursive: true }),
+    mkdir(agentDir, { recursive: true }),
+    mkdir(cwd, { recursive: true }),
+  ]);
+  t.after(() => rm(root, { recursive: true, force: true }));
+  isolatePiEnv(t, agentDir, homeDir);
 
   await writeFile(join(agentDir, "settings.json"), JSON.stringify({ packages: [statuslineRoot] }));
 
-  let capturedCtx: ExtensionContext | undefined;
   const runtime = await createAgentSessionRuntime(
-    async ({ cwd: targetCwd, agentDir: targetAgentDir, sessionManager }) => {
+    async ({ cwd: targetCwd, agentDir: targetAgentDir, sessionManager, sessionStartEvent }) => {
       const settingsManager = SettingsManager.create(targetCwd, targetAgentDir);
       const modelRuntime = await ModelRuntime.create({
         authPath: join(targetAgentDir, "auth.json"),
@@ -115,16 +168,15 @@ test("statusline renders prioritized inline statuses, adapts to narrow widths, a
           noPromptTemplates: true,
           noThemes: true,
           noContextFiles: true,
-          extensionFactories: [
-            (pi) => {
-              pi.on("session_start", (_event, ctx) => {
-                capturedCtx = ctx;
-              });
-            },
-          ],
+          ...(options.extensionFactories ? { extensionFactories: options.extensionFactories } : {}),
         },
       });
-      const created = await createAgentSessionFromServices({ services, sessionManager });
+      const created = await createAgentSessionFromServices({
+        services,
+        sessionManager,
+        ...(sessionStartEvent ? { sessionStartEvent } : {}),
+        ...(options.tools ? { tools: options.tools } : {}),
+      });
       return { ...created, services, diagnostics: services.diagnostics };
     },
     {
@@ -134,6 +186,24 @@ test("statusline renders prioritized inline statuses, adapts to narrow widths, a
     },
   );
   t.after(() => runtime.dispose());
+
+  assert.deepEqual(runtime.diagnostics, []);
+  assert.deepEqual(runtime.services.resourceLoader.getExtensions().errors, []);
+
+  return { runtime, cwd };
+}
+
+test("statusline renders prioritized inline statuses, adapts to narrow widths, and strips non-SGR sequences in TUI mode", async (t: TestContext) => {
+  let capturedCtx: ExtensionContext | undefined;
+  const { runtime, cwd } = await createStatuslineRuntime(t, {
+    extensionFactories: [
+      (pi) => {
+        pi.on("session_start", (_event, ctx) => {
+          capturedCtx = ctx;
+        });
+      },
+    ],
+  });
 
   initTheme();
   const { terminal, setColumns, clear, rawOutput, output } = createCaptureTerminal();
@@ -180,51 +250,16 @@ test("statusline renders prioritized inline statuses, adapts to narrow widths, a
 });
 
 test("statusline is a no-op outside interactive tui mode", async (t: TestContext) => {
-  const dir = await mkdtemp(join(tmpdir(), "pi-statusline-mode-"));
-  t.after(() => rm(dir, { recursive: true, force: true }));
-  const settingsManager = SettingsManager.inMemory();
-  const loader = new DefaultResourceLoader({
-    cwd: dir,
-    agentDir: dir,
-    settingsManager,
-    additionalExtensionPaths: [statuslineRoot],
-    noExtensions: true,
-    noSkills: true,
-    noPromptTemplates: true,
-    noThemes: true,
-    noContextFiles: true,
-  });
-  await loader.reload();
-  assert.deepEqual(loader.getExtensions().errors, []);
-  const modelRuntime = await ModelRuntime.create({
-    authPath: join(dir, "auth.json"),
-    modelsPath: join(dir, "models.json"),
-    modelsStorePath: join(dir, "catalog.json"),
-    refreshOnCreate: false,
-    allowModelNetwork: false,
-  });
-
   for (const hostMode of ["rpc", "print", "json"] as const) {
-    const { session } = await createAgentSession({
-      cwd: dir,
-      agentDir: dir,
-      resourceLoader: loader,
-      modelRuntime,
-      settingsManager,
-      sessionManager: SessionManager.inMemory(dir),
-      tools: [],
-    });
-    t.after(() => session.dispose());
-
+    const { runtime } = await createStatuslineRuntime(t, { tools: [] });
     let footerCalls = 0;
-    await session.bindExtensions({
+    await runtime.session.bindExtensions({
       mode: hostMode,
-      uiContext: {
-        ...session.extensionRunner.createContext().ui,
+      uiContext: createUIContext({
         setFooter: () => {
           footerCalls++;
         },
-      },
+      }),
     });
     assert.equal(footerCalls, 0);
   }

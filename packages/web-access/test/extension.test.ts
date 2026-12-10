@@ -3,13 +3,16 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer, type RequestListener } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test, type TestContext } from "node:test";
+import { type TestContext, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
-  createAgentSession,
+  createAgentSessionFromServices,
+  createAgentSessionRuntime,
+  createAgentSessionServices,
   createCodemodeExtension,
-  DefaultResourceLoader,
+  type ExtensionContext,
   type ExtensionFactory,
+  type ExtensionToolContext,
   ModelRuntime,
   SessionManager,
   SettingsManager,
@@ -18,6 +21,15 @@ import { Check } from "typebox/value";
 
 const nativeFetch = globalThis.fetch;
 const packagePath = fileURLToPath(new URL("../", import.meta.url));
+const ENV_KEYS = [
+  "HOME",
+  "USERPROFILE",
+  "PI_OFFLINE",
+  "PI_CODING_AGENT_DIR",
+  "DEEPSEEK_API_KEY",
+  "EXA_API_KEY",
+  "PARALLEL_API_KEY",
+] as const;
 
 async function startHttpFixture(t: TestContext, handler: RequestListener) {
   const server = createServer(handler);
@@ -34,6 +46,16 @@ async function startHttpFixture(t: TestContext, handler: RequestListener) {
   return address.port;
 }
 
+function toToolContext(ctx: ExtensionContext): ExtensionToolContext {
+  return {
+    ...ctx,
+    tools: [],
+    executeTool: async () => {
+      throw new Error("Nested tool execution unused in direct tool harness");
+    },
+  };
+}
+
 async function loadSession(
   t: TestContext,
   options: {
@@ -43,10 +65,9 @@ async function loadSession(
     tools?: string[];
   } = {},
 ) {
-  const prevDeepSeek = process.env.DEEPSEEK_API_KEY;
-  const prevExa = process.env.EXA_API_KEY;
-  const prevParallel = process.env.PARALLEL_API_KEY;
-  const prevAgentDir = process.env.PI_CODING_AGENT_DIR;
+  const previous = new Map<string, string | undefined>(
+    ENV_KEYS.map((key) => [key, process.env[key]]),
+  );
   delete process.env.DEEPSEEK_API_KEY;
   delete process.env.EXA_API_KEY;
   delete process.env.PARALLEL_API_KEY;
@@ -56,63 +77,103 @@ async function loadSession(
   });
 
   const directory = await mkdtemp(join(tmpdir(), "pi-web-extension-"));
+  process.env.HOME = directory;
+  process.env.USERPROFILE = directory;
+  process.env.PI_OFFLINE = "1";
   process.env.PI_CODING_AGENT_DIR = directory;
-  let activeSession: Awaited<ReturnType<typeof createAgentSession>>["session"] | undefined;
-  t.after(async () => {
-    activeSession?.dispose();
-    if (prevDeepSeek === undefined) delete process.env.DEEPSEEK_API_KEY;
-    else process.env.DEEPSEEK_API_KEY = prevDeepSeek;
-    if (prevExa === undefined) delete process.env.EXA_API_KEY;
-    else process.env.EXA_API_KEY = prevExa;
-    if (prevParallel === undefined) delete process.env.PARALLEL_API_KEY;
-    else process.env.PARALLEL_API_KEY = prevParallel;
-    if (prevAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
-    else process.env.PI_CODING_AGENT_DIR = prevAgentDir;
-    await rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
-  });
 
   if (options.config !== undefined) {
     await writeFile(join(directory, "web-access.json"), options.config);
   }
-  const settingsManager = SettingsManager.inMemory();
-  const loader = new DefaultResourceLoader({
-    cwd: directory,
-    agentDir: directory,
-    settingsManager,
-    additionalExtensionPaths: [packagePath],
-    ...(options.extensionFactories ? { extensionFactories: options.extensionFactories } : {}),
-    noExtensions: true,
-    noSkills: true,
-    noPromptTemplates: true,
-    noThemes: true,
-    noContextFiles: true,
-  });
-  await loader.reload();
-  assert.deepEqual(loader.getExtensions().errors, []);
-
   const modelsPath = options.modelsConfig ? join(directory, "models.json") : null;
   if (modelsPath) await writeFile(modelsPath, JSON.stringify(options.modelsConfig));
-  const modelRuntime = await ModelRuntime.create({
-    authPath: join(directory, "auth.json"),
-    modelsPath,
-    refreshOnCreate: false,
-    allowModelNetwork: false,
+
+  let boundCtx: ExtensionContext | undefined;
+  const runtime = await createAgentSessionRuntime(
+    async ({ cwd, agentDir, sessionManager, sessionStartEvent }) => {
+      const settingsManager = SettingsManager.inMemory();
+      const modelRuntime = await ModelRuntime.create({
+        authPath: join(agentDir, "auth.json"),
+        modelsPath,
+        modelsStorePath: join(agentDir, "catalog.json"),
+        refreshOnCreate: false,
+        allowModelNetwork: false,
+      });
+      const services = await createAgentSessionServices({
+        cwd,
+        agentDir,
+        settingsManager,
+        modelRuntime,
+        resourceLoaderOptions: {
+          additionalExtensionPaths: [packagePath],
+          extensionFactories: [
+            ...(options.extensionFactories ?? []),
+            (pi) => {
+              pi.on("session_start", (_event, ctx) => {
+                boundCtx = ctx;
+              });
+            },
+          ],
+          noExtensions: true,
+          noSkills: true,
+          noPromptTemplates: true,
+          noThemes: true,
+          noContextFiles: true,
+        },
+      });
+      const created = await createAgentSessionFromServices({
+        services,
+        sessionManager,
+        ...(sessionStartEvent ? { sessionStartEvent } : {}),
+        ...(options.tools ? { tools: options.tools } : {}),
+      });
+      return { ...created, services, diagnostics: services.diagnostics };
+    },
+    {
+      cwd: directory,
+      agentDir: directory,
+      sessionManager: SessionManager.inMemory(directory),
+    },
+  );
+  t.after(async () => {
+    await runtime.dispose();
+    for (const [key, value] of previous) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    await rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   });
-  const { session } = await createAgentSession({
-    cwd: directory,
-    agentDir: directory,
-    resourceLoader: loader,
-    modelRuntime,
-    settingsManager,
-    sessionManager: SessionManager.inMemory(directory),
-    ...(options.tools ? { tools: options.tools } : {}),
-  });
-  activeSession = session;
-  return { session, directory, modelRuntime, loader };
+
+  assert.deepEqual(runtime.diagnostics, []);
+  const loader = runtime.services.resourceLoader;
+  assert.deepEqual(loader.getExtensions().errors, []);
+
+  const session = runtime.session;
+  await session.bindExtensions({ mode: "print" });
+
+  const executeTool = (
+    name: "web_search" | "web_fetch",
+    id: string,
+    args: Record<string, unknown>,
+  ) => {
+    const definition = session.getToolDefinition(name);
+    assert.ok(definition, `Expected ${name} tool definition`);
+    assert.ok(boundCtx, "Expected bound ExtensionContext");
+    return definition.execute(id, args as never, undefined, undefined, toToolContext(boundCtx));
+  };
+
+  return {
+    runtime,
+    session,
+    directory,
+    modelRuntime: runtime.services.modelRuntime,
+    loader,
+    executeTool,
+  };
 }
 
 test("default visibility, independent search/fetch consent, live revocation, API key rotation, and malformed config reload", async (t) => {
-  const { session, directory, loader } = await loadSession(t);
+  const { session, directory, loader, executeTool } = await loadSession(t);
   assert.equal(session.getActiveToolNames().includes("web_fetch"), false);
   assert.equal(session.getActiveToolNames().includes("web_search"), false);
   assert.doesNotMatch(session.systemPrompt, /web_fetch|web_search|hosted provider/u);
@@ -142,9 +203,6 @@ test("default visibility, independent search/fetch consent, live revocation, API
 
   // Explicit tool selection cannot bypass missing capability consent, and live edits take effect per call.
   session.setActiveToolsByName(["web_fetch", "web_search"]);
-  const fetchTool = session.agent.state.tools.find((tool) => tool.name === "web_fetch");
-  const searchTool = session.agent.state.tools.find((tool) => tool.name === "web_search");
-  assert.ok(fetchTool && searchTool);
 
   let expectedKey = "sdk-key-1";
   let calls = 0;
@@ -161,19 +219,24 @@ test("default visibility, independent search/fetch consent, live revocation, API
   });
 
   process.env.DEEPSEEK_API_KEY = expectedKey;
-  await assert.rejects(searchTool.execute("s-disabled", { query: "API" }), /Search is disabled/u);
+  await assert.rejects(
+    executeTool("web_search", "s-disabled", { query: "API" }),
+    /Search is disabled/u,
+  );
   assert.equal(calls, 0);
 
-  const first = await fetchTool.execute("f-1", { url: "https://EXAMPLE.test:443/guide#section" });
+  const first = await executeTool("web_fetch", "f-1", {
+    url: "https://EXAMPLE.test:443/guide#section",
+  });
   assert.match(first.content[0]?.type === "text" ? first.content[0].text : "", /SDK fixture/u);
   expectedKey = "sdk-key-2";
   process.env.DEEPSEEK_API_KEY = expectedKey;
-  await fetchTool.execute("f-2", { url: "https://example.test/guide" });
+  await executeTool("web_fetch", "f-2", { url: "https://example.test/guide" });
   assert.equal(calls, 2);
 
   await writeFile(join(directory, "web-access.json"), "{}");
   await assert.rejects(
-    fetchTool.execute("f-revoked", { url: "https://example.test/guide" }),
+    executeTool("web_fetch", "f-revoked", { url: "https://example.test/guide" }),
     /Fetch is disabled/u,
   );
   assert.equal(calls, 2);
@@ -200,7 +263,7 @@ test("DeepSeek, Exa, and Parallel expose active-provider prompt guidelines, igno
       },
     });
 
-  const { session, directory, modelRuntime } = await loadSession(t, {
+  const { session, directory, modelRuntime, executeTool } = await loadSession(t, {
     config: configFor("deepseek"),
     tools: ["web_search", "web_fetch"],
     modelsConfig: {
@@ -219,16 +282,12 @@ test("DeepSeek, Exa, and Parallel expose active-provider prompt guidelines, igno
     notify: () => {},
   });
 
-  const getTools = () => {
-    const search = session.agent.state.tools.find((tool) => tool.name === "web_search");
-    const fetchTool = session.agent.state.tools.find((tool) => tool.name === "web_fetch");
-    assert.ok(search?.outputSchema && fetchTool?.outputSchema);
-    return {
-      search,
-      fetchTool,
-      searchSchema: search.outputSchema,
-      fetchSchema: fetchTool.outputSchema,
-    };
+  const getSchemas = () => {
+    const tools = session.getAllTools();
+    const searchSchema = tools.find((tool) => tool.name === "web_search")?.outputSchema;
+    const fetchSchema = tools.find((tool) => tool.name === "web_fetch")?.outputSchema;
+    assert.ok(searchSchema && fetchSchema);
+    return { searchSchema, fetchSchema };
   };
 
   const seenUrls: string[] = [];
@@ -339,28 +398,28 @@ test("DeepSeek, Exa, and Parallel expose active-provider prompt guidelines, igno
     assert.match(session.systemPrompt, spec.fetchGuideline);
     assert.doesNotMatch(session.systemPrompt, /web-access\.json/u);
 
-    const active = getTools();
+    const { searchSchema, fetchSchema } = getSchemas();
     seenUrls.length = 0;
     await assert.rejects(
-      active.search.execute(`${spec.provider}-missing`, { query: "Node.js" }),
+      executeTool("web_search", `${spec.provider}-missing`, { query: "Node.js" }),
       new RegExp(`Configure ${spec.envVar}`, "u"),
     );
     assert.deepEqual(seenUrls, []);
 
     process.env[spec.envVar] = spec.envValue;
     failProvider = undefined;
-    const searched = await active.search.execute(`${spec.provider}-s`, { query: "Node.js" });
-    assert.equal(Check(active.searchSchema, searched.structuredContent), true);
-    const fetched = await active.fetchTool.execute(`${spec.provider}-f`, {
+    const searched = await executeTool("web_search", `${spec.provider}-s`, { query: "Node.js" });
+    assert.equal(Check(searchSchema, searched.structuredContent), true);
+    const fetched = await executeTool("web_fetch", `${spec.provider}-f`, {
       url: "https://example.test/docs",
     });
-    assert.equal(Check(active.fetchSchema, fetched.structuredContent), true);
+    assert.equal(Check(fetchSchema, fetched.structuredContent), true);
     assert.deepEqual(seenUrls, [spec.searchEndpoint, spec.fetchEndpoint]);
 
     seenUrls.length = 0;
     failProvider = spec.provider;
     await assert.rejects(
-      active.search.execute(`${spec.provider}-429`, { query: "Node.js" }),
+      executeTool("web_search", `${spec.provider}-429`, { query: "Node.js" }),
       spec.rateLimitPattern,
     );
     assert.deepEqual(seenUrls, [spec.searchEndpoint]);

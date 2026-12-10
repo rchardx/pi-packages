@@ -1,32 +1,96 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test, type TestContext } from "node:test";
+import { type TestContext, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
-  createAgentSession,
   createAgentSessionFromServices,
   createAgentSessionRuntime,
   createAgentSessionServices,
-  DefaultResourceLoader,
+  type ExtensionContext,
+  type ExtensionToolContext,
   type ExtensionUIContext,
-  initTheme,
   InteractiveMode,
+  initTheme,
   ModelRuntime,
   SessionManager,
   SettingsManager,
+  type Theme,
 } from "@earendil-works/pi-coding-agent";
 import type { ProgramStatus, Terminal } from "@earendil-works/pi-tui";
+import type { AskInput } from "../src/schema.ts";
 
 const askPackagePath = fileURLToPath(new URL("../", import.meta.url));
+const ENV_KEYS = ["HOME", "USERPROFILE", "PI_OFFLINE", "PI_CODING_AGENT_DIR"] as const;
 
-async function createAskSession(
+function isolatePiEnv(t: TestContext, directory: string): void {
+  const previous = new Map<string, string | undefined>(
+    ENV_KEYS.map((key) => [key, process.env[key]]),
+  );
+  process.env.HOME = directory;
+  process.env.USERPROFILE = directory;
+  process.env.PI_OFFLINE = "1";
+  process.env.PI_CODING_AGENT_DIR = directory;
+  t.after(() => {
+    for (const [key, value] of previous) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+}
+
+function createUIContext(overrides: Partial<ExtensionUIContext> = {}): ExtensionUIContext {
+  return {
+    select: async () => undefined,
+    confirm: async () => false,
+    input: async () => undefined,
+    notify: () => {},
+    onTerminalInput: () => () => {},
+    setStatus: () => {},
+    setWorkingMessage: () => {},
+    setWorkingVisible: () => {},
+    setWorkingIndicator: () => {},
+    setHiddenThinkingLabel: () => {},
+    setWidget: () => {},
+    setFooter: () => {},
+    setHeader: () => {},
+    setTitle: () => {},
+    custom: async () => undefined as never,
+    pasteToEditor: () => {},
+    setEditorText: () => {},
+    getEditorText: () => "",
+    editor: async () => undefined,
+    addAutocompleteProvider: () => {},
+    setEditorComponent: () => {},
+    getEditorComponent: () => undefined,
+    theme: {} as Theme,
+    getAllThemes: () => [],
+    getTheme: () => undefined,
+    setTheme: () => ({ success: false, error: "UI not available" }),
+    getToolsExpanded: () => false,
+    setToolsExpanded: () => {},
+    ...overrides,
+  };
+}
+
+function toToolContext(ctx: ExtensionContext): ExtensionToolContext {
+  return {
+    ...ctx,
+    tools: [],
+    executeTool: async () => {
+      throw new Error("Nested tool execution unused in direct tool harness");
+    },
+  };
+}
+
+async function createAskRuntime(
   t: TestContext,
   options: {
+    bind?: boolean;
     directory?: string;
-    sessionManager?: SessionManager;
     mode?: "tui" | "rpc" | "print" | "json";
+    sessionManager?: SessionManager;
     uiOverrides?: Partial<ExtensionUIContext>;
   } = {},
 ) {
@@ -34,106 +98,78 @@ async function createAskSession(
   if (!options.directory) {
     t.after(() => rm(directory, { recursive: true, force: true }));
   }
+  isolatePiEnv(t, directory);
 
-  const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
-  process.env.PI_CODING_AGENT_DIR = directory;
-  t.after(() => {
-    if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
-    else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
-  });
-
-  const settingsManager = SettingsManager.inMemory();
-  const loader = new DefaultResourceLoader({
-    cwd: directory,
-    agentDir: directory,
-    settingsManager,
-    additionalExtensionPaths: [askPackagePath],
-    noExtensions: true,
-    noSkills: true,
-    noPromptTemplates: true,
-    noThemes: true,
-    noContextFiles: true,
-  });
-  await loader.reload();
-  assert.deepEqual(loader.getExtensions().errors, []);
-
-  const modelRuntime = await ModelRuntime.create({
-    authPath: join(directory, "auth.json"),
-    modelsPath: join(directory, "models.json"),
-    modelsStorePath: join(directory, "catalog.json"),
-    refreshOnCreate: false,
-    allowModelNetwork: false,
-  });
-  const { session } = await createAgentSession({
-    cwd: directory,
-    agentDir: directory,
-    resourceLoader: loader,
-    modelRuntime,
-    settingsManager,
-    sessionManager: options.sessionManager ?? SessionManager.inMemory(directory),
-  });
-  t.after(async () => {
-    await session.abort();
-    await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
-    session.dispose();
-  });
-
-  const baseUi = session.extensionRunner.createContext().ui;
-  await session.bindExtensions({
-    mode: options.mode ?? "tui",
-    uiContext: {
-      ...baseUi,
-      ...options.uiOverrides,
-    },
-  });
-
-  return { session };
-}
-
-test("ask dispatches interactive UI in tui/rpc modes and reports blocked program status", async (t) => {
-  initTheme("dark");
-  const agentDir = await mkdtemp(join(tmpdir(), "pi-ask-tui-agent-"));
-  const cwd = await mkdtemp(join(tmpdir(), "pi-ask-tui-cwd-"));
-  t.after(() => rm(agentDir, { recursive: true, force: true }));
-  t.after(() => rm(cwd, { recursive: true, force: true }));
-
-  const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
-  process.env.PI_CODING_AGENT_DIR = agentDir;
-  t.after(() => {
-    if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
-    else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
-  });
-
-  await writeFile(join(agentDir, "settings.json"), JSON.stringify({ packages: [askPackagePath] }));
-
+  let boundCtx: ExtensionContext | undefined;
   const runtime = await createAgentSessionRuntime(
-    async ({ cwd: targetCwd, agentDir: targetAgentDir, sessionManager }) => {
-      const settingsManager = SettingsManager.create(targetCwd, targetAgentDir);
+    async ({ cwd, agentDir, sessionManager, sessionStartEvent }) => {
+      const settingsManager = SettingsManager.inMemory();
       const modelRuntime = await ModelRuntime.create({
-        authPath: join(targetAgentDir, "auth.json"),
-        modelsPath: join(targetAgentDir, "models.json"),
-        modelsStorePath: join(targetAgentDir, "catalog.json"),
+        authPath: join(agentDir, "auth.json"),
+        modelsPath: join(agentDir, "models.json"),
+        modelsStorePath: join(agentDir, "catalog.json"),
         refreshOnCreate: false,
         allowModelNetwork: false,
       });
       const services = await createAgentSessionServices({
-        cwd: targetCwd,
-        agentDir: targetAgentDir,
+        cwd,
+        agentDir,
         settingsManager,
         modelRuntime,
         resourceLoaderOptions: {
+          additionalExtensionPaths: [askPackagePath],
+          extensionFactories: [
+            (pi) => {
+              pi.on("session_start", (_event, ctx) => {
+                boundCtx = ctx;
+              });
+            },
+          ],
+          noExtensions: true,
           noSkills: true,
           noPromptTemplates: true,
           noThemes: true,
           noContextFiles: true,
         },
       });
-      const created = await createAgentSessionFromServices({ services, sessionManager });
+      const created = await createAgentSessionFromServices({
+        services,
+        sessionManager,
+        ...(sessionStartEvent ? { sessionStartEvent } : {}),
+      });
       return { ...created, services, diagnostics: services.diagnostics };
     },
-    { cwd, agentDir, sessionManager: SessionManager.inMemory(cwd) },
+    {
+      cwd: directory,
+      agentDir: directory,
+      sessionManager: options.sessionManager ?? SessionManager.inMemory(directory),
+    },
   );
   t.after(() => runtime.dispose());
+
+  assert.deepEqual(runtime.diagnostics, []);
+  assert.deepEqual(runtime.services.resourceLoader.getExtensions().errors, []);
+
+  if (options.bind !== false) {
+    await runtime.session.bindExtensions({
+      mode: options.mode ?? "tui",
+      uiContext: createUIContext(options.uiOverrides),
+    });
+  }
+
+  const executeAsk = (toolCallId: string, params: AskInput, signal?: AbortSignal) => {
+    const definition = runtime.session.getToolDefinition("ask");
+    assert.ok(definition, "Expected ask tool definition");
+    assert.ok(boundCtx, "Expected bound ExtensionContext");
+    return definition.execute(toolCallId, params, signal, undefined, toToolContext(boundCtx));
+  };
+
+  return { runtime, session: runtime.session, executeAsk };
+}
+
+test("ask dispatches interactive UI in tui/rpc modes and reports blocked program status", async (t) => {
+  initTheme("dark");
+  const tui = await createAskRuntime(t, { bind: false });
 
   let sendInput: ((data: string) => void) | undefined;
   const programStatuses: Array<ProgramStatus | undefined> = [];
@@ -159,19 +195,16 @@ test("ask dispatches interactive UI in tui/rpc modes and reports blocked program
     },
     async drainInput() {},
   };
-  const interactive = new InteractiveMode(runtime, { terminal, tuiMode: "regular" });
+  const interactive = new InteractiveMode(tui.runtime, { terminal, tuiMode: "regular" });
   await interactive.init();
   t.after(() => interactive.stop());
 
-  const tuiSession = runtime.session;
-  const registered = tuiSession.resourceLoader.getExtensions().extensions[0]?.tools.get("ask");
+  const registered = tui.session.getToolDefinition("ask");
   assert.ok(registered);
-  assert.equal(registered.definition.executionMode, "sequential");
-  assert.equal(registered.definition.exposure, "model-only");
+  assert.equal(registered.executionMode, "sequential");
+  assert.equal(registered.exposure, "model-only");
 
-  const tuiTool = tuiSession.agent.state.tools.find((candidate) => candidate.name === "ask");
-  assert.ok(tuiTool);
-  const pendingAsk = tuiTool.execute("call-tui", {
+  const pendingAsk = tui.executeAsk("call-tui", {
     questions: [
       {
         id: "auth",
@@ -195,7 +228,7 @@ test("ask dispatches interactive UI in tui/rpc modes and reports blocked program
   const preAborted = new AbortController();
   preAborted.abort(new Error("pre-cancelled"));
   await assert.rejects(
-    tuiTool.execute(
+    tui.executeAsk(
       "call-preaborted",
       {
         questions: [
@@ -211,7 +244,7 @@ test("ask dispatches interactive UI in tui/rpc modes and reports blocked program
     /pre-cancelled/u,
   );
 
-  const { session: rpcSession } = await createAskSession(t, {
+  const rpc = await createAskRuntime(t, {
     mode: "rpc",
     uiOverrides: {
       async select(_title, options) {
@@ -219,9 +252,7 @@ test("ask dispatches interactive UI in tui/rpc modes and reports blocked program
       },
     },
   });
-  const rpcTool = rpcSession.agent.state.tools.find((candidate) => candidate.name === "ask");
-  assert.ok(rpcTool);
-  const rpcOutcome = await rpcTool.execute("call-rpc", {
+  const rpcOutcome = await rpc.executeAsk("call-rpc", {
     questions: [
       {
         id: "auth",
@@ -242,20 +273,24 @@ test("ask hides declarations in headless modes while preserving active selection
   assert.ok(sessionFile);
   const initialId = initialManager.getSessionId();
 
-  const tui1 = await createAskSession(t, {
+  const tui1 = await createAskRuntime(t, {
     directory,
     sessionManager: initialManager,
     mode: "tui",
   });
-  assert.ok(tui1.session.getActiveToolNames().includes("ask"));
+  const tui1Active = new Set(tui1.session.getActiveToolNames());
+  assert.ok(tui1Active.has("ask"));
   assert.match(tui1.session.systemPrompt, /- ask: Ask the user structured multiple-choice/u);
   assert.match(tui1.session.systemPrompt, /Batch related clarifications/u);
 
-  const persistedTools = tui1.session.agent.state.tools.map((tool) => ({
-    name: tool.name,
-    description: tool.description,
-    parameters: tool.parameters,
-  }));
+  const persistedTools = tui1.session
+    .getAllTools()
+    .filter((tool) => tui1Active.has(tool.name))
+    .map((tool) => ({
+      name: tool.name,
+      description: tool.description,
+      parameters: tool.parameters,
+    }));
   initialManager.appendMessage({
     role: "system",
     content: tui1.session.systemPrompt,
@@ -272,7 +307,7 @@ test("ask hides declarations in headless modes while preserving active selection
   for (const mode of ["print", "json"] as const) {
     const reopened = SessionManager.open(sessionFile, directory);
     assert.equal(reopened.getSessionId(), initialId);
-    const headless = await createAskSession(t, {
+    const headless = await createAskRuntime(t, {
       directory,
       sessionManager: reopened,
       mode,
@@ -281,26 +316,18 @@ test("ask hides declarations in headless modes while preserving active selection
     assert.ok(headless.session.getActiveToolNames().includes("ask"));
     assert.doesNotMatch(headless.session.systemPrompt, /- ask:/u);
     assert.doesNotMatch(headless.session.systemPrompt, /Batch related clarifications/u);
+    assert.deepEqual(headless.session.getToolDefinition("ask")?.prepareLoadout?.({} as never), {
+      hiddenDeclarations: ["ask"],
+    });
 
-    const projected = await headless.session.agent.transformContext?.(
-      headless.session.sessionManager.buildSessionContext().messages,
-      new AbortController().signal,
-    );
-    const projectedSystem = projected?.find((msg) => msg.role === "system");
-    assert.ok(
-      projectedSystem?.role === "system" &&
-        !(projectedSystem.toolsAdded ?? []).some((tool) => tool.name === "ask"),
-    );
     reopened.appendMessage({
       role: "user",
       content: `Headless step in ${mode}`,
       timestamp: Date.now(),
     });
 
-    const tool = headless.session.agent.state.tools.find((candidate) => candidate.name === "ask");
-    assert.ok(tool);
     await assert.rejects(
-      tool.execute(`direct-${mode}`, {
+      headless.executeAsk(`direct-${mode}`, {
         questions: [
           { id: "auth", question: "Which auth?", options: [{ label: "A" }, { label: "B" }] },
         ],
@@ -309,7 +336,7 @@ test("ask hides declarations in headless modes while preserving active selection
     );
   }
 
-  const tui2 = await createAskSession(t, {
+  const tui2 = await createAskRuntime(t, {
     directory,
     sessionManager: SessionManager.open(sessionFile, directory),
     mode: "tui",
@@ -321,6 +348,5 @@ test("ask hides declarations in headless modes while preserving active selection
   );
   assert.ok(tui2.session.getActiveToolNames().includes("ask"));
   assert.match(tui2.session.systemPrompt, /- ask: Ask the user structured multiple-choice/u);
-  const registeredTui = tui2.session.resourceLoader.getExtensions().extensions[0]?.tools.get("ask");
-  assert.equal(registeredTui?.definition.prepareLoadout?.({} as never), undefined);
+  assert.equal(tui2.session.getToolDefinition("ask")?.prepareLoadout?.({} as never), undefined);
 });

@@ -174,8 +174,7 @@ refetching or reading saved full-output files.
 Errors, omitted-source notices, and full-output paths remain visible when
 collapsed. Renderers strip terminal control sequences and shorten ISO timestamps
 for display only; model-facing text and saved files are unchanged. Older session
-results without display metadata fall back to a 5-line plain-text collapsed
-preview.
+results without display metadata use Pi's built-in plain-text result rendering.
 
 ## Shared limits and privacy
 

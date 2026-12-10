@@ -1,5 +1,6 @@
 import type { ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 import {
+  MAX_MESSAGE_BYTES,
   type ManagedChildHandle,
   type Result,
   record,
@@ -14,7 +15,6 @@ import {
   MAX_BRIEF_BYTES,
   MAX_BRIEF_INPUT_BYTES,
   MAX_CONCURRENT_WORKERS,
-  MAX_MESSAGE_BYTES,
   MAX_POST_INPUT_BYTES,
   MAX_STATUS_POSTS,
   normalizeTargetName,
@@ -23,6 +23,7 @@ import {
   SWARM_POST_TOOL_NAME,
   SWARM_TOOL_NAME,
   SWARM_WORKER_ENV,
+  type SwarmPostOutput,
   singleLine,
   validateWorkerName,
   type WorkerSnapshot,
@@ -265,7 +266,7 @@ export class SwarmBoard {
           ...(roleHint ? { role: roleHint } : {}),
           extraExtensions: [this.options.swarmExtensionPath],
           includeTools: [SWARM_POST_TOOL_NAME],
-          omitTools: [SWARM_TOOL_NAME, "subagent_send", "subagent_wait"],
+          omitTools: [SWARM_TOOL_NAME],
           env: { [SWARM_WORKER_ENV]: name },
           usageKind: "swarm",
           usageNote: roleHint ? `${name} (${roleHint})` : name,
@@ -491,10 +492,7 @@ export class SwarmBoard {
     return [header, ...selectedPrior, ownBlock].join("\n\n");
   }
 
-  private handleWorkerCall(
-    worker: WorkerRecord,
-    payload: unknown,
-  ): { id: number; to: string[]; activeTargets: string[] } {
+  private handleWorkerCall(worker: WorkerRecord, payload: unknown): SwarmPostOutput {
     if (this.closed || !isLiveWorker(worker)) {
       throw new Error(`Worker "${worker.name}" is no longer active.`);
     }
@@ -743,10 +741,7 @@ export function formatRosterSection(
       : `Active workers:\n${snapshots
           .map(({ name, role, state }) => `- ${name}${role ? ` (${role})` : ""} [${state}]`)
           .join("\n")}`;
-  const adaptedRoles = rolesPrompt
-    ? rolesPrompt.replace("pass `role` to `subagent`", "pass `role` to `swarm` `add`")
-    : undefined;
-  return [guidance.join("\n"), rosterBlock, ...(adaptedRoles ? [adaptedRoles] : [])].join("\n\n");
+  return [guidance.join("\n"), rosterBlock, ...(rolesPrompt ? [rolesPrompt] : [])].join("\n\n");
 }
 
 export function formatWorkerSection(workerName: string): string {

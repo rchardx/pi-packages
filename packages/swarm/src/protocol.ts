@@ -1,8 +1,6 @@
 import { stripTerminalSequences } from "@earendil-works/pi-tui";
-import { MAX_MESSAGE_BYTES, MAX_TASK_BYTES, record } from "@rchardx/pi-subagents/protocol";
+import { MAX_MESSAGE_BYTES, MAX_TASK_BYTES } from "@rchardx/pi-subagents/protocol";
 import { type Static, Type } from "typebox";
-
-export { MAX_MESSAGE_BYTES, record };
 
 export const SWARM_WORKER_ENV = "PI_SWARM_WORKER";
 
@@ -121,6 +119,8 @@ export const SwarmPostOutputSchema = Type.Object(
   { additionalProperties: false },
 );
 
+export type SwarmPostOutput = Static<typeof SwarmPostOutputSchema>;
+
 export interface SwarmOutput {
   action: SwarmAction;
   name?: string;
@@ -142,7 +142,8 @@ export function sanitizeText(value: string): string {
 
 export function singleLine(text: string, max = 96): string {
   const flat = sanitizeText(text).trim().replace(/\s+/gu, " ");
-  return flat.length <= max ? flat : `${flat.slice(0, max - 1)}…`;
+  const chars = [...flat];
+  return chars.length <= max ? flat : `${chars.slice(0, Math.max(0, max - 1)).join("")}…`;
 }
 
 export function normalizeTargetName(raw: string): string {

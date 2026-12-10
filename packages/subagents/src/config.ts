@@ -13,9 +13,6 @@ import {
   record,
 } from "./protocol.ts";
 
-export const DEFAULT_MAX_CONCURRENT = MAX_CONCURRENT;
-export const DEFAULT_MAX_REQUESTS = MAX_REQUESTS;
-export const DEFAULT_DEADLINE_SECONDS = DEADLINE_MS / 1000;
 /** setTimeout's maximum delay in seconds; larger deadlines cannot be represented. */
 export const MAX_DEADLINE_SECONDS = 2_147_483;
 
@@ -254,18 +251,16 @@ export function parseConfig(value: unknown): SubagentsConfig {
       "Unknown configuration field; only maxConcurrent, maxRequests, deadlineSeconds, and roles are supported.",
     );
   }
-  const maxConcurrent = "maxConcurrent" in value ? value.maxConcurrent : DEFAULT_MAX_CONCURRENT;
+  const maxConcurrent = "maxConcurrent" in value ? value.maxConcurrent : MAX_CONCURRENT;
   if (typeof maxConcurrent !== "number" || !Number.isInteger(maxConcurrent) || maxConcurrent < 1) {
     throw new Error("maxConcurrent must be a positive integer.");
   }
   const maxRequests =
-    "maxRequests" in value
-      ? parseMaxRequests(value.maxRequests, "maxRequests")
-      : DEFAULT_MAX_REQUESTS;
+    "maxRequests" in value ? parseMaxRequests(value.maxRequests, "maxRequests") : MAX_REQUESTS;
   const deadlineSeconds =
     "deadlineSeconds" in value
       ? parseDeadlineSeconds(value.deadlineSeconds, "deadlineSeconds")
-      : DEFAULT_DEADLINE_SECONDS;
+      : DEADLINE_MS / 1000;
   const roles = "roles" in value && value.roles !== undefined ? parseRoles(value.roles) : {};
   return { maxConcurrent, maxRequests, deadlineSeconds, roles };
 }
@@ -290,7 +285,10 @@ export function resolveRole(
   return { name, config: roleConfig };
 }
 
-export function formatRolesPrompt(roles: Record<string, RoleConfig>): string | undefined {
+export function formatRolesPrompt(
+  roles: Record<string, RoleConfig>,
+  target = "`subagent`",
+): string | undefined {
   const entries = Object.entries(roles);
   if (entries.length === 0) return undefined;
   const lines = entries.map(([name, role]) => {
@@ -305,7 +303,7 @@ export function formatRolesPrompt(roles: Record<string, RoleConfig>): string | u
     return `- ${name}${metaPart}${descPart}`;
   });
   return (
-    "Configured subagent roles (pass `role` to `subagent`, or omit `role` for a general-purpose child):\n" +
+    `Configured subagent roles (pass \`role\` to ${target}, or omit \`role\` for a general-purpose child):\n` +
     lines.join("\n")
   );
 }
@@ -319,12 +317,7 @@ export async function loadConfig(
     source = await readFile(path, "utf8");
   } catch (error) {
     if (error instanceof Error && "code" in error && error.code === "ENOENT") {
-      return {
-        maxConcurrent: DEFAULT_MAX_CONCURRENT,
-        maxRequests: DEFAULT_MAX_REQUESTS,
-        deadlineSeconds: DEFAULT_DEADLINE_SECONDS,
-        roles: {},
-      };
+      return parseConfig({});
     }
     throw new Error(`Cannot read subagents configuration: ${path}`, { cause: error });
   }

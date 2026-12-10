@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, realpath, rm, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import type { ExtensionContext, ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 import { assetName, loadPackages } from "./nightly-pack.ts";
 
 const scriptPath = fileURLToPath(import.meta.url);
@@ -29,61 +30,95 @@ async function verifyInstalled(root: string): Promise<void> {
   };
 
   const {
-    createAgentSession,
-    DefaultResourceLoader,
+    createAgentSessionFromServices,
+    createAgentSessionRuntime,
+    createAgentSessionServices,
     ModelRuntime,
     SessionManager,
     SettingsManager,
     VERSION,
   } = await import("@earendil-works/pi-coding-agent");
   await writeFile(join(agentDir, "settings.json"), JSON.stringify({ packages: sources }));
-  const settingsManager = SettingsManager.create(cwd, agentDir);
-  const loader = new DefaultResourceLoader({
-    cwd,
-    agentDir,
-    settingsManager,
-    noPromptTemplates: true,
-    noThemes: true,
-    noContextFiles: true,
-  });
-  await loader.reload();
-  const loaded = loader.getExtensions();
-  assert.deepEqual(loaded.errors, [], "Installed extensions must load without errors");
-  assert.deepEqual(loaded.warnings ?? [], [], "Installed extensions must load without warnings");
-  assert.deepEqual(
-    loaded.extensions.map((extension) => extension.resolvedPath).sort(),
-    extensionSources.map((source) => join(source, "index.ts")).sort(),
-    "Pi must discover all installed package entrypoints through settings.packages",
+  let boundCtx: ExtensionContext | undefined;
+  const runtime = await createAgentSessionRuntime(
+    async ({ cwd: targetCwd, agentDir: targetAgentDir, sessionManager }) => {
+      const settingsManager = SettingsManager.create(targetCwd, targetAgentDir);
+      const modelRuntime = await ModelRuntime.create({
+        authPath: join(targetAgentDir, "auth.json"),
+        modelsPath: join(targetAgentDir, "models.json"),
+        modelsStorePath: join(targetAgentDir, "catalog.json"),
+        refreshOnCreate: false,
+        allowModelNetwork: false,
+      });
+      const services = await createAgentSessionServices({
+        cwd: targetCwd,
+        agentDir: targetAgentDir,
+        settingsManager,
+        modelRuntime,
+        resourceLoaderOptions: {
+          extensionFactories: [
+            (pi) => {
+              pi.on("session_start", (_event, ctx) => {
+                boundCtx = ctx;
+              });
+            },
+          ],
+          noPromptTemplates: true,
+          noThemes: true,
+          noContextFiles: true,
+        },
+      });
+      const created = await createAgentSessionFromServices({ services, sessionManager });
+      return { ...created, services, diagnostics: services.diagnostics };
+    },
+    {
+      cwd,
+      agentDir,
+      sessionManager: SessionManager.inMemory(cwd),
+    },
   );
-  const loadedSkills = loader.getSkills();
-  assert.deepEqual(loadedSkills.diagnostics, [], "Installed skills must load without diagnostics");
-  for (const skillName of ["deep-research", "review-and-resolve", "talk-through"]) {
-    const discovered = loadedSkills.skills.find((skill) => skill.name === skillName);
-    assert.ok(discovered, `Pi must discover installed ${skillName} skill`);
-    assert.equal(
-      discovered.filePath,
-      join(root, "node_modules", "@rchardx", "pi-skills", "skills", skillName, "SKILL.md"),
-    );
-  }
-
-  const modelRuntime = await ModelRuntime.create({
-    authPath: join(agentDir, "auth.json"),
-    modelsPath: join(agentDir, "models.json"),
-    modelsStorePath: join(agentDir, "catalog.json"),
-    refreshOnCreate: false,
-    allowModelNetwork: false,
-  });
-  const { session } = await createAgentSession({
-    cwd,
-    agentDir,
-    resourceLoader: loader,
-    modelRuntime,
-    settingsManager,
-    sessionManager: SessionManager.inMemory(cwd),
-  });
   const runtimeErrors: unknown[] = [];
+  let skillCount = 0;
   try {
+    assert.deepEqual(runtime.diagnostics, [], "Installed runtime must initialize cleanly");
+    const loader = runtime.services.resourceLoader;
+    const loaded = loader.getExtensions();
+    assert.deepEqual(loaded.errors, [], "Installed extensions must load without errors");
+    assert.deepEqual(loaded.warnings ?? [], [], "Installed extensions must load without warnings");
+    assert.deepEqual(
+      loaded.extensions
+        .filter((extension) => extension.sourceInfo.origin === "package")
+        .map((extension) => extension.resolvedPath)
+        .sort(),
+      extensionSources.map((source) => join(source, "index.ts")).sort(),
+      "Pi must discover all installed package entrypoints through settings.packages",
+    );
+    const loadedSkills = loader.getSkills();
+    skillCount = loadedSkills.skills.length;
+    assert.deepEqual(
+      loadedSkills.diagnostics,
+      [],
+      "Installed skills must load without diagnostics",
+    );
+    for (const skillName of ["deep-research", "review-and-resolve", "talk-through"]) {
+      const discovered = loadedSkills.skills.find((skill) => skill.name === skillName);
+      assert.ok(discovered, `Pi must discover installed ${skillName} skill`);
+      assert.equal(
+        discovered.filePath,
+        join(root, "node_modules", "@rchardx", "pi-skills", "skills", skillName, "SKILL.md"),
+      );
+    }
+
+    const session = runtime.session;
     await session.bindExtensions({ mode: "print", onError: (error) => runtimeErrors.push(error) });
+    assert.ok(boundCtx, "Expected session_start to bind ExtensionContext");
+    const toolCtx: ExtensionToolContext = {
+      ...boundCtx,
+      tools: [],
+      executeTool: async () => {
+        throw new Error("Nested tool execution unused in nightly smoke");
+      },
+    };
     for (const [name, owner] of [
       ["ask", "ask"],
       ["bash", "background"],
@@ -112,9 +147,9 @@ async function verifyInstalled(root: string): Promise<void> {
       "web_fetch",
     ]);
     const execute = (name: string, args: Record<string, unknown>) => {
-      const tool = session.agent.state.tools.find((candidate) => candidate.name === name);
+      const tool = session.getToolDefinition(name);
       assert.ok(tool, `Missing executable tool: ${name}`);
-      return tool.execute(`nightly-${name}`, args, AbortSignal.timeout(10_000));
+      return tool.execute(`nightly-${name}`, args, AbortSignal.timeout(10_000), undefined, toolCtx);
     };
     const bash = await execute("bash", {
       command: "printf 'nightly-installed-bash\\n'",
@@ -155,17 +190,12 @@ async function verifyInstalled(root: string): Promise<void> {
       /Fetch is disabled/u,
     );
   } finally {
-    try {
-      await session.abort();
-      await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
-    } finally {
-      session.dispose();
-    }
+    await runtime.dispose();
   }
   assert.deepEqual(runtimeErrors, [], "Installed extension lifecycle handlers must not fail");
   assert.equal(networkAttempts, 0, "No model/provider requests are allowed");
   console.log(
-    `Installed smoke passed with Pi ${VERSION} on Node ${process.version}: ${extensionSources.length} package extensions and ${loadedSkills.skills.length} skill(s) discovered/loaded; ` +
+    `Installed smoke passed with Pi ${VERSION} on Node ${process.version}: ${extensionSources.length} package extensions and ${skillCount} skill(s) discovered/loaded; ` +
       "foreground bash; ask/background/subagent/swarm mode guards; empty subagent cancellation; " +
       "web search/fetch consent guards. Statusline loading only; no model or child-agent execution.",
   );

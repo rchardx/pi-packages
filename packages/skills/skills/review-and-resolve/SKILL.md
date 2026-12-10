@@ -1,6 +1,6 @@
 ---
 name: review-and-resolve
-description: Drive a pull or merge request (PR/MR) to merge-ready quality through an independent blind reviewer subagent—fixing real defects, rebutting false positives or over-defensive advice with source evidence, escalating genuine trade-offs, and updating the PR until CLEAR.
+description: Drive a pull or merge request (PR/MR) to merge-ready quality through an independent blind reviewer subagent—fixing real defects at the root, rebutting false positives or over-defensive advice with source evidence, escalating genuine trade-offs, and updating the PR until CLEAR.
 disable-model-invocation: true
 ---
 
@@ -30,10 +30,14 @@ when asked not to modify code or the PR.
    repeated failure rather than assuming `CLEAR`).
 3. **Resolve and update the PR:** Inspect each finding in source. In read-only
    mode, report verified defects and brief notes on dismissed false positives,
-   then stop. Otherwise, fix real defects and test gaps, prepare `file:line` or
-   contract rebuttals for invalid or over-defensive suggestions, escalate
-   genuine design trade-offs via `ask`, pass relevant checks, and update the PR
-   when code changed.
+   then stop. Otherwise, eliminate each verified defect at its root by
+   simplifying or refactoring away the state, indirection, or coupling that
+   makes it possible, rather than layering local patches or defensive branches
+   across rounds. Close test gaps by consolidating the affected suites around
+   current contracts and invariants instead of appending one-off regression
+   tests. Prepare `file:line` or contract rebuttals for invalid or
+   over-defensive suggestions, escalate genuine design trade-offs via `ask`,
+   pass relevant checks, and update the PR when code changed.
 4. **Re-verify to `CLEAR`:** Whenever a round updated the PR or rebutted
    substantive findings without user sign-off, run a focused follow-up reviewer
    `subagent` pass (supplying the fix summary and exact rebuttal evidence,

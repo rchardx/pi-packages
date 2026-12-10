@@ -1,25 +1,23 @@
 import {
   type AgentToolResult,
   getMarkdownTheme,
-  type KeybindingHints,
+  type MessageRenderer,
   type Theme,
+  type ToolDefinition,
   type ToolRenderResultOptions,
 } from "@earendil-works/pi-coding-agent";
 import { Box, Container, Markdown, Spacer, Text, TruncatedText } from "@earendil-works/pi-tui";
+import { record } from "@rchardx/pi-subagents/protocol";
 import {
   type BoardPost,
   type BoardUpdateDetails,
-  record,
-  sanitizeText,
-  singleLine,
   type SwarmInput,
   type SwarmOutput,
+  sanitizeText,
+  singleLine,
 } from "./protocol.ts";
 
-type RenderContext = KeybindingHints & {
-  isError: boolean;
-  durationMs: number | undefined;
-};
+type RenderContext = Parameters<NonNullable<ToolDefinition["renderResult"]>>[3];
 
 export function formatDuration(ms: number): string {
   const seconds = Math.max(0, Math.round(ms / 1000));
@@ -167,11 +165,11 @@ function isBoardUpdateDetails(value: unknown): value is BoardUpdateDetails {
   );
 }
 
-export function renderBoardNotification(
-  message: { details?: unknown },
-  options: { expanded: boolean; outputPad: number },
-  theme: Pick<Theme, "bg" | "fg" | "bold">,
-) {
+export const renderBoardNotification: MessageRenderer<BoardUpdateDetails> = (
+  message,
+  options,
+  theme,
+) => {
   const details = message.details;
   if (!isBoardUpdateDetails(details) || details.posts.length === 0) return undefined;
 
@@ -200,4 +198,4 @@ export function renderBoardNotification(
     }
   }
   return box;
-}
+};

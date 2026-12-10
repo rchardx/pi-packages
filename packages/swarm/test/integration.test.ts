@@ -3,14 +3,23 @@ import { access, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { after, before, test, type TestContext } from "node:test";
+import { type TestContext, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
-  createAgentSession,
-  DefaultResourceLoader,
+  type AgentSession,
+  type AgentSessionRuntime,
+  type AgentToolResult,
+  createAgentSessionFromServices,
+  createAgentSessionRuntime,
+  createAgentSessionServices,
+  createCodemodeExtension,
+  type ExtensionContext,
+  type ExtensionFactory,
+  type ExtensionUIContext,
   ModelRuntime,
   SessionManager,
   SettingsManager,
+  type Theme,
 } from "@earendil-works/pi-coding-agent";
 import { CHILD_ENV, record } from "@rchardx/pi-subagents/protocol";
 import { SWARM_WORKER_ENV } from "../src/protocol.ts";
@@ -18,18 +27,61 @@ import { SWARM_WORKER_ENV } from "../src/protocol.ts";
 const swarmPkgPath = fileURLToPath(new URL("../", import.meta.url));
 const subagentsPkgPath = fileURLToPath(new URL("./", import.meta.resolve("@rchardx/pi-subagents")));
 
-const prevWorkerEnv = process.env[SWARM_WORKER_ENV];
-const prevChildEnv = process.env[CHILD_ENV];
-before(() => {
-  delete process.env[SWARM_WORKER_ENV];
-  delete process.env[CHILD_ENV];
-});
-after(() => {
-  if (prevWorkerEnv === undefined) delete process.env[SWARM_WORKER_ENV];
-  else process.env[SWARM_WORKER_ENV] = prevWorkerEnv;
-  if (prevChildEnv === undefined) delete process.env[CHILD_ENV];
-  else process.env[CHILD_ENV] = prevChildEnv;
-});
+function withEnv(t: TestContext, entries: Readonly<Record<string, string | undefined>>): void {
+  const previous = new Map<string, string | undefined>(
+    Object.keys(entries).map((key) => [key, process.env[key]]),
+  );
+  for (const [key, value] of Object.entries(entries)) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+  t.after(() => {
+    for (const [key, value] of previous) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+}
+
+function createTestUIContext(options: {
+  onNotify?: (message: string) => void;
+  onStatus?: (key: string, text: string | undefined) => void;
+}): ExtensionUIContext {
+  return {
+    select: async () => undefined,
+    confirm: async () => false,
+    input: async () => undefined,
+    notify: (message) => options.onNotify?.(message),
+    onTerminalInput: () => () => {},
+    setStatus: (key, text) => options.onStatus?.(key, text),
+    setWorkingMessage() {},
+    setWorkingVisible() {},
+    setWorkingIndicator() {},
+    setHiddenThinkingLabel() {},
+    setWidget() {},
+    setFooter() {},
+    setHeader() {},
+    setTitle() {},
+    custom: async () => undefined as never,
+    pasteToEditor() {},
+    setEditorText() {},
+    getEditorText: () => "",
+    editor: async () => undefined,
+    addAutocompleteProvider() {},
+    setEditorComponent() {},
+    getEditorComponent: () => undefined,
+    theme: {
+      fg: (_c: string, text: string) => text,
+      bg: (_c: string, text: string) => text,
+      bold: (text: string) => text,
+    } as unknown as Theme,
+    getAllThemes: () => [],
+    getTheme: () => undefined,
+    setTheme: () => ({ success: false, error: "UI not available" }),
+    getToolsExpanded: () => false,
+    setToolsExpanded() {},
+  };
+}
 
 async function waitFor(
   predicate: () => boolean | Promise<boolean>,
@@ -82,6 +134,12 @@ function extractDeclaredTools(raw: Record<string, unknown>): string[] {
         : [],
     )
     .sort();
+}
+
+function resultText(result: AgentToolResult<unknown> | undefined): string {
+  return (result?.content ?? [])
+    .flatMap((part) => (part.type === "text" ? [part.text] : []))
+    .join("\n");
 }
 
 function sseToolCalls(
@@ -145,17 +203,15 @@ async function setupMockServer(
 ) {
   const dir = await mkdtemp(join(tmpdir(), "pi-swarm-int-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
-
-  const prevAgentDir = process.env.PI_CODING_AGENT_DIR;
-  const prevOffline = process.env.PI_OFFLINE;
-  process.env.PI_CODING_AGENT_DIR = dir;
-  process.env.PI_OFFLINE = "1";
-  t.after(() => {
-    if (prevAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
-    else process.env.PI_CODING_AGENT_DIR = prevAgentDir;
-    if (prevOffline === undefined) delete process.env.PI_OFFLINE;
-    else process.env.PI_OFFLINE = prevOffline;
+  withEnv(t, {
+    [SWARM_WORKER_ENV]: undefined,
+    [CHILD_ENV]: undefined,
+    PI_CODING_AGENT_DIR: dir,
+    PI_OFFLINE: "1",
   });
+
+  const pendingToolCalls = new Map<string, { name: string; args: Record<string, unknown> }>();
+  let callSeq = 0;
 
   const server = createServer(async (req, res) => {
     let body = "";
@@ -163,8 +219,19 @@ async function setupMockServer(
     const parsed: unknown = JSON.parse(body);
     assert.ok(record(parsed));
     const messages = Array.isArray(parsed.messages) ? parsed.messages.filter(record) : [];
+    const text = flattenMessages(messages);
+    let dispatched: string | undefined;
+    if (!text.includes("<subagent_child>")) {
+      for (const [token, spec] of pendingToolCalls) {
+        if (text.includes(token)) {
+          pendingToolCalls.delete(token);
+          dispatched = sseToolCall(`call-${token}`, spec.name, spec.args);
+          break;
+        }
+      }
+    }
     res.writeHead(200, { "content-type": "text/event-stream" });
-    res.end(await handler(messages, parsed));
+    res.end(dispatched ?? (await handler(messages, parsed)));
   });
 
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -202,7 +269,37 @@ async function setupMockServer(
     }),
   );
 
-  return { dir };
+  async function callTool(
+    session: AgentSession,
+    name: string,
+    args: Record<string, unknown>,
+  ): Promise<AgentToolResult<unknown>> {
+    const token = `__CALL_SWARM_TOOL_${++callSeq}__`;
+    pendingToolCalls.set(token, { name, args });
+    let captured: { result: AgentToolResult<unknown>; isError: boolean } | undefined;
+    const unsubscribe = session.subscribe((ev) => {
+      if (ev.type === "tool_execution_end" && ev.toolName === name && !captured) {
+        captured = {
+          result: ev.result as AgentToolResult<unknown>,
+          isError: ev.isError,
+        };
+      }
+    });
+    try {
+      await session.prompt(token);
+      await session.waitForIdle();
+    } finally {
+      unsubscribe();
+      pendingToolCalls.delete(token);
+    }
+    assert.ok(captured, `Expected tool execution for ${name}`);
+    if (captured.isError) {
+      throw new Error(resultText(captured.result));
+    }
+    return captured.result;
+  }
+
+  return { dir, callTool };
 }
 
 async function createHostSession(
@@ -210,66 +307,86 @@ async function createHostSession(
   dir: string,
   extensions: string[],
   mode: "rpc" | "print" = "rpc",
-) {
-  const settingsManager = SettingsManager.inMemory();
-  const loader = new DefaultResourceLoader({
-    cwd: dir,
-    agentDir: dir,
-    settingsManager,
-    noSkills: true,
-    noPromptTemplates: true,
-    noThemes: true,
-    noContextFiles: true,
-    additionalExtensionPaths: extensions,
-  });
-  await loader.reload();
-  assert.deepEqual(loader.getExtensions().errors, []);
-
-  const runtime = await ModelRuntime.create({
-    authPath: join(dir, "auth.json"),
-    modelsPath: join(dir, "models.json"),
-    refreshOnCreate: false,
-  });
-  const model = runtime.getModel("mock", "test-model");
-  assert.ok(model);
-
-  const { session } = await createAgentSession({
-    cwd: dir,
-    agentDir: dir,
-    modelRuntime: runtime,
-    model,
-    resourceLoader: loader,
-    settingsManager,
-    sessionManager: SessionManager.inMemory(dir),
-  });
-  t.after(async () => {
-    await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
-    await session.abort();
-    session.dispose();
-  });
+  extensionFactories: ExtensionFactory[] = [],
+): Promise<{
+  runtime: AgentSessionRuntime;
+  session: AgentSession;
+  boundCtx: ExtensionContext;
+  statuses: Map<string, string>;
+  notices: string[];
+}> {
+  let boundCtx: ExtensionContext | undefined;
+  const runtime = await createAgentSessionRuntime(
+    async ({ cwd: targetCwd, agentDir: targetAgentDir, sessionManager }) => {
+      const settingsManager = SettingsManager.inMemory();
+      const modelRuntime = await ModelRuntime.create({
+        authPath: join(targetAgentDir, "auth.json"),
+        modelsPath: join(targetAgentDir, "models.json"),
+        modelsStorePath: join(targetAgentDir, "catalog.json"),
+        refreshOnCreate: false,
+        allowModelNetwork: false,
+      });
+      const model = modelRuntime.getModel("mock", "test-model");
+      assert.ok(model);
+      const services = await createAgentSessionServices({
+        cwd: targetCwd,
+        agentDir: targetAgentDir,
+        settingsManager,
+        modelRuntime,
+        resourceLoaderOptions: {
+          noExtensions: true,
+          noSkills: true,
+          noPromptTemplates: true,
+          noThemes: true,
+          noContextFiles: true,
+          extensionFactories: [
+            ...extensionFactories,
+            (pi) => {
+              pi.on("session_start", (_event, ctx) => {
+                boundCtx = ctx;
+              });
+            },
+          ],
+          additionalExtensionPaths: extensions,
+        },
+      });
+      const created = await createAgentSessionFromServices({
+        services,
+        sessionManager,
+        model,
+      });
+      return { ...created, services, diagnostics: services.diagnostics };
+    },
+    {
+      cwd: dir,
+      agentDir: dir,
+      sessionManager: SessionManager.inMemory(dir),
+    },
+  );
+  t.after(() => runtime.dispose());
+  assert.deepEqual(runtime.services.resourceLoader.getExtensions().errors, []);
 
   const statuses = new Map<string, string>();
   const notices: string[] = [];
-  await session.bindExtensions({
+  await runtime.session.bindExtensions({
     mode,
-    uiContext: {
-      ...session.extensionRunner.createContext().ui,
-      notify: (msg) => {
-        notices.push(msg);
-      },
-      setStatus: (key, text) => {
+    uiContext: createTestUIContext({
+      onNotify: (msg) => notices.push(msg),
+      onStatus: (key, text) => {
         if (text === undefined) statuses.delete(key);
         else statuses.set(key, text);
       },
-    },
+    }),
   });
+  assert.ok(boundCtx);
 
-  return { session, statuses, notices };
+  return { runtime, session: runtime.session, boundCtx, statuses, notices };
 }
 
 test("end-to-end swarm collaboration: @mention routing, warm waiting reuse, role tools, and usage attribution", async (t: TestContext) => {
   let parserToolsOnFirstTurn: string[] | undefined;
   let coordinatorToolsWhenSwarmActive: string[] | undefined;
+  let coordinatorFirstSwarmText: string | undefined;
   let parserSecondCycleMessages: Record<string, unknown>[] | undefined;
 
   const { dir } = await setupMockServer(t, (messages, raw) => {
@@ -278,6 +395,7 @@ test("end-to-end swarm collaboration: @mention routing, warm waiting reuse, role
 
     if (text.includes("<swarm_roster>")) {
       coordinatorToolsWhenSwarmActive ??= extractDeclaredTools(raw);
+      coordinatorFirstSwarmText ??= text;
       if (text.includes("Ask parser to confirm negative offset clamping")) {
         if (!text.includes("Killed worker: @validator")) {
           return sseToolCall("coord-kill-val", "swarm", { action: "kill", name: "validator" });
@@ -415,6 +533,8 @@ test("end-to-end swarm collaboration: @mention routing, warm waiting reuse, role
 
   assert.ok(coordinatorToolsWhenSwarmActive?.includes("swarm"));
   assert.ok(!coordinatorToolsWhenSwarmActive?.includes("subagent"));
+  assert.match(coordinatorFirstSwarmText ?? "", /pass `role` to `swarm` `add`/u);
+  assert.doesNotMatch(coordinatorFirstSwarmText ?? "", /<subagent_roles>/u);
   assert.deepEqual(parserToolsOnFirstTurn, ["read", "swarm_post"]);
   await waitFor(() => statuses.get("swarm") === "swarm: 2 waiting");
   assert.equal(statuses.get("subagents"), undefined);
@@ -451,27 +571,37 @@ test("end-to-end swarm collaboration: @mention routing, warm waiting reuse, role
 
 test("process-group cleanup, mode/child isolation, parameter validation, and subagents.json concurrency", async (t: TestContext) => {
   let latestDeclaredTools: string[] | undefined;
-  const { dir } = await setupMockServer(t, (messages, raw) => {
-    latestDeclaredTools = extractDeclaredTools(raw);
-    if (flattenMessages(messages).includes("HOLD_SLEEP_CHILD")) {
+  let latestRootText: string | undefined;
+  const { dir, callTool } = await setupMockServer(t, (messages, raw) => {
+    const text = flattenMessages(messages);
+    if (!text.includes("<subagent_child>")) {
+      latestDeclaredTools = extractDeclaredTools(raw);
+      latestRootText = text;
+    }
+    if (text.includes("<subagent_child>") && text.includes("HOLD_SLEEP_CHILD")) {
       return sseToolCall("hold-bash", "bash", {
         command: "echo $$ > child.pid.tmp && mv child.pid.tmp child.pid && sleep 60",
       });
     }
     return sseText("ok");
   });
-  await writeFile(join(dir, "subagents.json"), JSON.stringify({ maxConcurrent: 1 }));
+  await writeFile(
+    join(dir, "subagents.json"),
+    JSON.stringify({
+      maxConcurrent: 1,
+      roles: { explorer: { description: "Read-only codebase explorer", tools: ["read"] } },
+    }),
+  );
 
   // 1. Print mode hides swarm and fails closed on direct execution.
   const printHost = await createHostSession(t, dir, [subagentsPkgPath, swarmPkgPath], "print");
   assert.ok(!printHost.session.getActiveToolNames().includes("swarm"));
   printHost.session.setActiveToolsByName([...printHost.session.getActiveToolNames(), "swarm"]);
-  const printSwarm = printHost.session.agent.state.tools.find((tool) => tool.name === "swarm");
-  assert.ok(printSwarm);
   await assert.rejects(
-    printSwarm.execute("print-call", { action: "status" }),
+    callTool(printHost.session, "swarm", { action: "status" }),
     /Swarm workers require tui or rpc mode/u,
   );
+  assert.ok(!latestDeclaredTools?.includes("swarm"));
 
   // 2. Ordinary subagent child (PI_SUBAGENTS_CHILD=1 without PI_SWARM_WORKER) registers zero swarm tools.
   process.env[CHILD_ENV] = "1";
@@ -483,11 +613,9 @@ test("process-group cleanup, mode/child isolation, parameter validation, and sub
     delete process.env[CHILD_ENV];
   }
 
-  // 3. Parameter mixups, maxConcurrent: 1, process-group kill cleanup, and explicit deactivation.
+  // 3. Parameter mixups, pre-aborted signal, maxConcurrent: 1, process-group kill cleanup, and explicit deactivation.
   const rpcHost = await createHostSession(t, dir, [subagentsPkgPath, swarmPkgPath], "rpc");
   rpcHost.session.setActiveToolsByName([...rpcHost.session.getActiveToolNames(), "swarm"]);
-  const swarmTool = rpcHost.session.agent.state.tools.find((tool) => tool.name === "swarm");
-  assert.ok(swarmTool);
 
   for (const [args, pattern] of [
     [{ action: "add", name: "w1", message: "wrong" }, /pass 'brief' instead of 'message'/u],
@@ -499,23 +627,44 @@ test("process-group cleanup, mode/child isolation, parameter validation, and sub
     [{ action: "post", to: ["sleeper"], brief: "hi" }, /pass 'message' instead of 'brief'/u],
     [{ action: "kill", to: ["@Sleeper"] }, /pass name: "sleeper" instead of 'to'/u],
   ] as const) {
-    await assert.rejects(swarmTool.execute("mix", args as never), pattern);
+    await assert.rejects(
+      callTool(rpcHost.session, "swarm", args as Record<string, unknown>),
+      pattern,
+    );
   }
 
+  const swarmDef = rpcHost.session.getToolDefinition("swarm");
+  assert.ok(swarmDef);
   const preAborted = new AbortController();
   preAborted.abort();
   await assert.rejects(
-    swarmTool.execute("aborted", { action: "add", name: "aborted", brief: "x" }, preAborted.signal),
+    swarmDef.execute(
+      "aborted",
+      { action: "add", name: "aborted", brief: "x" },
+      preAborted.signal,
+      undefined,
+      {
+        ...rpcHost.boundCtx,
+        tools: [],
+        executeTool: async () => {
+          throw new Error("unused");
+        },
+      },
+    ),
     /abort|cancel/iu,
   );
 
-  await swarmTool.execute("add-sleeper", {
+  await callTool(rpcHost.session, "swarm", {
     action: "add",
     name: "sleeper",
     brief: "HOLD_SLEEP_CHILD",
   });
   await assert.rejects(
-    swarmTool.execute("slot-2", { action: "add", name: "second", brief: "exceed maxConcurrent 1" }),
+    callTool(rpcHost.session, "swarm", {
+      action: "add",
+      name: "second",
+      brief: "exceed maxConcurrent 1",
+    }),
     /At most 1 child agents may run in this session/u,
   );
 
@@ -531,7 +680,7 @@ test("process-group cleanup, mode/child isolation, parameter validation, and sub
   const pid = Number.parseInt((await readFile(pidFile, "utf8")).trim(), 10);
   assert.equal(isPidAlive(pid), true);
 
-  await swarmTool.execute("kill-all", { action: "kill", name: "all" });
+  await callTool(rpcHost.session, "swarm", { action: "kill", name: "all" });
   await waitFor(() => !isPidAlive(pid), 10_000);
   assert.equal(rpcHost.statuses.get("swarm"), undefined);
 
@@ -548,4 +697,19 @@ test("process-group cleanup, mode/child isolation, parameter validation, and sub
   await rpcHost.session.prompt("Normal non-swarm turn");
   await settled;
   assert.deepEqual(latestDeclaredTools, ["read", "subagent"]);
+
+  // 4. Under codemode `only`, the active swarm keeps <swarm_roster> with roles for `swarm add`
+  // and the coordinator gets no standalone <subagent_roles>.
+  const codemodeHost = await createHostSession(t, dir, [subagentsPkgPath, swarmPkgPath], "rpc", [
+    createCodemodeExtension({ mode: "only" }),
+  ]);
+  codemodeHost.session.setActiveToolsByName([
+    ...codemodeHost.session.getActiveToolNames(),
+    "codemode",
+    "swarm",
+  ]);
+  latestRootText = undefined;
+  await codemodeHost.session.prompt("Codemode swarm turn");
+  assert.match(latestRootText ?? "", /<swarm_roster>[\s\S]*pass `role` to `swarm` `add`/u);
+  assert.doesNotMatch(latestRootText ?? "", /<subagent_roles>/u);
 });

@@ -1,8 +1,8 @@
 import {
   type AgentToolResult,
   getMarkdownTheme,
-  type KeybindingHints,
   type Theme,
+  type ToolDefinition,
   type ToolRenderResultOptions,
 } from "@earendil-works/pi-coding-agent";
 import { Container, Markdown, Spacer, Text, TruncatedText } from "@earendil-works/pi-tui";
@@ -12,10 +12,7 @@ import { MAIN_AGENT_ID, type Result, type RunningAgent } from "./protocol.ts";
 
 export type WaitDetails = WaitOutcome & { ids?: string[] };
 
-type RenderContext = KeybindingHints & {
-  isError: boolean;
-  durationMs: number | undefined;
-};
+type RenderContext = Parameters<NonNullable<ToolDefinition["renderResult"]>>[3];
 
 function errorText(result: AgentToolResult<unknown>, theme: Theme): Text {
   const text = result.content

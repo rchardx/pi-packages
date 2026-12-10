@@ -6,7 +6,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import {
   CHILD_ENV,
-  record,
+  isToolReachable,
   SUBAGENT_TOOL_NAMES,
   type SubagentChildBridge,
   subagentChildBridge,
@@ -27,9 +27,10 @@ import {
   SWARM_WORKER_ENV,
   type SwarmOutput,
   SwarmParameters,
+  type SwarmPostOutput,
   SwarmPostOutputSchema,
   SwarmPostParameters,
-  WORKER_NAME_PATTERN,
+  validateWorkerName,
 } from "./src/protocol.ts";
 import {
   formatStatusBarText,
@@ -51,7 +52,7 @@ function assertPersistentHostMode(ctx: ExtensionContext): void {
 }
 
 function registerWorkerMode(pi: ExtensionAPI, rawWorkerName: string): void {
-  const workerName = WORKER_NAME_PATTERN.test(rawWorkerName) ? rawWorkerName : "worker";
+  const workerName = validateWorkerName(rawWorkerName);
   let boundBridge: SubagentChildBridge | undefined;
 
   const ensureChildBridge = (): SubagentChildBridge => {
@@ -73,29 +74,15 @@ function registerWorkerMode(pi: ExtensionAPI, rawWorkerName: string): void {
     outputSchema: SwarmPostOutputSchema,
     async execute(_callId, params, signal) {
       const bridge = ensureChildBridge();
-      const raw = await bridge.callParent(
+      const details = (await bridge.callParent(
         { type: "post", to: params.to, message: params.message },
         signal,
-      );
-      if (
-        !record(raw) ||
-        typeof raw.id !== "number" ||
-        !Array.isArray(raw.to) ||
-        !raw.to.every((item): item is string => typeof item === "string")
-      ) {
-        throw new Error("Invalid response from swarm board.");
-      }
-      const activeTargets =
-        Array.isArray(raw.activeTargets) &&
-        raw.activeTargets.every((item): item is string => typeof item === "string")
-          ? raw.activeTargets
-          : ["coordinator"];
-      const details = { id: raw.id, to: raw.to, activeTargets };
+      )) as SwarmPostOutput;
       return {
         content: [
           {
             type: "text",
-            text: `Posted #${details.id} to ${details.to.map((name) => `@${name}`).join(", ")}. Active targets: ${activeTargets.map((name) => `@${name}`).join(", ")} (or "all").`,
+            text: `Posted #${details.id} to ${details.to.map((name) => `@${name}`).join(", ")}. Active targets: ${details.activeTargets.map((name) => `@${name}`).join(", ")} (or "all").`,
           },
         ],
         details,
@@ -150,9 +137,6 @@ export default function swarm(pi: ExtensionAPI) {
     const active = pi.getActiveTools();
     if (!active.includes(SWARM_TOOL_NAME)) {
       pi.setActiveTools([...active, SWARM_TOOL_NAME]);
-    } else {
-      // Re-run prepareLoadout so raw subagent* declarations hide while swarm is active.
-      pi.setActiveTools(active);
     }
   }
 
@@ -168,12 +152,8 @@ export default function swarm(pi: ExtensionAPI) {
 
   pi.on("before_agent_start", async (event) => {
     wakeRequested = false;
-    if (
-      persistentModeAvailable &&
-      event.systemPromptOptions.selectedTools.includes(SWARM_TOOL_NAME) &&
-      !event.systemPromptOptions.hiddenTools.includes(SWARM_TOOL_NAME)
-    ) {
-      const rolesPrompt = await subagentHostBridge.tryAcquire(pi)?.getRolesPrompt();
+    if (persistentModeAvailable && isToolReachable(SWARM_TOOL_NAME, event.systemPromptOptions)) {
+      const rolesPrompt = await subagentHostBridge.tryAcquire(pi)?.getRolesPrompt("`swarm` `add`");
       event.systemPromptOptions.sections.swarm_roster = formatRosterSection(
         board?.snapshots() ?? [],
         rolesPrompt,
@@ -207,7 +187,6 @@ export default function swarm(pi: ExtensionAPI) {
   });
 
   pi.on("session_shutdown", async (_event, ctx) => {
-    currentCtx = ctx;
     sessionClosed = true;
     try {
       await board?.closeAll();
@@ -221,7 +200,6 @@ export default function swarm(pi: ExtensionAPI) {
   pi.registerCommand("swarm", {
     description: "Start or steer a swarm with <prompt>, or inspect active workers and board posts",
     handler: async (args, ctx) => {
-      currentCtx = ctx;
       assertPersistentHostMode(ctx);
       const prompt = args.trim();
       if (!prompt) {
@@ -266,7 +244,6 @@ export default function swarm(pi: ExtensionAPI) {
     renderCall: renderSwarmCall,
     renderResult: renderSwarmResult,
     async execute(_toolCallId, params, signal, _onUpdate, ctx) {
-      currentCtx = ctx;
       assertPersistentHostMode(ctx);
       signal?.throwIfAborted();
       const activeBoard = ensureBoard();

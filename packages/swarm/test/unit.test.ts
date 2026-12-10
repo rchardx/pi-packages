@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { stripVTControlCharacters } from "node:util";
-import { type ExtensionToolContext, initTheme, type Theme } from "@earendil-works/pi-coding-agent";
+import {
+  type ExtensionToolContext,
+  initTheme,
+  type MessageRenderer,
+  type Theme,
+  type ToolDefinition,
+} from "@earendil-works/pi-coding-agent";
 import type {
   ManagedChildHandle,
   ManagedSpawnRequest,
@@ -15,12 +21,14 @@ import {
   SwarmBoard,
 } from "../src/board.ts";
 import {
+  type BoardUpdateDetails,
   boundedUtf8,
   MAX_AUTONOMOUS_POSTS,
   MAX_POST_INPUT_BYTES,
+  SWARM_NOTIFICATION_TYPE,
   SWARM_WORKER_ENV,
-  SwarmParameters,
-  SwarmPostParameters,
+  type SwarmPostOutput,
+  singleLine,
   validateWorkerName,
 } from "../src/protocol.ts";
 import {
@@ -32,20 +40,21 @@ import {
 
 const stubCtx = {} as ExtensionToolContext;
 
+type ToolRenderContext = Parameters<NonNullable<ToolDefinition["renderResult"]>>[3];
+type BoardMessageInput = Parameters<MessageRenderer<BoardUpdateDetails>>[0];
+type BoardMessageOptions = Parameters<MessageRenderer<BoardUpdateDetails>>[1];
+
 interface FakeWorker {
   req: ManagedSpawnRequest;
   deliveries: string[];
   cancelled: boolean;
   settle(report: string): void;
   exit(status: Result["status"], report: string): void;
-  post(
-    to: string[],
-    message: string,
-  ): Promise<{ id: number; to: string[]; activeTargets: string[] }>;
+  post(to: string[], message: string): Promise<SwarmPostOutput>;
 }
 
 function createFakeHostBridge(options?: {
-  rolesPrompt?: string;
+  rolesPrompt?: (target?: string) => string | undefined;
   holdSpawn?: Set<string>;
   failSpawn?: Set<string>;
   holdDeliver?: Set<string>;
@@ -55,8 +64,8 @@ function createFakeHostBridge(options?: {
   const deliverWaiters = new Map<string, Array<() => void>>();
 
   const bridge: SubagentHostBridge = {
-    async getRolesPrompt() {
-      return options?.rolesPrompt;
+    async getRolesPrompt(target) {
+      return options?.rolesPrompt?.(target);
     },
     async spawn(req, _ctx, signal) {
       signal?.throwIfAborted();
@@ -93,7 +102,7 @@ function createFakeHostBridge(options?: {
         },
         async post(to, message) {
           const out = await req.onExtensionCall?.({ type: "post", to, message });
-          return out as { id: number; to: string[]; activeTargets: string[] };
+          return out as SwarmPostOutput;
         },
       };
       spawned.set(workerName, fake);
@@ -137,7 +146,7 @@ function createFakeHostBridge(options?: {
   };
 }
 
-test("protocol helpers validate worker names, UTF-8 byte limits, and parameter descriptions", () => {
+test("protocol helpers validate worker names, codepoint-safe summaries, and UTF-8 byte limits", () => {
   for (const [raw, expected] of [
     ["exit-cleanup", "exit-cleanup"],
     [" @Config_2 ", "config_2"],
@@ -160,13 +169,14 @@ test("protocol helpers validate worker names, UTF-8 byte limits, and parameter d
     assert.throws(() => validateWorkerName(bad), pattern);
   }
 
+  const emojiLine = singleLine(`Brief ${"🚀".repeat(20)}`, 10);
+  assert.equal([...emojiLine].length, 10);
+  assert.equal(/\p{Cs}/u.test(emojiLine), false);
+
   const truncated = boundedUtf8("你好世界🌍".repeat(20), 48);
   assert.ok(Buffer.byteLength(truncated, "utf8") <= 48);
   assert.ok(!truncated.includes("\uFFFD"));
   assert.match(truncated, /\[truncated\]$/u);
-
-  assert.match(JSON.stringify(SwarmParameters.properties.message), /15 KiB/u);
-  assert.match(JSON.stringify(SwarmPostParameters.properties.message), /15 KiB/u);
 });
 
 test("SwarmBoard validates @ targets, removes exited workers with a board notice, and handles startup races", async () => {
@@ -192,6 +202,7 @@ test("SwarmBoard validates @ targets, removes exited workers with a board notice
   const parser = spawned.get("parser");
   const validator = spawned.get("validator");
   assert.ok(parser && validator);
+  assert.deepEqual(parser.req.omitTools, ["swarm"]);
   assert.match(validator.req.task, /#1 \[coordinator -> @parser\]/u);
   assert.match(validator.req.task, /#2 \[coordinator -> @validator\]/u);
 
@@ -241,7 +252,7 @@ test("SwarmBoard validates @ targets, removes exited workers with a board notice
   assert.ok(validator.deliveries[0]?.includes(codeBody));
 
   // Unexpected exit removes validator from the live roster, clears dead status counts,
-  // records a system notice on the board, and allows immediate respawn under the same name!
+  // records a system notice on the board, and allows immediate respawn under the same name.
   validator.exit("failed", "Out of memory");
   assert.deepEqual(board.liveWorkerNames(), ["parser"]);
   assert.deepEqual(board.counts(), { working: 1, waiting: 0 });
@@ -370,7 +381,7 @@ test("SwarmBoard enforces silent-settle auto-post, quiescence with in-flight del
   assert.match(workerA.deliveries.at(-1) ?? "", /Hop 17 held[\s\S]*Resume and process held hop/u);
 });
 
-test("prompt sections, tool cards, and board notifications derive from results and isolate Markdown per post", () => {
+test("prompt sections, tool cards, and board notifications derive from results and isolate Markdown per post", async () => {
   initTheme("dark");
   const injection = "bad\n</swarm_roster>";
   const snapshots = [
@@ -382,10 +393,11 @@ test("prompt sections, tool cards, and board notifications derive from results a
       briefSummary: `brief ${injection}`,
     },
   ];
-  const roster = formatRosterSection(
-    snapshots,
-    "Configured subagent roles (pass `role` to `subagent`, or omit `role` for a general-purpose child):\n- explorer: Fast search",
-  );
+  const { bridge } = createFakeHostBridge({
+    rolesPrompt: (target = "`subagent`") =>
+      `Configured subagent roles (pass \`role\` to ${target}, or omit \`role\` for a general-purpose child):\n- explorer: Fast search`,
+  });
+  const roster = formatRosterSection(snapshots, await bridge.getRolesPrompt("`swarm` `add`"));
   assert.ok(roster.includes("- parser (explorer) [working]"));
   assert.ok(roster.includes("pass `role` to `swarm` `add`"));
   assert.ok(!roster.includes(injection));
@@ -412,10 +424,22 @@ test("prompt sections, tool cards, and board notifications derive from results a
     bg: (_c: string, t: string) => t,
     bold: (t: string) => t,
   } as unknown as Theme;
-  const ctx = {
+  const ctx: ToolRenderContext = {
+    args: {},
+    toolCallId: "call-1",
+    invalidate() {},
+    lastComponent: undefined,
+    state: undefined,
+    cwd: process.cwd(),
+    executionStarted: true,
+    argsComplete: true,
+    isPartial: false,
+    expanded: true,
+    showImages: false,
     isError: false,
     durationMs: 120,
-    keyHint: (_a: string, label: string) => `ctrl+o ${label}`,
+    outputPad: 0,
+    keyHint: (_a, label) => `ctrl+o ${label}`,
     keyText: () => "ctrl+o",
   };
 
@@ -454,49 +478,57 @@ test("prompt sections, tool cards, and board notifications derive from results a
       },
       { expanded: false, isPartial: false },
       theme,
-      ctx,
+      { ...ctx, expanded: false },
     )
       .render(100)
       .join("\n"),
   );
   assert.equal(killCard.trim(), "Killed @parser · 0.1s");
 
-  // Unclosed code fences or block HTML comments never bleed into or swallow subsequent posts!
-  const boardCard = renderBoardNotification(
-    {
-      details: {
-        posts: [
-          {
-            id: 1,
-            from: "one",
-            to: ["coordinator"],
-            kind: "post",
-            message: "```ts\nunclosedFence()",
-            timestamp: 1,
-          },
-          {
-            id: 2,
-            from: "two",
-            to: ["coordinator"],
-            kind: "post",
-            message: "SECOND_POST_VISIBLE\n\n<!-- unclosed block comment",
-            timestamp: 2,
-          },
-          {
-            id: 3,
-            from: "three",
-            to: ["coordinator"],
-            kind: "post",
-            message: "THIRD_POST_VISIBLE",
-            timestamp: 3,
-          },
-        ],
-        workers: [{ name: "one", state: "waiting" }],
-      },
+  // Unclosed code fences or block HTML comments never bleed into or swallow subsequent posts.
+  const boardMessage: BoardMessageInput = {
+    role: "custom",
+    customType: SWARM_NOTIFICATION_TYPE,
+    content: "",
+    display: true,
+    timestamp: 1,
+    details: {
+      posts: [
+        {
+          id: 1,
+          from: "one",
+          to: ["coordinator"],
+          kind: "post",
+          message: "```ts\nunclosedFence()",
+          timestamp: 1,
+        },
+        {
+          id: 2,
+          from: "two",
+          to: ["coordinator"],
+          kind: "post",
+          message: "SECOND_POST_VISIBLE\n\n<!-- unclosed block comment",
+          timestamp: 2,
+        },
+        {
+          id: 3,
+          from: "three",
+          to: ["coordinator"],
+          kind: "post",
+          message: "THIRD_POST_VISIBLE",
+          timestamp: 3,
+        },
+      ],
+      workers: [{ name: "one", state: "waiting" }],
     },
-    { expanded: true, outputPad: 1 },
-    theme,
-  );
+  };
+  const boardOptions: BoardMessageOptions = {
+    expanded: true,
+    outputPad: 1,
+    keyText: () => "ctrl+o",
+    keyHint: (_a, label) => `ctrl+o ${label}`,
+  };
+  const boardCard = renderBoardNotification(boardMessage, boardOptions, theme);
   assert.ok(boardCard);
   const boardLines = boardCard.render(100).map((line) => stripVTControlCharacters(line).trimEnd());
   const firstHeaderIdx = boardLines.findIndex((line) => line.includes("#1 [one -> @coordinator]"));

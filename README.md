@@ -57,8 +57,8 @@ and [Development, Packaging, and Nightly Operations](docs/development.md).
 
 | Target | Version |
 | --- | --- |
-| Pi development target | `@earendil-works/pi-coding-agent@1.8.0` |
-| Verified Pi compatibility | Pi `1.8.0` — package discovery, extension loading, and representative tool execution |
+| Pi development target | `@earendil-works/pi-coding-agent@1.9.0` |
+| Verified Pi compatibility | Pi `1.9.0` — package discovery, extension loading, and representative tool execution |
 | Node.js minimum (`engines.node`) | `>=22.19.0` |
 | Default development runtime (`.node-version`) | Node `26.13.1` |
 | Verified Node.js runtimes | Node `22.19.0` and Node `26.13.1` on Linux |

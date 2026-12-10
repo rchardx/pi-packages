@@ -1,11 +1,13 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { join } from "node:path";
+import { readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { getPackageDir } from "@earendil-works/pi-coding-agent";
 import {
   bounded,
   CHILD_ENV,
+  type ChildConfig,
   DEADLINE_MS,
   type DeliveryAck,
   formatIncompleteReport,
@@ -16,9 +18,10 @@ import {
   MAX_REQUESTS,
   type MessageEnvelope,
   type ModelUsage,
+  type ParentToChildMessage,
   type Progress,
-  record,
   type Result,
+  record,
   STARTUP_MS,
   STOP_GRACE_MS,
   type Status,
@@ -26,6 +29,14 @@ import {
 
 const GROUP_POLL_MS = 20;
 const POST_KILL_POLLS = 10;
+
+function resolvePiCliPath(): string {
+  const packageDir = getPackageDir();
+  const manifest = JSON.parse(readFileSync(join(packageDir, "package.json"), "utf8")) as {
+    bin: { pi: string };
+  };
+  return resolve(packageDir, manifest.bin.pi);
+}
 
 export type CancelClaim =
   | { accepted: true; done: Promise<Result> }
@@ -58,9 +69,22 @@ export interface RunnerOptions {
 }
 
 export function startChild(launch: Launch, options: RunnerOptions = {}): Execution {
+  const childConfig: ChildConfig = {
+    id: launch.id ?? "child",
+    ...(launch.role !== undefined ? { role: launch.role } : {}),
+    ...(launch.instructions !== undefined ? { instructions: launch.instructions } : {}),
+    requiredTools: launch.requiredTools,
+    activeTools: launch.activeTools,
+    provider: launch.provider,
+    model: launch.model,
+    ...(launch.modelConfig !== undefined ? { modelConfig: launch.modelConfig } : {}),
+    maxRequests: launch.maxRequests ?? MAX_REQUESTS,
+    keepAlive: launch.keepAlive === true,
+    managed: launch.managed === true,
+  };
   const allowedTools = [...launch.requiredTools, ...launch.mcpTools];
   const args = options.args ?? [
-    join(getPackageDir(), "dist", "bundle", "cli.js"),
+    resolvePiCliPath(),
     "--mode",
     "json",
     "--no-session",
@@ -82,7 +106,7 @@ export function startChild(launch: Launch, options: RunnerOptions = {}): Executi
     cwd: launch.cwd,
     env: { ...process.env, ...launch.env, [CHILD_ENV]: "1" },
     stdio: ["pipe", "pipe", "pipe", "ipc"],
-    detached: process.platform !== "win32",
+    detached: true,
   });
   let readyResolve: () => void = () => {};
   let readyReject: (error: Error) => void = () => {};
@@ -118,14 +142,13 @@ export function startChild(launch: Launch, options: RunnerOptions = {}): Executi
   const kill = (signal: NodeJS.Signals) => {
     if (!child.pid) return;
     try {
-      if (process.platform === "win32") child.kill(signal);
-      else process.kill(-child.pid, signal);
+      process.kill(-child.pid, signal);
     } catch (error) {
       if (!record(error) || (error.code !== "ESRCH" && error.code !== "EPERM")) throw error;
     }
   };
   const isGroupAlive = (): boolean => {
-    if (!child.pid || process.platform === "win32") return false;
+    if (!child.pid) return false;
     try {
       process.kill(-child.pid, 0);
       return true;
@@ -171,7 +194,7 @@ export function startChild(launch: Launch, options: RunnerOptions = {}): Executi
     );
   };
   if (!launch.keepAlive) armDeadline();
-  const send = (message: object) => {
+  const send = (message: ParentToChildMessage) => {
     if (!child.connected) return;
     child.send(message, (error) => {
       if (error) stop("failed", "Child IPC delivery failed.");
@@ -204,20 +227,7 @@ export function startChild(launch: Launch, options: RunnerOptions = {}): Executi
     if (reason || exited) return;
     switch (message.type) {
       case "hello":
-        send({
-          type: "configure",
-          id: launch.id ?? "child",
-          role: launch.role,
-          instructions: launch.instructions,
-          requiredTools: launch.requiredTools,
-          activeTools: launch.activeTools,
-          provider: launch.provider,
-          model: launch.model,
-          modelConfig: launch.modelConfig,
-          maxRequests: launch.maxRequests ?? MAX_REQUESTS,
-          keepAlive: launch.keepAlive === true,
-          managed: launch.managed === true,
-        });
+        send({ type: "configure", config: childConfig });
         break;
       case "idle":
         if (launch.keepAlive && isResult(message.result)) {

@@ -11,10 +11,10 @@ import {
   CURSOR_MARKER,
   KeybindingsManager,
   setKeybindings,
-  Text,
   type Terminal,
-  TuiMainScreen,
+  Text,
   TUI_KEYBINDINGS,
+  TuiMainScreen,
   visibleWidth,
 } from "@earendil-works/pi-tui";
 import { Value } from "typebox/value";

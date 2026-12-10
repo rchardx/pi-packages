@@ -1,4 +1,4 @@
-import { type WaitOutcome, Waitable } from "./inbox.ts";
+import { Waitable, type WaitOutcome } from "./inbox.ts";
 import { MAX_INBOX_MESSAGES, MAX_ROOT_WAIT_SECONDS } from "./protocol.ts";
 
 /** A session message the root agent has not been shown yet. */

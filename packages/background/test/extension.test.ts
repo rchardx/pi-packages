@@ -5,24 +5,114 @@ import { syncBuiltinESMExports } from "node:module";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test, type TestContext } from "node:test";
+import { type TestContext, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
-  createAgentSession,
+  type BeforeAgentStartEvent,
+  createAgentSessionFromServices,
+  createAgentSessionRuntime,
+  createAgentSessionServices,
   createCodemodeExtension,
-  DefaultResourceLoader,
+  type ExtensionContext,
   type ExtensionFactory,
+  type ExtensionToolContext,
+  type ExtensionUIContext,
   ModelRuntime,
   SessionManager,
   SettingsManager,
+  type Theme,
 } from "@earendil-works/pi-coding-agent";
 import { Check } from "typebox/value";
 import { MAX_JOBS } from "../src/jobs.ts";
 
 const packagePath = fileURLToPath(new URL("../", import.meta.url));
+const ENV_KEYS = ["HOME", "USERPROFILE", "PI_OFFLINE", "PI_CODING_AGENT_DIR"] as const;
 
 function nodeScript(script: string): string {
   return `${JSON.stringify(process.execPath)} -e ${JSON.stringify(script)}`;
+}
+
+/** Loopback provider with no listener: harness turns (prompt probes, job notifications) run on
+ * this explicit model and never reach a hosted API through ambient provider keys. */
+const OFFLINE_MODELS = JSON.stringify({
+  providers: {
+    offline: {
+      baseUrl: "http://127.0.0.1:9/v1",
+      api: "openai-completions",
+      apiKey: "offline",
+      models: [
+        {
+          id: "probe",
+          name: "Probe",
+          reasoning: false,
+          input: ["text"],
+          contextWindow: 8192,
+          maxTokens: 256,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+        },
+      ],
+    },
+  },
+});
+
+function isolatePiEnv(t: TestContext, directory: string): void {
+  const previous = new Map<string, string | undefined>(
+    ENV_KEYS.map((key) => [key, process.env[key]]),
+  );
+  process.env.HOME = directory;
+  process.env.USERPROFILE = directory;
+  process.env.PI_OFFLINE = "1";
+  process.env.PI_CODING_AGENT_DIR = directory;
+  t.after(() => {
+    for (const [key, value] of previous) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+}
+
+function createUIContext(overrides: Partial<ExtensionUIContext> = {}): ExtensionUIContext {
+  return {
+    select: async () => undefined,
+    confirm: async () => false,
+    input: async () => undefined,
+    notify: () => {},
+    onTerminalInput: () => () => {},
+    setStatus: () => {},
+    setWorkingMessage: () => {},
+    setWorkingVisible: () => {},
+    setWorkingIndicator: () => {},
+    setHiddenThinkingLabel: () => {},
+    setWidget: () => {},
+    setFooter: () => {},
+    setHeader: () => {},
+    setTitle: () => {},
+    custom: async () => undefined as never,
+    pasteToEditor: () => {},
+    setEditorText: () => {},
+    getEditorText: () => "",
+    editor: async () => undefined,
+    addAutocompleteProvider: () => {},
+    setEditorComponent: () => {},
+    getEditorComponent: () => undefined,
+    theme: {} as Theme,
+    getAllThemes: () => [],
+    getTheme: () => undefined,
+    setTheme: () => ({ success: false, error: "UI not available" }),
+    getToolsExpanded: () => false,
+    setToolsExpanded: () => {},
+    ...overrides,
+  };
+}
+
+function toToolContext(ctx: ExtensionContext): ExtensionToolContext {
+  return {
+    ...ctx,
+    tools: [],
+    executeTool: async () => {
+      throw new Error("Nested tool execution unused in direct tool harness");
+    },
+  };
 }
 
 async function createTestSession(
@@ -31,6 +121,7 @@ async function createTestSession(
     directory?: string;
     extensionFactories?: ExtensionFactory[];
     mode?: "tui" | "rpc" | "print" | "json";
+    onStatus?: (key: string, text: string | undefined) => void;
     sessionManager?: SessionManager;
     settings?: { shellCommandPrefix?: string; shellPath?: string };
     tools?: string[];
@@ -41,45 +132,70 @@ async function createTestSession(
   if (!options.directory) {
     t.after(() => rm(directory, { recursive: true, force: true }));
   }
+  isolatePiEnv(t, directory);
+  await writeFile(join(directory, "models.json"), OFFLINE_MODELS);
 
-  const settingsManager = SettingsManager.inMemory(options.settings ?? {});
-  const loader = new DefaultResourceLoader({
-    cwd: directory,
-    agentDir: directory,
-    settingsManager,
-    additionalExtensionPaths: [packagePath],
-    ...(options.extensionFactories ? { extensionFactories: options.extensionFactories } : {}),
-    noExtensions: true,
-    noSkills: true,
-    noPromptTemplates: true,
-    noThemes: true,
-    noContextFiles: true,
-  });
-  await loader.reload();
-  assert.deepEqual(loader.getExtensions().errors, []);
+  let boundCtx: ExtensionContext | undefined;
+  const runtime = await createAgentSessionRuntime(
+    async ({ cwd, agentDir, sessionManager, sessionStartEvent }) => {
+      const settingsManager = SettingsManager.inMemory(options.settings ?? {});
+      const modelRuntime = await ModelRuntime.create({
+        authPath: join(agentDir, "auth.json"),
+        modelsPath: join(agentDir, "models.json"),
+        modelsStorePath: join(agentDir, "catalog.json"),
+        refreshOnCreate: false,
+        allowModelNetwork: false,
+      });
+      const model = modelRuntime.getModel("offline", "probe");
+      assert.ok(model);
+      const services = await createAgentSessionServices({
+        cwd,
+        agentDir,
+        settingsManager,
+        modelRuntime,
+        resourceLoaderOptions: {
+          additionalExtensionPaths: [packagePath],
+          extensionFactories: [
+            ...(options.extensionFactories ?? []),
+            (pi) => {
+              pi.on("session_start", (_event, ctx) => {
+                boundCtx = ctx;
+              });
+            },
+          ],
+          noExtensions: true,
+          noSkills: true,
+          noPromptTemplates: true,
+          noThemes: true,
+          noContextFiles: true,
+        },
+      });
+      const created = await createAgentSessionFromServices({
+        services,
+        sessionManager,
+        model,
+        ...(sessionStartEvent ? { sessionStartEvent } : {}),
+        ...(options.tools ? { tools: options.tools } : {}),
+      });
+      return { ...created, services, diagnostics: services.diagnostics };
+    },
+    {
+      cwd: directory,
+      agentDir: directory,
+      sessionManager: options.sessionManager ?? SessionManager.inMemory(directory),
+    },
+  );
+  let disposing: Promise<void> | undefined;
+  const dispose = () => {
+    disposing ??= runtime.dispose();
+    return disposing;
+  };
+  t.after(dispose);
 
-  const modelRuntime = await ModelRuntime.create({
-    authPath: join(directory, "auth.json"),
-    modelsPath: join(directory, "models.json"),
-    modelsStorePath: join(directory, "catalog.json"),
-    refreshOnCreate: false,
-    allowModelNetwork: false,
-  });
-  const { session } = await createAgentSession({
-    cwd: directory,
-    agentDir: directory,
-    resourceLoader: loader,
-    modelRuntime,
-    settingsManager,
-    sessionManager: options.sessionManager ?? SessionManager.inMemory(directory),
-    ...(options.tools ? { tools: options.tools } : {}),
-  });
-  t.after(async () => {
-    await session.abort();
-    await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
-    session.dispose();
-  });
+  assert.deepEqual(runtime.diagnostics, []);
+  assert.deepEqual(runtime.services.resourceLoader.getExtensions().errors, []);
 
+  const session = runtime.session;
   const notices: string[] = [];
   const notifications: Array<{
     message: string;
@@ -87,32 +203,50 @@ async function createTestSession(
   }> = [];
   const statuses = new Map<string, string>();
   const statusUpdates: Array<{ key: string; text: string | undefined }> = [];
-  await session.bindExtensions({
-    mode: options.mode ?? "tui",
-    uiContext: {
-      ...session.extensionRunner.createContext().ui,
-      notify: (message, type) => {
-        notices.push(message);
-        notifications.push({ message, type });
-      },
-      setStatus: (key, text) => {
-        statusUpdates.push({ key, text });
-        if (text === undefined) statuses.delete(key);
-        else statuses.set(key, text);
-      },
+  const uiContext = createUIContext({
+    notify: (message, type) => {
+      notices.push(message);
+      notifications.push({ message, type });
+    },
+    setStatus: (key, text) => {
+      statusUpdates.push({ key, text });
+      if (text === undefined) statuses.delete(key);
+      else statuses.set(key, text);
+      options.onStatus?.(key, text);
     },
   });
+  await session.bindExtensions({
+    mode: options.mode ?? "tui",
+    uiContext,
+  });
 
-  const bashTool = session.agent.state.tools.find((candidate) => candidate.name === "bash");
-  const cancelTool = session.agent.state.tools.find(
-    (candidate) => candidate.name === "bash_cancel",
-  );
-  assert.ok(bashTool);
+  const requireContext = () => {
+    assert.ok(boundCtx, "Expected bound ExtensionContext");
+    return toToolContext(boundCtx);
+  };
+  const bashDefinition = session.getToolDefinition("bash");
+  assert.ok(bashDefinition);
+  const cancelDefinition = session.getToolDefinition("bash_cancel");
+
+  const executeBash = (
+    toolCallId: string,
+    params: { command: string; timeout?: number; background?: boolean },
+    signal?: AbortSignal,
+  ) => bashDefinition.execute(toolCallId, params, signal, undefined, requireContext());
+
+  const executeCancel = (toolCallId: string, params: { job_id: string }, signal?: AbortSignal) => {
+    assert.ok(cancelDefinition, "Expected bash_cancel tool definition");
+    return cancelDefinition.execute(toolCallId, params, signal, undefined, requireContext());
+  };
+
   return {
+    runtime,
+    dispose,
     session,
     directory,
-    bashTool,
-    cancelTool,
+    uiContext,
+    executeBash,
+    executeCancel,
     notices,
     notifications,
     statuses,
@@ -158,25 +292,27 @@ function notificationMessages(session: { messages: unknown }) {
 }
 
 test("foreground execution delegates directly to built-in bash without touching background state", async (t) => {
-  const { session, bashTool, statuses, statusUpdates } = await createTestSession(t, {
+  const { session, executeBash, statuses, statusUpdates } = await createTestSession(t, {
     settings: { shellCommandPrefix: "export PI_BG_PREFIX=from-prefix" },
     tools: ["bash"],
   });
+  const bashInfo = session.getAllTools().find((tool) => tool.name === "bash");
+  assert.ok(bashInfo?.outputSchema);
   assert.match(
-    bashTool.description,
+    bashInfo.description,
     /With background: true \(tui\/rpc modes only\), returns a job_id immediately/u,
   );
   assert.match(session.systemPrompt, /Do not poll background jobs or launch duplicate copies/u);
 
   const updatesBefore = statusUpdates.length;
-  const fg = await bashTool.execute("fg-1", { command: 'printf "%s" "$PI_BG_PREFIX"' });
+  const fg = await executeBash("fg-1", { command: 'printf "%s" "$PI_BG_PREFIX"' });
   assert.equal(textOf(fg), "from-prefix");
-  assert.ok(bashTool.outputSchema && Check(bashTool.outputSchema, fg.structuredContent));
+  assert.ok(Check(bashInfo.outputSchema, fg.structuredContent));
   assert.equal(statusUpdates.length, updatesBefore);
   assert.equal(statuses.has("background"), false);
 
   await assert.rejects(
-    bashTool.execute("fg-timeout", {
+    executeBash("fg-timeout", {
       command: nodeScript("setTimeout(() => {}, 30000)"),
       timeout: 0.15,
     }),
@@ -189,28 +325,34 @@ test("foreground execution delegates directly to built-in bash without touching 
   const customShell = join(shellDir, "custom.sh");
   await writeFile(customShell, "#!/bin/sh\necho custom-shell-used\n");
   await chmod(customShell, 0o755);
-  const { bashTool: customBash } = await createTestSession(t, {
+  const { executeBash: customBash } = await createTestSession(t, {
     settings: { shellPath: customShell },
   });
-  const customRes = await customBash.execute("fg-shell", { command: "ignored" });
+  const customRes = await customBash("fg-shell", { command: "ignored" });
   assert.equal(textOf(customRes).trim(), "custom-shell-used");
 });
 
 test("background: true survives Esc, retains bounded output tail, honors timeout, and enforces MAX_JOBS", async (t) => {
-  const { session, bashTool, statuses } = await createTestSession(t, {
+  let onShutdownStatusClear: (() => void) | undefined;
+  const { dispose, session, executeBash, statuses } = await createTestSession(t, {
+    onStatus: (key, text) => {
+      if (key === "background" && text === undefined) onShutdownStatusClear?.();
+    },
     settings: { shellCommandPrefix: "export PI_BG_ENV=bg-ok" },
   });
+  const bashInfo = session.getAllTools().find((tool) => tool.name === "bash");
+  assert.ok(bashInfo?.outputSchema);
 
   // 1. Invalid timeout rejects synchronously without registering a job.
   await assert.rejects(
-    bashTool.execute("bg-bad-timeout", { command: "true", background: true, timeout: -1 }),
+    executeBash("bg-bad-timeout", { command: "true", background: true, timeout: -1 }),
     /Invalid timeout/u,
   );
   assert.equal(statuses.has("background"), false);
 
   // 2. Explicit background job survives turn Esc and retains tail across > 64 KiB output.
   const turnSignal = new AbortController();
-  const started = await bashTool.execute(
+  const started = await executeBash(
     "bg-1",
     {
       command: nodeScript(
@@ -224,7 +366,7 @@ test("background: true survives Esc, retains bounded output tail, honors timeout
   turnSignal.abort();
 
   const jobId = (started.structuredContent as { job_id: string }).job_id;
-  assert.ok(bashTool.outputSchema && Check(bashTool.outputSchema, started.structuredContent));
+  assert.ok(Check(bashInfo.outputSchema, started.structuredContent));
   const note = await waitFor(() =>
     notificationMessages(session).find((msg) => msg.content.includes(jobId)),
   );
@@ -232,7 +374,7 @@ test("background: true survives Esc, retains bounded output tail, honors timeout
   assert.equal(statuses.has("background"), false);
 
   // 3. Background job with explicit timeout notifies on deadline expiration.
-  const timed = await bashTool.execute("bg-timeout", {
+  const timed = await executeBash("bg-timeout", {
     command: nodeScript('console.log("before-deadline"); setTimeout(() => {}, 30000)'),
     background: true,
     timeout: 0.2,
@@ -244,10 +386,10 @@ test("background: true survives Esc, retains bounded output tail, honors timeout
   assert.match(timedNote.content, /timed out after 0\.2s/u);
   assert.match(timedNote.content, /before-deadline/u);
 
-  // 4. MAX_JOBS cap (16) enforced across concurrent background jobs; session_shutdown reaps all.
+  // 4. MAX_JOBS cap (16) enforced across concurrent background jobs; runtime.dispose() reaps all on session_shutdown.
   const batch = await Promise.all(
     Array.from({ length: MAX_JOBS }, (_, idx) =>
-      bashTool.execute(`bg-cap-${idx}`, {
+      executeBash(`bg-cap-${idx}`, {
         command: nodeScript("setTimeout(() => {}, 30000)"),
         background: true,
       }),
@@ -256,15 +398,19 @@ test("background: true survives Esc, retains bounded output tail, honors timeout
   assert.equal(batch.length, MAX_JOBS);
   assert.equal(statuses.get("background"), `background: ${MAX_JOBS} running`);
   await assert.rejects(
-    bashTool.execute("bg-over", {
+    executeBash("bg-over", {
       command: nodeScript("setTimeout(() => {}, 30000)"),
       background: true,
     }),
     new RegExp(`max ${MAX_JOBS}`, "u"),
   );
-  const shuttingDown = session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
+  const statusCleared = new Promise<void>((resolve) => {
+    onShutdownStatusClear = resolve;
+  });
+  const shuttingDown = dispose();
+  await statusCleared;
   await assert.rejects(
-    bashTool.execute("bg-during-shutdown", {
+    executeBash("bg-during-shutdown", {
       command: nodeScript("setTimeout(() => {}, 30000)"),
       background: true,
     }),
@@ -272,24 +418,21 @@ test("background: true survives Esc, retains bounded output tail, honors timeout
   );
   await shuttingDown;
   assert.equal(statuses.has("background"), false);
-  await assert.rejects(
-    bashTool.execute("bg-after-shutdown", {
-      command: "true",
-      background: true,
-    }),
-    /session is shutting down/u,
-  );
 });
 
 test("/background slash command, completions, session rebinds, and bash_cancel manage running jobs cleanly", async (t) => {
-  const { session, bashTool, cancelTool, notices, notifications, statuses } =
+  const { session, uiContext, executeBash, executeCancel, notices, notifications, statuses } =
     await createTestSession(t, { mode: "tui" });
-  assert.ok(cancelTool);
+  const cancelInfo = session.getAllTools().find((tool) => tool.name === "bash_cancel");
+  assert.ok(cancelInfo?.outputSchema);
 
   await session.prompt("/background");
   assert.deepEqual(notices, ["No background jobs running."]);
 
-  const commandDef = session.extensionRunner.getCommand("background");
+  const commandDef = session.resourceLoader
+    .getExtensions()
+    .extensions.flatMap((ext) => [...ext.commands.values()])
+    .find((cmd) => cmd.name === "background");
   assert.ok(commandDef?.getArgumentCompletions);
   assert.equal(await commandDef.getArgumentCompletions("s"), null);
 
@@ -324,13 +467,13 @@ test("/background slash command, completions, session rebinds, and bash_cancel m
     syncBuiltinESMExports();
   });
 
-  const srv = await bashTool.execute("srv", {
+  const srv = await executeBash("srv", {
     command: nodeScript(
       `const http = require('node:http'); http.createServer((_q, r) => r.end('ok')).listen(${port}, '127.0.0.1', () => console.log('listening:${port}'));`,
     ),
     background: true,
   });
-  const keep = await bashTool.execute("keep", {
+  const keep = await executeBash("keep", {
     command: `${nodeScript("setTimeout(() => {}, 30000)")} # \u001B[31mstyled-note\u001B[0m`,
     background: true,
   });
@@ -365,12 +508,12 @@ test("/background slash command, completions, session rebinds, and bash_cancel m
 
   // Re-binding extensions on the same AgentSession preserves active jobs across bash_cancel and /background stop.
   statuses.clear();
-  await session.bindExtensions({ mode: "rpc" });
+  await session.bindExtensions({ mode: "rpc", uiContext });
   assert.equal(statuses.get("background"), "background: 2 running");
 
   // Cancel TCP server via bash_cancel, assert captured output tail, and immediately rebind the port.
-  const cancelled = await cancelTool.execute("c-srv", { job_id: ` ${srvId} ` });
-  assert.ok(cancelTool.outputSchema && Check(cancelTool.outputSchema, cancelled.structuredContent));
+  const cancelled = await executeCancel("c-srv", { job_id: ` ${srvId} ` });
+  assert.ok(Check(cancelInfo.outputSchema, cancelled.structuredContent));
   assert.equal((cancelled.structuredContent as { output: string }).output, `listening:${port}`);
   assert.match(textOf(cancelled), new RegExp(`Last output:\\nlistening:${port}$`, "u"));
   assert.equal(statuses.get("background"), "background: 1 running");
@@ -389,10 +532,7 @@ test("/background slash command, completions, session rebinds, and bash_cancel m
     await session.prompt(badCmd);
     assert.equal(notifications.at(-1)?.type, "error");
   }
-  await assert.rejects(
-    cancelTool.execute("c-blank", { job_id: "  " }),
-    /No running background job/u,
-  );
+  await assert.rejects(executeCancel("c-blank", { job_id: "  " }), /No running background job/u);
 
   await session.prompt(`/background stop ${keepId}`);
   assert.equal(statuses.has("background"), false);
@@ -412,17 +552,21 @@ test("headless modes hide bash_cancel, preserve persisted selection, and qualify
     mode: "tui",
     sessionManager: initialManager,
   });
-  assert.ok(tui1.session.getActiveToolNames().includes("bash_cancel"));
+  const tui1Active = new Set(tui1.session.getActiveToolNames());
+  assert.ok(tui1Active.has("bash_cancel"));
   assert.match(tui1.session.systemPrompt, /- bash_cancel:/u);
 
   initialManager.appendMessage({
     role: "system",
     content: tui1.session.systemPrompt,
-    toolsAdded: tui1.session.agent.state.tools.map((tool) => ({
-      name: tool.name,
-      description: tool.description,
-      parameters: tool.parameters,
-    })),
+    toolsAdded: tui1.session
+      .getAllTools()
+      .filter((tool) => tui1Active.has(tool.name))
+      .map((tool) => ({
+        name: tool.name,
+        description: tool.description,
+        parameters: tool.parameters,
+      })),
     timestamp: Date.now(),
   });
   initialManager.appendMessage({
@@ -447,7 +591,7 @@ test("headless modes hide bash_cancel, preserve persisted selection, and qualify
       /in print\/json modes, run commands in the foreground with timeout/u,
     );
 
-    const activeBash = headless.session.agent.state.tools.find((tool) => tool.name === "bash");
+    const activeBash = headless.session.getAllTools().find((tool) => tool.name === "bash");
     assert.match(
       activeBash?.description ?? "",
       /With background: true \(tui\/rpc modes only\), returns a job_id immediately/u,
@@ -458,12 +602,11 @@ test("headless modes hide bash_cancel, preserve persisted selection, and qualify
     assert.match(bgParam ?? "", /\(tui\/rpc modes only\)/u);
 
     await assert.rejects(
-      headless.bashTool.execute(`bg-${mode}`, { command: "true", background: true }),
+      headless.executeBash(`bg-${mode}`, { command: "true", background: true }),
       new RegExp(`unavailable in ${mode} mode`, "u"),
     );
-    assert.ok(headless.cancelTool);
     await assert.rejects(
-      headless.cancelTool.execute(`cancel-${mode}`, { job_id: "bg_00000000" }),
+      headless.executeCancel(`cancel-${mode}`, { job_id: "bg_00000000" }),
       new RegExp(`unavailable in ${mode} mode`, "u"),
     );
     reopened.appendMessage({
@@ -479,27 +622,35 @@ test("headless modes hide bash_cancel, preserve persisted selection, and qualify
     extensionFactories: [createCodemodeExtension({ mode: "on" })],
     tools: ["bash", "codemode"],
   });
-  const codemodeOnBash = codemodeOn.session.agent.state.tools.find((tool) => tool.name === "bash");
+  const codemodeOnBash = codemodeOn.session.state.tools.find((tool) => tool.name === "bash");
   assert.match(
     codemodeOnBash?.description ?? "",
-    /With background: true \(tui\/rpc modes only\), returns a job_id immediately/u,
+    /With background: true \(tui\/rpc modes only\), returns a job_id immediately[\s\S]*Codemode: `tools\.bash\(args\)` resolves to/u,
   );
 
+  let codemodeSection: string | undefined;
   const codemodeOnly = await createTestSession(t, {
     mode: "print",
-    extensionFactories: [createCodemodeExtension({ mode: "only" })],
+    extensionFactories: [
+      createCodemodeExtension({ mode: "only" }),
+      (pi) => {
+        pi.on("before_agent_start", (event: BeforeAgentStartEvent) => {
+          codemodeSection = event.systemPromptOptions.sections.codemode;
+        });
+      },
+    ],
     tools: ["bash", "bash_cancel", "codemode"],
   });
-  const codemodeTool = codemodeOnly.session.agent.state.tools.find(
-    (tool) => tool.name === "codemode",
+  await codemodeOnly.session.sendCustomMessage(
+    { customType: "codemode-probe", content: "probe", display: false },
+    { triggerTurn: true },
   );
-  const codemodeDesc = codemodeTool?.description ?? "";
   assert.match(
-    codemodeDesc,
+    codemodeSection ?? "",
     /### `bash`[\s\S]*?With background: true \(tui\/rpc modes only\), returns a job_id immediately/u,
   );
   assert.match(
-    codemodeDesc,
+    codemodeSection ?? "",
     /### `bash_cancel`[\s\S]*?Stop a running background bash job owned by this session \(tui\/rpc modes only\)/u,
   );
 
