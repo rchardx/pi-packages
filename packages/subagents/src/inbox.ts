@@ -1,7 +1,7 @@
 import { Type } from "typebox";
-import { formatDuration } from "./notify.ts";
 import {
   DEFAULT_WAIT_SECONDS,
+  formatDuration,
   MAX_INBOX_MESSAGES,
   MAX_WAIT_SECONDS,
   type RunningAgent,

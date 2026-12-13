@@ -153,12 +153,15 @@ Children run headless, where messages steer directly into their active run.
   provider/virtual-model registrations, API-key overrides, custom flags, and
   in-memory settings mutations are not copied.
 - **Model, tools, and MCP:** children inherit the parent's model, thinking
-  level, and selected tools unless overridden by a `role` (indirectly callable
-  `deferred`/`codemode` tools stay callable without expanding direct
-  declarations). When a child's selection includes neither MCP tools nor tools
-  that reach other tools, it starts with `--no-mcp`; otherwise it connects its
-  own MCP servers asynchronously (connection failures surface on tool calls, not
-  launch). See
+  level, and selected tools unless overridden by a `role` (inherited and
+  `+name`/`-name` modifier launches keep indirectly callable
+  `deferred`/`codemode` tools and still-connecting pending namespaces callable
+  without expanding direct declarations, whereas plain `tools` lists select only
+  the named tools). When a child's selection includes neither MCP tools nor
+  tools that reach other tools (or a plain `tools` list names no MCP tool), it
+  starts with `--no-mcp`; otherwise it connects its own MCP servers
+  asynchronously without blocking on slower pending namespaces (connection
+  failures surface on tool calls, not launch). See
   [Pi's MCP documentation](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/mcp.md).
 - **Usage attribution and privacy:** assistant response usage and
   model-attributed child `UsageEntry` records stream over IPC into
@@ -192,7 +195,7 @@ invalid or unreadable file fails launch before starting a child.
     "reviewer": {
       "description": "Independent code review.",
       "provider": "openai",
-      "model": "gpt-6.2-astra",
+      "model": "gpt-6.3-astra",
       "thinking": "medium",
       "maxRequests": 16,
       "deadlineSeconds": 300
@@ -217,7 +220,7 @@ launch. Each role object supports:
 | `description` | Optional single-line summary (`<=512` bytes) shown to the parent model. |
 | `provider`, `model` | Optional model override; must be specified together with configured Pi auth. |
 | `thinking` | Optional thinking level (`off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`). |
-| `tools` | Optional tool list following Pi's `--tools` rules: plain names replace the selection (`[]` disables all; include/omit `subagent_send`/`subagent_wait` explicitly), or `+name`/`-name` entries modify the inherited set. Cannot mix plain and modifier entries, use `*`, or enable parent-blocked or root management tools. |
+| `tools` | Optional tool list following Pi's `--tools` rules: plain names replace the selection with only the named tools (`[]` disables all; starts with `--no-mcp` unless an MCP tool is named; include/omit `subagent_send`/`subagent_wait` explicitly), or `+name`/`-name` entries modify the inherited set (preserving indirect and pending namespaces). Cannot mix plain and modifier entries, use `*`, or enable parent-blocked or root management tools. |
 | `instructions` | Optional role prompt (`<=16 KiB` UTF-8) appended separately from `task`. |
 | `maxRequests` | Optional per-child override of top-level `maxRequests`. |
 | `deadlineSeconds` | Optional per-child override of top-level `deadlineSeconds`. |

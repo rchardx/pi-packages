@@ -30,10 +30,10 @@ import {
   formatPartialProgress,
   MESSAGE_TYPE,
   NOTIFICATION_TYPE,
-  oneLine,
   renderMessageNotification,
   renderNotification,
   sanitizeDisplayText,
+  singleLine,
   summarizeToolCall,
 } from "../src/notify.ts";
 import {
@@ -42,6 +42,7 @@ import {
   DEADLINE_MS,
   type DeliveryAck,
   formatIncompleteReport,
+  isPersistentHostMode,
   isProgress,
   isToolReachable,
   type Launch,
@@ -167,6 +168,8 @@ test("parentOptions forwards explicit extensions, restrictions, and prompt files
       [
         "--agent-dir",
         "-ne",
+        "--agent-dir=/tmp/ignored-agent",
+        "-nbt",
         "-ns",
         "-nc",
         "-xt",
@@ -179,11 +182,27 @@ test("parentOptions forwards explicit extensions, restrictions, and prompt files
       process.cwd(),
     ),
     {
+      excludeTools: ["mcp__*", "write"],
       extensions: [],
-      flags: ["--no-skills", "--no-context-files", "--exclude-tools", "mcp__*,write"],
+      flags: ["--no-builtin-tools", "--no-skills", "--no-context-files"],
       noExtensions: false,
       noMcp: false,
     },
+  );
+
+  assert.equal(parentOptions([], process.cwd()).allowedTools, undefined);
+  assert.equal(parentOptions(["--tools", "-write"], process.cwd()).allowedTools, undefined);
+  assert.equal(parentOptions(["--no-builtin-tools"], process.cwd()).allowedTools, undefined);
+  assert.deepEqual(parentOptions(["--no-tools"], process.cwd()).allowedTools, []);
+  assert.deepEqual(
+    parentOptions(["--no-tools", "--tools", "+read,+codemode,-read,+lab__read"], process.cwd())
+      .allowedTools,
+    ["codemode", "lab__read"],
+  );
+  assert.deepEqual(
+    parentOptions(["--tools", "subagent,codemode,mcp__fixture__ping,lab__read"], process.cwd())
+      .allowedTools,
+    ["subagent", "codemode", "mcp__fixture__ping", "lab__read"],
   );
 
   const dir = await mkdtemp(join(tmpdir(), "pi-subagents-cli-"));
@@ -374,9 +393,14 @@ test("isToolReachable, childInstructions, sanitizers, completions, and notificat
   ]);
   assert.equal(completeSubagentArgs("unknown ", running, 13_000), null);
 
+  assert.equal(isPersistentHostMode("tui"), true);
+  assert.equal(isPersistentHostMode("rpc"), true);
+  assert.equal(isPersistentHostMode("print"), false);
+  assert.equal(isPersistentHostMode("json"), false);
+
   // Codepoint-safe truncation and terminal escape stripping.
   assert.equal(sanitizeDisplayText(`${ESC}[31mred${ESC}[0m\r\nnext\u0007`), "red\nnext");
-  const emojiSummary = oneLine(`Task ${"🚀".repeat(20)}`, 10);
+  const emojiSummary = singleLine(`Task ${"🚀".repeat(20)}`, 10);
   assert.equal([...emojiSummary].length, 10);
   assert.equal(/\p{Cs}/u.test(emojiSummary), false);
   assert.equal(formatDuration(259_200_000), "72h0m");
@@ -669,7 +693,6 @@ test("Tasks unifies ordinary and managed concurrency while isolating ordinary su
     extensions: [],
     activeTools: ["read"],
     requiredTools: ["read"],
-    mcpTools: [],
     task: "Task",
   };
   const completed: Result = { status: "completed", report: "done", requests: 1, tokens: 10 };

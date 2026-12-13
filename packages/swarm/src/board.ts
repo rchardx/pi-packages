@@ -1,15 +1,16 @@
 import type { ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 import {
+  boundedUtf8,
   MAX_MESSAGE_BYTES,
   type ManagedChildHandle,
   type Result,
   record,
   type SubagentHostBridge,
+  singleLine,
 } from "@rchardx/pi-subagents/protocol";
 import {
   type BoardPost,
   type BoardUpdateDetails,
-  boundedUtf8,
   MAX_AUTONOMOUS_POSTS,
   MAX_BOARD_POSTS,
   MAX_BRIEF_BYTES,
@@ -24,7 +25,6 @@ import {
   SWARM_TOOL_NAME,
   SWARM_WORKER_ENV,
   type SwarmPostOutput,
-  singleLine,
   validateWorkerName,
   type WorkerSnapshot,
   type WorkerState,
@@ -251,12 +251,11 @@ export class SwarmBoard {
       startupDone,
     };
     this.workers.set(name, worker);
-    this.autonomousPosts = 0;
-    this.peerWakePaused = false;
 
     const briefPost = this.appendPost("coordinator", [name], "brief", brief);
     const initialTask = this.buildInitialWorkerTask(name, briefPost);
     worker.lastDeliveredPostId = briefPost.id;
+    this.resumeCoordinatorBudget();
     this.options.onUpdate();
 
     try {
@@ -323,9 +322,8 @@ export class SwarmBoard {
     if (this.closed) throw new Error("The owning session has ended.");
     const message = this.validatePostBody(rawMessage);
     const to = this.resolveTargets("coordinator", rawTo);
-    this.autonomousPosts = 0;
-    this.peerWakePaused = false;
     const post = this.appendPost("coordinator", to, "post", message);
+    this.resumeCoordinatorBudget();
     for (const target of to) {
       const worker = this.workers.get(target);
       if (worker && isLiveWorker(worker)) {
@@ -397,27 +395,27 @@ export class SwarmBoard {
     this.options.onUpdate();
   }
 
-  hasPendingCoordinatorUpdate(): boolean {
-    return !this.closed && this.coordinatorWakePending && this.hasUnseenForCoordinator();
+  hasPendingCoordinatorUpdate(options?: { requireWake?: boolean }): boolean {
+    if (this.closed) return false;
+    if ((options?.requireWake ?? true) && !this.coordinatorWakePending) return false;
+    return this.hasUnseenForCoordinator();
   }
 
-  takePendingCoordinatorUpdate():
+  takePendingCoordinatorUpdate(options?: { requireWake?: boolean }):
     | {
         customType: string;
         content: string;
         details: BoardUpdateDetails;
       }
     | undefined {
-    if (!this.hasPendingCoordinatorUpdate()) {
-      this.coordinatorWakePending = false;
+    const requireWake = options?.requireWake ?? true;
+    if (!this.hasPendingCoordinatorUpdate({ requireWake })) {
+      if (!this.hasUnseenForCoordinator()) {
+        this.coordinatorWakePending = false;
+      }
       return undefined;
     }
-    const unseen = this.posts.filter(
-      (post) => post.id > this.coordinatorLastSeenId && post.from !== "coordinator",
-    );
-    const latestId = this.posts.at(-1)?.id ?? this.coordinatorLastSeenId;
-    this.coordinatorLastSeenId = Math.max(this.coordinatorLastSeenId, latestId);
-    this.coordinatorWakePending = false;
+    const unseen = this.consumeUnseenForCoordinator();
     if (unseen.length === 0) return undefined;
 
     const workers = this.snapshots().map(({ name, role, state }) => ({
@@ -438,6 +436,44 @@ export class SwarmBoard {
       content: lines.join("\n\n"),
       details: { posts: unseen, workers },
     };
+  }
+
+  consumeStatus(now = Date.now()): {
+    workers: WorkerSnapshot[];
+    posts: BoardPost[];
+    text: string;
+  } {
+    const workers = this.snapshots(now);
+    const posts = this.recentPosts();
+    const unseen = this.closed ? [] : this.consumeUnseenForCoordinator();
+    const base = formatStatusReport(workers, posts);
+    const text =
+      unseen.length === 0
+        ? base
+        : `${base}\n\nUnseen board posts:\n\n${unseen.map(formatPostBlock).join("\n\n")}`;
+    return { workers, posts, text };
+  }
+
+  private consumeUnseenForCoordinator(): BoardPost[] {
+    const unseen = this.posts.filter(
+      (post) => post.id > this.coordinatorLastSeenId && post.from !== "coordinator",
+    );
+    const latestId = this.posts.at(-1)?.id ?? this.coordinatorLastSeenId;
+    this.coordinatorLastSeenId = Math.max(this.coordinatorLastSeenId, latestId);
+    this.coordinatorWakePending = false;
+    return unseen;
+  }
+
+  private resumeCoordinatorBudget(): void {
+    const wasPaused = this.peerWakePaused;
+    this.autonomousPosts = 0;
+    this.peerWakePaused = false;
+    if (!wasPaused) return;
+    for (const worker of this.workers.values()) {
+      if (isLiveWorker(worker) && (worker.pendingWake || this.hasUnseenTargetedPosts(worker))) {
+        void this.flushToWorker(worker);
+      }
+    }
   }
 
   private validatePostBody(rawMessage: string | undefined): string {
@@ -465,6 +501,9 @@ export class SwarmBoard {
     this.posts.push(post);
     if (this.posts.length > MAX_BOARD_POSTS) {
       this.posts.shift();
+    }
+    if (from === "coordinator" && this.coordinatorLastSeenId === post.id - 1) {
+      this.coordinatorLastSeenId = post.id;
     }
     return post;
   }

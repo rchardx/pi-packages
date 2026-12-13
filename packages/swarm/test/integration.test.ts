@@ -385,6 +385,7 @@ async function createHostSession(
 
 test("end-to-end swarm collaboration: @mention routing, warm waiting reuse, role tools, and usage attribution", async (t: TestContext) => {
   let parserToolsOnFirstTurn: string[] | undefined;
+  let validatorToolsOnFirstTurn: string[] | undefined;
   let coordinatorToolsWhenSwarmActive: string[] | undefined;
   let coordinatorFirstSwarmText: string | undefined;
   let parserSecondCycleMessages: Record<string, unknown>[] | undefined;
@@ -434,6 +435,7 @@ test("end-to-end swarm collaboration: @mention routing, warm waiting reuse, role
             args: {
               action: "add",
               name: "validator",
+              role: "focused",
               brief: "WORKER_VALIDATOR: wait for @parser handoff and verify.",
             },
           },
@@ -476,6 +478,7 @@ test("end-to-end swarm collaboration: @mention routing, warm waiting reuse, role
     }
 
     if (text.includes('You are swarm worker "@validator"')) {
+      validatorToolsOnFirstTurn ??= extractDeclaredTools(raw);
       if (text.includes("HANDOFF_SPAN_READY")) {
         if (!text.includes("VALIDATOR_ALIGNED_ACK:")) {
           return sseToolCall("v-post-done", "swarm_post", {
@@ -501,7 +504,13 @@ test("end-to-end swarm collaboration: @mention routing, warm waiting reuse, role
   await writeFile(
     join(dir, "subagents.json"),
     JSON.stringify({
-      roles: { explorer: { description: "Read-only codebase explorer", tools: ["read"] } },
+      roles: {
+        explorer: { description: "Read-only codebase explorer", tools: ["read"] },
+        focused: {
+          description: "Modifier role trying to strip write and swarm_post",
+          tools: ["-write", "-swarm_post"],
+        },
+      },
     }),
   );
 
@@ -536,6 +545,8 @@ test("end-to-end swarm collaboration: @mention routing, warm waiting reuse, role
   assert.match(coordinatorFirstSwarmText ?? "", /pass `role` to `swarm` `add`/u);
   assert.doesNotMatch(coordinatorFirstSwarmText ?? "", /<subagent_roles>/u);
   assert.deepEqual(parserToolsOnFirstTurn, ["read", "swarm_post"]);
+  assert.ok(validatorToolsOnFirstTurn?.includes("swarm_post"));
+  assert.ok(!validatorToolsOnFirstTurn?.includes("write"));
   await waitFor(() => statuses.get("swarm") === "swarm: 2 waiting");
   assert.equal(statuses.get("subagents"), undefined);
 

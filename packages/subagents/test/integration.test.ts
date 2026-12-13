@@ -14,6 +14,7 @@ import {
   createAgentSessionRuntime,
   createAgentSessionServices,
   createCodemodeExtension,
+  createMcpExtension,
   createToolSearchExtension,
   type ExtensionAPI,
   type ExtensionContext,
@@ -153,9 +154,12 @@ async function setupServer(
       { path: string; id: string; inputCost?: number; outputCost?: number }
     >;
     mcp?: {
+      tools?: string[];
+      resources?: boolean;
       holdListsFrom?: number;
-      onCall?: (name: string) => void;
-      onList?: () => Promise<void> | void;
+      onCall?: (name: string, path: string) => void;
+      onResourceCall?: (method: string) => void;
+      onList?: (path: string) => Promise<void> | void;
     };
   },
 ) {
@@ -188,7 +192,8 @@ async function setupServer(
     const parsed: unknown = JSON.parse(body);
     assert.ok(record(parsed));
 
-    if (req.url === "/mcp" && options?.mcp) {
+    if ((req.url === "/mcp" || req.url === "/mcp-direct") && options?.mcp) {
+      const mcpPath = req.url;
       if (parsed.id === undefined) {
         res.writeHead(202).end();
         return;
@@ -199,16 +204,22 @@ async function setupServer(
         assert.ok(record(parsed.params));
         result = {
           protocolVersion: parsed.params.protocolVersion,
-          capabilities: { tools: {} },
-          serverInfo: { name: "fixture", version: "1" },
+          capabilities: {
+            tools: {},
+            ...(options.mcp.resources && mcpPath === "/mcp" ? { resources: {} } : {}),
+          },
+          serverInfo: {
+            name: mcpPath === "/mcp-direct" ? "direct_fixture" : "fixture",
+            version: "1",
+          },
         };
       } else if (parsed.method === "tools/list") {
         mcpCounts.lists++;
         if (options.mcp.holdListsFrom && mcpCounts.lists >= options.mcp.holdListsFrom) {
-          await options.mcp.onList?.();
+          await options.mcp.onList?.(mcpPath);
         }
         result = {
-          tools: ["ping", "other"].map((name) => ({
+          tools: (options.mcp.tools ?? ["ping", "other"]).map((name) => ({
             name,
             description: `Local ${name}`,
             inputSchema: { type: "object", properties: {} },
@@ -216,8 +227,17 @@ async function setupServer(
         };
       } else if (parsed.method === "tools/call") {
         assert.ok(record(parsed.params) && typeof parsed.params.name === "string");
-        options.mcp.onCall?.(parsed.params.name);
+        options.mcp.onCall?.(parsed.params.name, mcpPath);
         result = { content: [{ type: "text", text: "PONG" }] };
+      } else if (parsed.method === "resources/list") {
+        options.mcp.onResourceCall?.("resources/list");
+        result = { resources: [{ uri: "memo://one", name: "one" }] };
+      } else if (parsed.method === "resources/templates/list") {
+        options.mcp.onResourceCall?.("resources/templates/list");
+        result = { resourceTemplates: [] };
+      } else if (parsed.method === "resources/read") {
+        options.mcp.onResourceCall?.("resources/read");
+        result = { contents: [{ uri: "memo://one", text: "RESOURCE_BODY" }] };
       }
       if (!res.destroyed) {
         res.writeHead(200, { "content-type": "application/json" });
@@ -414,7 +434,7 @@ async function createHostSession(
   return { runtime, session: runtime.session, api, boundCtx, notices, statuses };
 }
 
-test("environment computation, codemode `only` roles, and persisted headless session resume uphold CLI and loadout contracts", async (t) => {
+test("environment computation, pending namespaces, codemode `only` roles, and persisted headless session resume uphold CLI and loadout contracts", async (t) => {
   const { dir, requests, callTool } = await setupServer(t, () => "ok");
   const extraExt = join(dir, "extra.ts");
   await writeFile(
@@ -438,12 +458,20 @@ test("environment computation, codemode `only` roles, and persisted headless ses
     JSON.stringify({ roles: { explorer: { description: "Fast search", tools: ["read"] } } }),
   );
 
+  let releasePending = () => {};
+  const pendingGate = new Promise<void>((resolve) => {
+    releasePending = resolve;
+  });
+  t.after(() => releasePending());
+
   let capturedToolCtx: ExtensionToolContext | undefined;
   const host = await createHostSession(t, dir, {
     extensions: [extraExt, "builtin:tool-search"],
     extensionFactories: [
       { name: "tool-search", builtin: true, factory: createToolSearchExtension() },
       (pi) => {
+        pi.registerPendingNamespace({ name: "lab", description: "Async lab tools" }, pendingGate);
+        pi.registerPendingNamespace({ name: "mcp__slow", description: "Slow MCP" }, pendingGate);
         pi.registerTool({
           name: "capture_ctx",
           label: "Capture",
@@ -468,99 +496,138 @@ test("environment computation, codemode `only` roles, and persisted headless ses
     process.argv = origArgv;
   });
 
-  // 1. Default launch retains MCP when reachesTools is active, forwards builtin:tool-search, and keeps deferred tools in requiredTools only.
+  // 1. Inherited and modifier launches omit `--tools` when parent has no registration allowlist,
+  //    keeping pending MCP and extension namespaces open while excluding management and unselected tools.
   process.argv = [process.execPath, "pi"];
   const fullLaunch = environment(host.api, capturedToolCtx, "Inspect repo.");
-  assert.deepEqual(fullLaunch.cliFlags, []);
+  assert.equal(fullLaunch.allowedTools, undefined);
   assert.ok(fullLaunch.extensions.includes("builtin:tool-search"));
+  assert.ok(fullLaunch.extensions.includes("builtin:mcp"));
   assert.ok(fullLaunch.requiredTools.includes("deferred_helper"));
   assert.ok(!fullLaunch.activeTools.includes("deferred_helper"));
-  assert.ok(
-    !fullLaunch.requiredTools.includes("subagent_send") || fullLaunch.activeTools.length > 0,
-  );
+  assert.match(fullLaunch.cliFlags?.join(" ") ?? "", /--exclude-tools [\s\S]*capture_ctx/u);
+  assert.match(fullLaunch.cliFlags?.join(" ") ?? "", /subagent,subagent_cancel,subagent_list/u);
 
-  // Managed launches automatically drop communication tools without string-literal omitTools.
+  const modifierLaunch = environment(host.api, capturedToolCtx, "Inspect repo.", {
+    name: "trimmed",
+    config: { tools: ["-mcp__slow__secret"] },
+  });
+  assert.equal(modifierLaunch.allowedTools, undefined);
+  assert.match(modifierLaunch.cliFlags?.join(" ") ?? "", /mcp__slow__secret/u);
+
+  // Parent `--tools` allowlist is forwarded directly without widening; dropping its sole MCP entry adds `--no-mcp`.
+  process.argv = [
+    process.execPath,
+    "pi",
+    "--tools",
+    "read,orchestrate,tool_search,subagent,lab__read,mcp__slow__ping",
+  ];
+  const parentScopedLaunch = environment(host.api, capturedToolCtx, "Inspect repo.");
+  assert.deepEqual(parentScopedLaunch.allowedTools, [
+    "read",
+    "orchestrate",
+    "tool_search",
+    "subagent",
+    "lab__read",
+    "mcp__slow__ping",
+  ]);
+  const parentMcpDroppedLaunch = environment(host.api, capturedToolCtx, "Inspect repo.", {
+    name: "no-mcp-left",
+    config: { tools: ["-mcp__slow__ping"] },
+  });
+  assert.ok(parentMcpDroppedLaunch.cliFlags?.includes("--no-mcp"));
+  assert.ok(!parentMcpDroppedLaunch.extensions.includes("builtin:mcp"));
+
+  // Managed launches drop communication tools, keep mandatory `includeTools` out of role `--exclude-tools`,
+  // append unblocked `includeTools` to parent `--tools`, and honor parent CLI `-xt`.
   host.api.setActiveTools(["read", "subagent", "subagent_send", "subagent_wait", "capture_ctx"]);
   await callTool(host.session, "capture_ctx", {});
   host.api.setActiveTools(["read", "subagent", "subagent_send", "subagent_wait"]);
-  const managedLaunch = environment(host.api, capturedToolCtx, "Inspect repo.", undefined, {
-    managed: true,
-  });
-  assert.ok(!managedLaunch.activeTools.includes("subagent_send"));
-  assert.ok(!managedLaunch.requiredTools.includes("subagent_send"));
-  assert.ok(!managedLaunch.requiredTools.includes("subagent_wait"));
-
-  // Stripping reachesTools adds --no-mcp; -ne keeps discovery disabled without adding file-backed parent extensions.
-  assert.deepEqual(
-    environment(host.api, capturedToolCtx, "Inspect repo.", {
-      name: "reader",
-      config: { tools: ["read"] },
-    }).cliFlags,
-    ["--no-mcp"],
+  process.argv = [process.execPath, "pi", "--tools", "read,subagent"];
+  const managedLaunch = environment(
+    host.api,
+    capturedToolCtx,
+    "Inspect repo.",
+    { name: "quiet-worker", config: { tools: ["-read", "-swarm_post"] } },
+    { managed: true, includeTools: ["swarm_post"], omitTools: ["swarm"] },
   );
+  assert.ok(!managedLaunch.activeTools.includes("subagent_send"));
+  assert.ok(!managedLaunch.requiredTools.includes("subagent_wait"));
+  assert.ok(managedLaunch.activeTools.includes("swarm_post"));
+  assert.deepEqual(managedLaunch.allowedTools, ["read", "subagent", "swarm_post"]);
+  assert.ok(!(managedLaunch.cliFlags?.[1] ?? "").split(",").includes("swarm_post"));
+  assert.ok(managedLaunch.cliFlags?.includes("--no-mcp"));
+
+  process.argv = [process.execPath, "pi", "--tools", "read,subagent", "-xt", "swarm_*"];
+  const parentExcludedManaged = environment(
+    host.api,
+    capturedToolCtx,
+    "Inspect repo.",
+    { name: "quiet-worker", config: { tools: ["-read", "-swarm_post"] } },
+    { managed: true, includeTools: ["swarm_post"], omitTools: ["swarm"] },
+  );
+  assert.deepEqual(parentExcludedManaged.allowedTools, ["read", "subagent"]);
+  assert.match(parentExcludedManaged.cliFlags?.[1] ?? "", /^swarm_\*,/u);
+
+  // Plain-list roles replace selection uniformly (`[]` -> `--no-tools`; `--no-mcp` unless an MCP tool is named); `-ne` disables discovery.
+  process.argv = [process.execPath, "pi", "--tools", "read,subagent,mcp__slow__*"];
+  const readerLaunch = environment(host.api, capturedToolCtx, "Inspect repo.", {
+    name: "reader",
+    config: { tools: ["read"] },
+  });
+  assert.deepEqual(readerLaunch.allowedTools, ["read"]);
+  assert.deepEqual(readerLaunch.cliFlags, ["--no-mcp"]);
+  const emptyRoleLaunch = environment(host.api, capturedToolCtx, "Inspect repo.", {
+    name: "solver",
+    config: { tools: [] },
+  });
+  assert.deepEqual(emptyRoleLaunch.allowedTools, []);
+  assert.deepEqual(emptyRoleLaunch.cliFlags, ["--no-mcp"]);
+
   process.argv = [process.execPath, "pi", "-ne", "--no-mcp", "-e", "npm:@example/tools"];
   const restrictedLaunch = environment(host.api, capturedToolCtx, "Inspect repo.");
   assert.deepEqual(restrictedLaunch.extensions, ["npm:@example/tools"]);
-  assert.deepEqual(restrictedLaunch.cliFlags, ["--no-extensions", "--no-mcp"]);
+  assert.equal(restrictedLaunch.cliFlags?.[0], "--no-extensions");
+  assert.equal(restrictedLaunch.cliFlags?.[1], "--no-mcp");
 
-  // 2. Pi 1.9.0 codemode (`mode: "only"`): hides direct `subagent` declaration while preserving `<subagent_roles>` in tui/rpc, and omits roles in print/json.
+  // 2. Codemode (`mode: "only"`): hides direct `subagent` declaration while preserving `<subagent_roles>` in tui/rpc, and omits roles in print/json.
   process.argv = [process.execPath, "pi"];
-  const codemodeHost = await createHostSession(t, dir, {
-    mode: "tui",
-    extensions: ["builtin:codemode"],
-    extensionFactories: [
-      { name: "codemode", builtin: true, factory: createCodemodeExtension({ mode: "only" }) },
-    ],
-  });
-  codemodeHost.session.setActiveToolsByName([
-    ...codemodeHost.session.getActiveToolNames(),
-    "codemode",
-  ]);
-  const reqBeforeCodemode = requests.length;
-  await codemodeHost.session.prompt("Inspect roles under codemode only.");
-  const codemodeReq = requests[reqBeforeCodemode];
-  assert.ok(codemodeReq);
-  assert.deepEqual(declaredTools(codemodeReq.raw), ["subagent_wait", "codemode"]);
-  assert.match(codemodeReq.text, /<codemode>[\s\S]*subagent/u);
-  assert.match(codemodeReq.text, /<subagent_roles>[\s\S]*- explorer \(tools: read\): Fast search/u);
-
-  const codemodePrint = await createHostSession(t, dir, {
-    mode: "print",
-    extensions: ["builtin:codemode"],
-    extensionFactories: [
-      { name: "codemode", builtin: true, factory: createCodemodeExtension({ mode: "only" }) },
-    ],
-  });
-  codemodePrint.session.setActiveToolsByName([
-    ...codemodePrint.session.getActiveToolNames(),
-    "codemode",
-  ]);
-  const reqBeforePrintCodemode = requests.length;
-  await codemodePrint.session.prompt("Headless codemode only.");
-  assert.doesNotMatch(requests[reqBeforePrintCodemode]?.text ?? "", /<subagent_roles>/u);
+  for (const [mode, expectsRoles] of [
+    ["tui", true],
+    ["print", false],
+  ] as const) {
+    const codemodeSession = await createHostSession(t, dir, {
+      mode,
+      extensions: ["builtin:codemode"],
+      extensionFactories: [
+        { name: "codemode", builtin: true, factory: createCodemodeExtension({ mode: "only" }) },
+      ],
+    });
+    codemodeSession.session.setActiveToolsByName([
+      ...codemodeSession.session.getActiveToolNames(),
+      "codemode",
+    ]);
+    const idx = requests.length;
+    await codemodeSession.session.prompt(`Codemode ${mode}`);
+    const req = requests[idx];
+    assert.ok(req);
+    if (expectsRoles) {
+      assert.deepEqual(declaredTools(req.raw), ["subagent_wait", "codemode"]);
+      assert.match(req.text, /<codemode>[\s\S]*subagent/u);
+      assert.match(req.text, /<subagent_roles>[\s\S]*- explorer \(tools: read\): Fast search/u);
+    } else {
+      assert.doesNotMatch(req.text, /<subagent_roles>/u);
+    }
+  }
 
   // 3. Persisted session resume across tui -> print -> json -> tui hides root tools/roles in headless modes without stripping selection.
-  const sessionDir = await mkdtemp(join(tmpdir(), "pi-subagents-resume-"));
-  t.after(() => rm(sessionDir, { recursive: true, force: true }));
-  withEnv(t, { PI_CODING_AGENT_DIR: sessionDir });
-  await writeFile(
-    join(sessionDir, "models.json"),
-    await readFile(join(dir, "models.json"), "utf8"),
-  );
-  await writeFile(
-    join(sessionDir, "subagents.json"),
-    JSON.stringify({ roles: { explorer: { description: "Search", tools: ["read"] } } }),
-  );
-
-  const initialManager = SessionManager.create(sessionDir, sessionDir);
+  const sessionStore = join(dir, "sessions");
+  const initialManager = SessionManager.create(dir, sessionStore);
   const sessionFile = initialManager.getSessionFile();
   assert.ok(sessionFile);
   const initialId = initialManager.getSessionId();
 
-  const tui1 = await createHostSession(t, sessionDir, {
-    mode: "tui",
-    sessionManager: initialManager,
-  });
+  const tui1 = await createHostSession(t, dir, { mode: "tui", sessionManager: initialManager });
   for (const name of SUBAGENT_TOOL_NAMES) {
     assert.ok(tui1.session.getActiveToolNames().includes(name));
   }
@@ -568,10 +635,9 @@ test("environment computation, codemode `only` roles, and persisted headless ses
   assert.equal(initialManager.isPersisted(), true);
 
   for (const mode of ["print", "json"] as const) {
-    const reopened = SessionManager.open(sessionFile, sessionDir);
-    const headless = await createHostSession(t, sessionDir, {
+    const headless = await createHostSession(t, dir, {
       mode,
-      sessionManager: reopened,
+      sessionManager: SessionManager.open(sessionFile, sessionStore),
     });
     assert.equal(headless.session.sessionId, initialId);
     for (const name of SUBAGENT_TOOL_NAMES) {
@@ -586,9 +652,9 @@ test("environment computation, codemode `only` roles, and persisted headless ses
     assert.ok(!declaredTools(requests[beforeHeadless]?.raw).includes("subagent"));
   }
 
-  const tui2 = await createHostSession(t, sessionDir, {
+  const tui2 = await createHostSession(t, dir, {
     mode: "tui",
-    sessionManager: SessionManager.open(sessionFile, sessionDir),
+    sessionManager: SessionManager.open(sessionFile, sessionStore),
   });
   assert.equal(tui2.session.sessionId, initialId);
   assert.match(tui2.session.systemPrompt, /Delegate well-scoped independent work/u);
@@ -671,7 +737,6 @@ test("real Pi CLI child emits structured <subagent_child>, preserves sections, e
     extensions: [],
     activeTools: ["read"],
     requiredTools: ["read", "nonexistent_tool"],
-    mcpTools: [],
     cliFlags: ["--no-mcp"],
     task: "Should fail startup.",
   });
@@ -691,7 +756,6 @@ test("real Pi CLI child emits structured <subagent_child>, preserves sections, e
     cliFlags: [...opts.flags, "--no-mcp"],
     activeTools: ["read", "sentinel"],
     requiredTools: ["read", "sentinel"],
-    mcpTools: [],
     task: "Run gated workflow.",
   });
   t.after(() => childExec.cancel());
@@ -717,7 +781,6 @@ test("real Pi CLI child emits structured <subagent_child>, preserves sections, e
     cliFlags: ["--no-mcp"],
     activeTools: ["read"],
     requiredTools: ["read"],
-    mcpTools: [],
     task: "EMPTY_FINAL",
   });
   t.after(() => emptyExec.cancel());
@@ -735,7 +798,6 @@ test("real Pi CLI child emits structured <subagent_child>, preserves sections, e
     cliFlags: ["--no-mcp"],
     activeTools: ["write", "bash"],
     requiredTools: ["write", "bash"],
-    mcpTools: [],
     maxRequests: 2,
     task: "HIT_TURN_LIMIT",
   });
@@ -761,7 +823,6 @@ test("real Pi CLI child emits structured <subagent_child>, preserves sections, e
       cliFlags: ["--no-mcp"],
       activeTools: ["bash"],
       requiredTools: ["bash"],
-      mcpTools: [],
       task: "ORPHAN_SHELL",
     };
     const owner = spawn(
@@ -958,9 +1019,10 @@ test("root session orchestrates live messaging, single-tool communication roles,
   assert.ok(host.session.getSessionStats().cost > 0);
 });
 
-test("MCP and codemode (`only`) children preserve <codemode> alongside <subagent_child> and skip MCP when local-only", {
+test("MCP, pending extension namespaces, and codemode (`only`) children uphold inherit, modify, and replace tool contracts", {
   timeout: 45_000,
 }, async (t) => {
+  let holdMcpLists = true;
   let releaseMcpList = () => {};
   const listGate = new Promise<void>((resolve) => {
     releaseMcpList = resolve;
@@ -970,96 +1032,266 @@ test("MCP and codemode (`only`) children preserve <codemode> alongside <subagent
     childAskedModel = resolve;
   });
   const mcpCalls: Record<string, number> = { ping: 0, other: 0 };
+  const directMcpCalls: Record<string, number> = { ping: 0, other: 0 };
+  const resourceCalls: Record<string, number> = {};
 
-  const { dir, baseUrl, requests, mcpCounts } = await setupServer(
+  const { dir, baseUrl, requests, mcpCounts, callTool } = await setupServer(
     t,
     ({ isChild, toolCount, text }) => {
-      if (isChild) {
-        if (text.includes("LOCAL_ONLY")) return "No MCP needed.";
-        childAskedModel();
+      if (!isChild) return "ok";
+      if (text.includes("PLAIN_CODEMODE_NO_MCP")) return "No MCP needed.";
+      if (text.includes("SELECTED_DIRECT_REPLACE_ROLE")) {
+        return toolCount === 0
+          ? { name: "mcp__direct_fixture__ping", arguments: {} }
+          : "Selected direct MCP tool ran.";
+      }
+      if (text.includes("RESOURCE_REPLACE_ROLE")) {
         if (toolCount === 0) {
           return {
             name: "codemode",
             arguments: {
-              code: "text(await tools.mcp__fixture__ping({})); text(await tools.mcp__fixture__other({}));",
+              code: "try { await describeNamespace('mcp__fixture'); } catch {} text('WAITED');",
             },
           };
         }
-        return "Child reached scoped MCP.";
+        if (toolCount === 1) {
+          return {
+            name: "codemode",
+            arguments: {
+              code: [
+                "text(JSON.stringify(await tools.list_mcp_resources({})));",
+                "try { await tools.read_mcp_resource({ server: 'fixture', uri: 'memo://one' }); } catch {}",
+                "try { await tools.list_mcp_resource_templates({}); } catch {}",
+                "try { await tools.mcp__fixture__ping({}); } catch {}",
+              ].join(" "),
+            },
+          };
+        }
+        return "Resource-only replace role complete.";
       }
-      return "ok";
+      childAskedModel();
+      if (toolCount === 0) {
+        return {
+          name: "codemode",
+          arguments: {
+            code: [
+              "text(await tools.lab__run({}));",
+              "try { await tools.lab__write({}); } catch {}",
+              "text(await tools.mcp__fixture__ping({}));",
+              "try { await tools.mcp__fixture__other({}); } catch {}",
+            ].join(" "),
+          },
+        };
+      }
+      return "Child reached pending extension and scoped MCP.";
     },
     {
       mcp: {
+        tools: ["ping", "other"],
+        resources: true,
         holdListsFrom: 1,
-        onList: () => listGate,
-        onCall: (name) => {
-          mcpCalls[name] = (mcpCalls[name] ?? 0) + 1;
+        onList: async (mcpPath) => {
+          if (mcpPath === "/mcp" && holdMcpLists) await listGate;
+        },
+        onCall: (name, mcpPath) => {
+          const target = mcpPath === "/mcp-direct" ? directMcpCalls : mcpCalls;
+          target[name] = (target[name] ?? 0) + 1;
+        },
+        onResourceCall: (method) => {
+          resourceCalls[method] = (resourceCalls[method] ?? 0) + 1;
         },
       },
     },
   );
 
+  const labGateFile = join(dir, "lab-release.flag");
+  const labCalledFile = join(dir, "lab-called.txt");
+  const labBlockedFile = join(dir, "lab-blocked.txt");
+  const labExt = join(dir, "lab-pending.ts");
+  await writeFile(
+    labExt,
+    `import { existsSync, writeFileSync } from "node:fs";
+     export default function(pi) {
+       const ready = new Promise((resolve) => {
+         const timer = setInterval(() => {
+           if (!existsSync(${JSON.stringify(labGateFile)})) return;
+           clearInterval(timer);
+           for (const [name, out, text] of [
+             ["lab__run", ${JSON.stringify(labCalledFile)}, "LAB_OK"],
+             ["lab__write", ${JSON.stringify(labBlockedFile)}, "UNEXPECTED"],
+           ]) {
+             pi.registerTool({
+               name,
+               label: name,
+               description: name,
+               exposure: "codemode",
+               namespace: { name: "lab", description: "Async lab namespace" },
+               parameters: { type: "object", properties: {} },
+               execute: async () => {
+                 writeFileSync(out, text);
+                 return { content: [{ type: "text", text }], details: {} };
+               },
+             });
+           }
+           resolve();
+         }, 15);
+         timer.unref();
+       });
+       pi.registerPendingNamespace({ name: "lab", description: "Async lab namespace" }, ready);
+     }`,
+  );
   await writeFile(
     join(dir, "mcp.json"),
     JSON.stringify({
-      mcpServers: { fixture: { url: `${baseUrl}/mcp`, exposure: "codemode" } },
+      mcpServers: {
+        fixture: { url: `${baseUrl}/mcp`, exposure: "codemode" },
+        direct_fixture: { url: `${baseUrl}/mcp-direct`, exposure: "direct" },
+      },
     }),
   );
   await writeFile(join(dir, "settings.json"), JSON.stringify({ codemode: { mode: "only" } }));
 
-  // 1. Local-only child with --no-mcp completes immediately even while MCP tools/list is held.
-  const localChild = startChild({
-    cwd: dir,
-    provider: "mock",
-    model: "test-model",
-    thinking: "off",
-    trusted: false,
-    extensions: [],
-    cliFlags: ["--no-mcp"],
-    activeTools: ["read"],
-    requiredTools: ["read"],
-    mcpTools: [],
-    task: "LOCAL_ONLY",
+  const origArgv = process.argv;
+  t.after(() => {
+    process.argv = origArgv;
   });
-  t.after(() => localChild.cancel());
-  await localChild.ready;
-  localChild.run();
-  assert.equal((await localChild.done).status, "completed");
-  assert.equal(mcpCounts.initializes, 0);
+  let parentToolCtx: ExtensionToolContext | undefined;
+  const mcpParent = await createHostSession(t, dir, {
+    extensions: [labExt, "builtin:codemode", "builtin:mcp"],
+    extensionFactories: [
+      { name: "codemode", builtin: true, factory: createCodemodeExtension({ mode: "only" }) },
+      { name: "mcp", builtin: true, factory: createMcpExtension() },
+      (pi) => {
+        pi.registerTool({
+          name: "capture_mcp_ctx",
+          label: "Capture MCP",
+          description: "Capture parent tool context",
+          parameters: { type: "object", properties: {} } as never,
+          async execute(_id, _params, _signal, _update, ctx) {
+            parentToolCtx = ctx;
+            return { content: [{ type: "text", text: "ok" }], details: {} };
+          },
+        });
+      },
+    ],
+  });
+  const directDeadline = Date.now() + 10_000;
+  while (
+    Date.now() < directDeadline &&
+    !mcpParent.api.getAllTools().some((tool) => tool.name === "mcp__direct_fixture__ping")
+  ) {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  mcpParent.api.setActiveTools([
+    "subagent",
+    "subagent_send",
+    "subagent_wait",
+    "codemode",
+    "capture_mcp_ctx",
+  ]);
+  await callTool(mcpParent.session, "capture_mcp_ctx", {});
+  assert.ok(parentToolCtx);
+  mcpParent.api.setActiveTools(["subagent", "subagent_send", "subagent_wait", "codemode"]);
 
-  // 2. MCP + codemode (`mode: "only"`) child preserves BOTH <subagent_child> (with send/wait instructions)
-  //    AND <codemode> (never dropped by forceSystemPrompt), reaching its first turn before tools/list resolves.
-  const mcpChild = startChild({
-    cwd: dir,
-    provider: "mock",
-    model: "test-model",
-    thinking: "off",
-    trusted: false,
-    extensions: ["builtin:mcp", "builtin:codemode"],
-    activeTools: ["codemode", "subagent_send", "subagent_wait"],
-    requiredTools: ["codemode", "subagent_send", "subagent_wait"],
-    mcpTools: ["mcp__fixture__ping"],
-    task: "Call ping via codemode.",
+  // 1. Plain `tools: ["codemode"]` replaces selection with only `codemode` and passes `--no-mcp`, completing while `/mcp` is held.
+  const connectsBeforePlain = mcpCounts.initializes;
+  process.argv = [process.execPath, "pi", "--tools", "subagent,codemode,mcp__direct_fixture__*"];
+  const plainCodemodeLaunch = environment(mcpParent.api, parentToolCtx, "PLAIN_CODEMODE_NO_MCP", {
+    name: "codemode-only",
+    config: { tools: ["codemode"] },
   });
+  assert.deepEqual(plainCodemodeLaunch.allowedTools, ["codemode"]);
+  assert.deepEqual(plainCodemodeLaunch.cliFlags, ["--no-mcp"]);
+  const plainChild = startChild(plainCodemodeLaunch);
+  t.after(() => plainChild.cancel());
+  await plainChild.ready;
+  plainChild.run();
+  assert.equal((await plainChild.done).status, "completed");
+  assert.equal(mcpCounts.initializes, connectsBeforePlain);
+
+  // 2. Modifier role preserves parent `--tools` bounds + pending namespaces (`lab` and held `fixture`) without blocking Turn 1.
+  process.argv = [
+    process.execPath,
+    "pi",
+    "-e",
+    labExt,
+    "--tools",
+    "subagent,subagent_send,subagent_wait,codemode,lab__run,mcp__fixture__*",
+  ];
+  const modifierMcpLaunch = environment(mcpParent.api, parentToolCtx, "MODIFIER_PENDING_MCP", {
+    name: "scoped-codemode",
+    config: { tools: ["-mcp__fixture__other"] },
+  });
+  const mcpChild = startChild(modifierMcpLaunch);
   t.after(() => mcpChild.cancel());
   await mcpChild.ready;
   mcpChild.run();
   await childAsked;
-  assert.equal(mcpCalls.ping, 0, "MCP server still held when child reaches first model request");
+  assert.equal(mcpCalls.ping, 0, "indirect MCP server still held at Turn 1");
   const codemodeChildReq = requests.find(
-    (r) => r.isChild && r.text.includes("Call ping via codemode."),
+    (r) => r.isChild && r.text.includes("MODIFIER_PENDING_MCP"),
   );
   assert.ok(codemodeChildReq);
-  assert.deepEqual(declaredTools(codemodeChildReq.raw), ["codemode", "subagent_wait"]);
+  assert.deepEqual(declaredTools(codemodeChildReq.raw), ["subagent_wait", "codemode"]);
   assert.match(codemodeChildReq.text, /<codemode>[\s\S]*subagent_send/u);
+  assert.match(codemodeChildReq.text, /<codemode>[\s\S]*lab/u);
   assert.match(
     codemodeChildReq.text,
     /<subagent_child>[\s\S]*subagent_send[\s\S]*subagent_wait[\s\S]*<\/subagent_child>/u,
   );
 
+  await writeFile(labGateFile, "ready");
+  holdMcpLists = false;
   releaseMcpList();
   const mcpRes = await mcpChild.done;
   assert.equal(mcpRes.status, "completed", mcpRes.report);
+  assert.equal(await readFile(labCalledFile, "utf8"), "LAB_OK");
+  await assert.rejects(readFile(labBlockedFile, "utf8"), { code: "ENOENT" });
   assert.deepEqual(mcpCalls, { ping: 1, other: 0 });
+
+  // 3. Plain `replace` roles naming an MCP server tool (`mcp__direct_fixture__ping`) or a resource tool (`list_mcp_resources`)
+  //    expose only that named MCP tool while blocking unselected server and resource tools.
+  while (
+    Date.now() < directDeadline &&
+    !mcpParent.api.getAllTools().some((tool) => tool.name === "list_mcp_resources")
+  ) {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  process.argv = [process.execPath, "pi"];
+  const selectedDirectLaunch = environment(
+    mcpParent.api,
+    parentToolCtx,
+    "SELECTED_DIRECT_REPLACE_ROLE",
+    { name: "direct-ping", config: { tools: ["mcp__direct_fixture__ping"] } },
+  );
+  assert.deepEqual(selectedDirectLaunch.allowedTools, ["mcp__direct_fixture__ping"]);
+  const selectedDirectChild = startChild(selectedDirectLaunch);
+  t.after(() => selectedDirectChild.cancel());
+  await selectedDirectChild.ready;
+  selectedDirectChild.run();
+  assert.equal((await selectedDirectChild.done).status, "completed");
+  const selectedDirectReq = requests.find(
+    (r) => r.isChild && r.text.includes("SELECTED_DIRECT_REPLACE_ROLE"),
+  );
+  assert.deepEqual(declaredTools(selectedDirectReq?.raw), ["mcp__direct_fixture__ping"]);
+  assert.deepEqual(directMcpCalls, { ping: 1, other: 0 });
+
+  const resourceOnlyLaunch = environment(mcpParent.api, parentToolCtx, "RESOURCE_REPLACE_ROLE", {
+    name: "resource-lister",
+    config: { tools: ["codemode", "list_mcp_resources"] },
+  });
+  assert.deepEqual(resourceOnlyLaunch.allowedTools, ["codemode", "list_mcp_resources"]);
+  assert.deepEqual(resourceOnlyLaunch.cliFlags, [
+    "--exclude-tools",
+    "mcp__*,list_mcp_resource_templates,read_mcp_resource",
+  ]);
+  const resourceOnlyChild = startChild(resourceOnlyLaunch);
+  t.after(() => resourceOnlyChild.cancel());
+  await resourceOnlyChild.ready;
+  resourceOnlyChild.run();
+  assert.equal((await resourceOnlyChild.done).status, "completed");
+  assert.equal(resourceCalls["resources/list"], 1);
+  assert.equal(resourceCalls["resources/read"] ?? 0, 0);
+  assert.equal(resourceCalls["resources/templates/list"] ?? 0, 0);
+  assert.equal(mcpCalls.ping, 1);
 });

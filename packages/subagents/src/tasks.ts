@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { oneLine } from "./notify.ts";
 import {
   type DeliveryAck,
   type Launch,
@@ -11,6 +10,7 @@ import {
   type ModelUsage,
   type Result,
   type RunningAgent,
+  singleLine,
   validateMessage,
 } from "./protocol.ts";
 import { type Execution, type RunnerOptions, startChild } from "./runner.ts";
@@ -35,7 +35,7 @@ export type StopOutcome =
 /** Names what the model passed and what is accepted; a truncated card ID is the usual cause. */
 function unknownSubagent(id: string): Error {
   return new Error(
-    `No subagent "${oneLine(id, 64)}" in this session. Pass the full UUID returned by subagent; subagent_list shows those still running, and old terminal records expire.`,
+    `No subagent "${singleLine(id, 64)}" in this session. Pass the full UUID returned by subagent; subagent_list shows those still running, and old terminal records expire.`,
   );
 }
 
@@ -138,7 +138,7 @@ export class Tasks {
       id: task.id,
       ...(task.role ? { role: task.role } : {}),
       elapsedMs: Math.max(0, now - task.startedAt),
-      task: oneLine(task.task, 120),
+      task: singleLine(task.task, 120),
     }));
   }
 

@@ -35,16 +35,19 @@ import {
   resolveParallelHeaders,
 } from "../src/auth.ts";
 import { loadConfig, parseConfig, resolveFetchTarget, resolveSearchTarget } from "../src/config.ts";
+import { FetchParameters, MAX_FETCH_OBJECTIVE_CHARACTERS } from "../src/fetch.ts";
+import { fetchDeepSeek, searchDeepSeek } from "../src/providers/deepseek.ts";
+import { searchExa } from "../src/providers/exa.ts";
+import { fetchParallel, searchParallel } from "../src/providers/parallel.ts";
+import { displayText } from "../src/render.ts";
 import {
   FETCH_TIMEOUT_MS,
-  FetchParameters,
-  fetchDeepSeek,
-  fetchParallel,
-  MAX_FETCH_OBJECTIVE_CHARACTERS,
-} from "../src/fetch.ts";
-import { displayText } from "../src/render.ts";
-import { MAX_RESPONSE_BYTES, postJson, SEARCH_TIMEOUT_MS, withDeadline } from "../src/request.ts";
-import { SearchParameters, searchDeepSeek, searchExa, searchParallel } from "../src/search.ts";
+  MAX_RESPONSE_BYTES,
+  postJson,
+  SEARCH_TIMEOUT_MS,
+  withDeadline,
+} from "../src/request.ts";
+import { SearchParameters } from "../src/search.ts";
 import {
   normalizeFetchUrl,
   normalizeSearchFilters,

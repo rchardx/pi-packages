@@ -41,7 +41,7 @@ session mode and explicit user configuration:
     "reviewer": {
       "description": "Independent code reviewer",
       "provider": "openai",
-      "model": "gpt-6.2-astra",
+      "model": "gpt-6.3-astra",
       "thinking": "medium"
     }
   }

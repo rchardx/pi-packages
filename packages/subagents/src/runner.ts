@@ -30,12 +30,17 @@ import {
 const GROUP_POLL_MS = 20;
 const POST_KILL_POLLS = 10;
 
+let cachedPiCliPath: string | undefined;
+
 function resolvePiCliPath(): string {
-  const packageDir = getPackageDir();
-  const manifest = JSON.parse(readFileSync(join(packageDir, "package.json"), "utf8")) as {
-    bin: { pi: string };
-  };
-  return resolve(packageDir, manifest.bin.pi);
+  if (!cachedPiCliPath) {
+    const packageDir = getPackageDir();
+    const manifest = JSON.parse(readFileSync(join(packageDir, "package.json"), "utf8")) as {
+      bin: { pi: string };
+    };
+    cachedPiCliPath = resolve(packageDir, manifest.bin.pi);
+  }
+  return cachedPiCliPath;
 }
 
 export type CancelClaim =
@@ -82,7 +87,6 @@ export function startChild(launch: Launch, options: RunnerOptions = {}): Executi
     keepAlive: launch.keepAlive === true,
     managed: launch.managed === true,
   };
-  const allowedTools = [...launch.requiredTools, ...launch.mcpTools];
   const args = options.args ?? [
     resolvePiCliPath(),
     "--mode",
@@ -96,7 +100,11 @@ export function startChild(launch: Launch, options: RunnerOptions = {}): Executi
     "--model",
     launch.model,
     ...(launch.thinking !== undefined ? ["--thinking", launch.thinking] : []),
-    ...(allowedTools.length ? ["--tools", allowedTools.join(",")] : ["--no-tools"]),
+    ...(launch.allowedTools === undefined
+      ? []
+      : launch.allowedTools.length > 0
+        ? ["--tools", launch.allowedTools.join(",")]
+        : ["--no-tools"]),
     ...(launch.cliFlags ?? []),
     ...launch.extensions.flatMap((path) => ["-e", path]),
     "-e",

@@ -11,13 +11,15 @@ import {
   MAX_ROLE_INSTRUCTIONS_BYTES,
   MAX_ROLE_TOOLS,
   record,
+  THINKING_LEVELS,
+  type ThinkingLevel,
 } from "./protocol.ts";
 
 /** setTimeout's maximum delay in seconds; larger deadlines cannot be represented. */
 export const MAX_DEADLINE_SECONDS = 2_147_483;
 
-export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
-export type RoleThinkingLevel = (typeof THINKING_LEVELS)[number];
+export { THINKING_LEVELS };
+export type RoleThinkingLevel = ThinkingLevel;
 const THINKING_LEVEL_SET: ReadonlySet<string> = new Set(THINKING_LEVELS);
 
 function isRoleThinkingLevel(value: unknown): value is RoleThinkingLevel {

@@ -1,14 +1,8 @@
 import { getMarkdownTheme, type MessageRenderer } from "@earendil-works/pi-coding-agent";
-import {
-  Box,
-  Markdown,
-  Spacer,
-  stripTerminalSequences,
-  Text,
-  TruncatedText,
-} from "@earendil-works/pi-tui";
+import { Box, Markdown, Spacer, Text, TruncatedText } from "@earendil-works/pi-tui";
 import {
   bounded,
+  formatDuration,
   isMessageEnvelope,
   isResult,
   isRoleName,
@@ -17,43 +11,18 @@ import {
   type Result,
   record,
   type Status,
+  sanitizeDisplayText,
+  singleLine,
 } from "./protocol.ts";
 
-export { MESSAGE_TYPE } from "./protocol.ts";
+export { formatDuration, MESSAGE_TYPE, sanitizeDisplayText, singleLine } from "./protocol.ts";
 export const NOTIFICATION_TYPE = "subagent:result";
-
-const TASK_DISPLAY_CHARS = 80;
 
 export interface ResultDetails extends Result {
   id: string;
   role?: string;
   task: string;
   durationMs: number;
-}
-
-export function formatDuration(ms: number): string {
-  const seconds = Math.max(0, Math.round(ms / 1000));
-  if (seconds < 60) return `${seconds}s`;
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return `${minutes}m${seconds % 60}s`;
-  const hours = Math.floor(minutes / 60);
-  return `${hours}h${minutes % 60}m`;
-}
-
-/** Strip terminal escape sequences and control characters before TUI display. */
-export function sanitizeDisplayText(value: string): string {
-  return stripTerminalSequences(value)
-    .replace(/\r\n?/gu, "\n")
-    .replace(/[\p{Cc}]/gu, (character) =>
-      character === "\n" || character === "\t" ? character : "",
-    );
-}
-
-/** Single-line, codepoint-safe summary for collapsed cards and subagent listings. */
-export function oneLine(text: string, max = TASK_DISPLAY_CHARS): string {
-  const flat = sanitizeDisplayText(text).trim().split("\n").join(" ⏎ ");
-  const chars = [...flat];
-  return chars.length <= max ? flat : `${chars.slice(0, Math.max(0, max - 1)).join("")}…`;
 }
 
 export type ToolActivityState = "running" | "ok" | "error";
@@ -66,15 +35,15 @@ const SEARCH_TOOLS = new Set(["grep", "find"]);
  * pattern of a file tool and the first line of a shell command. Other tools are named only.
  */
 export function summarizeToolCall(toolName: string, args: unknown): string {
-  const name = oneLine(toolName, 64);
+  const name = singleLine(toolName, 64);
   if (!record(args)) return name;
-  const path = typeof args.path === "string" && args.path.trim() ? oneLine(args.path, 120) : "";
+  const path = typeof args.path === "string" && args.path.trim() ? singleLine(args.path, 120) : "";
   if (PATH_TOOLS.has(toolName)) return path ? `${name} ${path}` : name;
   if (SEARCH_TOOLS.has(toolName) && typeof args.pattern === "string" && args.pattern.trim()) {
-    return `${name} ${oneLine(args.pattern, 60)}${path ? ` in ${path}` : ""}`;
+    return `${name} ${singleLine(args.pattern, 60)}${path ? ` in ${path}` : ""}`;
   }
   if (toolName === "bash" && typeof args.command === "string" && args.command.trim()) {
-    return `${name} ${oneLine(args.command.trim().split("\n", 1)[0] ?? "", 80)}`;
+    return `${name} ${singleLine(args.command.trim().split("\n", 1)[0] ?? "", 80)}`;
   }
   return name;
 }
@@ -145,7 +114,7 @@ export function buildNotification(
     details: {
       id: child.id,
       ...(child.role ? { role: child.role } : {}),
-      task: oneLine(child.task),
+      task: singleLine(child.task),
       durationMs,
       ...result,
     },
@@ -196,7 +165,7 @@ export const renderMessageNotification: MessageRenderer<MessageEnvelope> = (
   const senderLabel =
     details.from === MAIN_AGENT_ID ? MAIN_AGENT_ID : `subagent ${details.from.slice(0, 8)}`;
   const sender = `${theme.fg("accent", "✉")} ${theme.bold(senderLabel)}`;
-  const headline = options.expanded ? sender : `${sender} · ${oneLine(details.message)}`;
+  const headline = options.expanded ? sender : `${sender} · ${singleLine(details.message)}`;
   const box = new Box(options.outputPad, 1, (text) => theme.bg("customMessageBg", text));
   box.addChild(options.expanded ? new Text(headline, 0, 0) : new TruncatedText(headline, 0, 0));
   if (options.expanded) {

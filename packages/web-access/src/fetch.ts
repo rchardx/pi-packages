@@ -2,23 +2,11 @@ import { type Static, Type } from "typebox";
 import { resolveDeepSeekHeaders, resolveExaHeaders, resolveParallelHeaders } from "./auth.ts";
 import { MAX_MAX_AGE_HOURS, MIN_MAX_AGE_HOURS, type ResolvedFetchTarget } from "./config.ts";
 import { fetchDeepSeek } from "./providers/deepseek.ts";
-import { EXA_MAX_FETCH_URL_CHARACTERS, fetchExa } from "./providers/exa.ts";
-import { fetchParallel, PARALLEL_MIN_MAX_AGE_SECONDS } from "./providers/parallel.ts";
-import { FETCH_TIMEOUT_MS, MAX_RESPONSE_BYTES } from "./request.ts";
+import { fetchExa } from "./providers/exa.ts";
+import { fetchParallel } from "./providers/parallel.ts";
 import { MAX_FETCH_URL_CHARACTERS } from "./url.ts";
 
 export const MAX_FETCH_OBJECTIVE_CHARACTERS = 1000;
-
-export {
-  EXA_MAX_FETCH_URL_CHARACTERS,
-  FETCH_TIMEOUT_MS,
-  fetchDeepSeek,
-  fetchExa,
-  fetchParallel,
-  MAX_FETCH_URL_CHARACTERS,
-  MAX_RESPONSE_BYTES as MAX_FETCH_RESPONSE_BYTES,
-  PARALLEL_MIN_MAX_AGE_SECONDS,
-};
 
 export const FetchParameters = Type.Object(
   {

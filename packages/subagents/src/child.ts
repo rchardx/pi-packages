@@ -258,6 +258,7 @@ export default async function child(pi: ExtensionAPI) {
     session = ctx;
     sessionManager = ctx.sessionManager;
     lastScannedLeafId = null;
+    scannedEntryCount = 0;
     pi.setActiveTools(config.activeTools);
   });
   pi.on("session_shutdown", () => {
@@ -284,17 +285,19 @@ export default async function child(pi: ExtensionAPI) {
     | { status: "failed"; headline: string }
     | undefined;
 
-  const seenUsageEntryIds = new Set<string>();
   let lastScannedLeafId: string | null = null;
+  let scannedEntryCount = 0;
 
   const flushSessionUsageEntries = () => {
     if (!sessionManager) return;
     const leafId = sessionManager.getLeafId();
     if (leafId === lastScannedLeafId) return;
     lastScannedLeafId = leafId;
-    for (const entry of sessionManager.getEntries()) {
-      if (entry.type !== "usage" || seenUsageEntryIds.has(entry.id)) continue;
-      seenUsageEntryIds.add(entry.id);
+    const entries = sessionManager.getEntries();
+    if (entries.length < scannedEntryCount) scannedEntryCount = 0;
+    for (let i = scannedEntryCount; i < entries.length; i++) {
+      const entry = entries[i];
+      if (entry?.type !== "usage") continue;
       if (entry.provider && entry.model && hasNonZeroUsage(entry.usage)) {
         send({
           type: "usage",
@@ -302,6 +305,7 @@ export default async function child(pi: ExtensionAPI) {
         });
       }
     }
+    scannedEntryCount = entries.length;
   };
 
   const currentProgress = (): Progress => {
@@ -328,7 +332,13 @@ export default async function child(pi: ExtensionAPI) {
           )
           .map((tool) => tool.name),
       );
-      const missing = config.requiredTools.filter((tool) => !available.has(tool));
+      const pendingPrefixes = pi
+        .getPendingNamespaces()
+        .map(({ namespace }) => `${namespace.name}__`);
+      const missing = config.requiredTools.filter(
+        (tool) =>
+          !available.has(tool) && !pendingPrefixes.some((prefix) => tool.startsWith(prefix)),
+      );
       if (
         ctx.model?.provider !== config.provider ||
         ctx.model.id !== config.model ||

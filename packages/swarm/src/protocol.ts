@@ -1,4 +1,3 @@
-import { stripTerminalSequences } from "@earendil-works/pi-tui";
 import { MAX_MESSAGE_BYTES, MAX_TASK_BYTES } from "@rchardx/pi-subagents/protocol";
 import { type Static, Type } from "typebox";
 
@@ -134,18 +133,6 @@ export interface SwarmOutput {
   posts?: BoardPost[];
 }
 
-export function sanitizeText(value: string): string {
-  return stripTerminalSequences(value)
-    .replace(/\r\n?/gu, "\n")
-    .replace(/[\p{Cc}]/gu, (ch) => (ch === "\n" || ch === "\t" ? ch : ""));
-}
-
-export function singleLine(text: string, max = 96): string {
-  const flat = sanitizeText(text).trim().replace(/\s+/gu, " ");
-  const chars = [...flat];
-  return chars.length <= max ? flat : `${chars.slice(0, Math.max(0, max - 1)).join("")}…`;
-}
-
 export function normalizeTargetName(raw: string): string {
   return raw.trim().replace(/^@+/u, "").toLowerCase();
 }
@@ -164,13 +151,4 @@ export function validateWorkerName(raw: string | undefined): string {
     );
   }
   return name;
-}
-
-export function boundedUtf8(text: string, maxBytes: number): string {
-  const buffer = Buffer.from(text, "utf8");
-  if (buffer.byteLength <= maxBytes) return text;
-  const suffix = "\n\n[truncated]";
-  let end = Math.max(0, maxBytes - Buffer.byteLength(suffix, "utf8"));
-  while (end > 0 && ((buffer[end] ?? 0) & 0xc0) === 0x80) end--;
-  return buffer.subarray(0, end).toString("utf8") + suffix;
 }

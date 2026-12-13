@@ -8,11 +8,13 @@ import {
   type Theme,
   type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
-import type {
-  ManagedChildHandle,
-  ManagedSpawnRequest,
-  Result,
-  SubagentHostBridge,
+import {
+  boundedUtf8,
+  type ManagedChildHandle,
+  type ManagedSpawnRequest,
+  type Result,
+  type SubagentHostBridge,
+  singleLine,
 } from "@rchardx/pi-subagents/protocol";
 import {
   formatRosterSection,
@@ -22,13 +24,11 @@ import {
 } from "../src/board.ts";
 import {
   type BoardUpdateDetails,
-  boundedUtf8,
   MAX_AUTONOMOUS_POSTS,
   MAX_POST_INPUT_BYTES,
   SWARM_NOTIFICATION_TYPE,
   SWARM_WORKER_ENV,
   type SwarmPostOutput,
-  singleLine,
   validateWorkerName,
 } from "../src/protocol.ts";
 import {
@@ -296,7 +296,7 @@ test("SwarmBoard validates @ targets, removes exited workers with a board notice
   assert.equal(board.hasPendingCoordinatorUpdate(), true);
 });
 
-test("SwarmBoard enforces silent-settle auto-post, quiescence with in-flight deliveries, and hop cap", async () => {
+test("SwarmBoard enforces silent-settle auto-post, quiescence, hop-cap unpause across peers, and unified coordinator cursor", async () => {
   const holdSpawn = new Set(["b"]);
   const holdDeliver = new Set<string>();
   const { bridge, spawned, releaseSpawn, releaseDeliver } = createFakeHostBridge({
@@ -355,7 +355,8 @@ test("SwarmBoard enforces silent-settle auto-post, quiescence with in-flight del
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(board.counts().working, 1);
 
-  // Exceeding MAX_AUTONOMOUS_POSTS pauses peer wakeups until coordinator posts again.
+  // Exceeding MAX_AUTONOMOUS_POSTS pauses peer wakeups until coordinator posts again;
+  // posting to B alone also wakes waiting peer A holding paused hop 17.
   board.postFromCoordinator(["b"], "Reset hop counter");
   await new Promise((resolve) => setImmediate(resolve));
   const beforeCap = workerA.deliveries.length;
@@ -373,12 +374,42 @@ test("SwarmBoard enforces silent-settle auto-post, quiescence with in-flight del
   assert.match(capUpdate?.content ?? "", /autonomous board posts without coordinator input/u);
 
   workerA.settle("A idle while paused");
+  board.takePendingCoordinatorUpdate();
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(workerA.deliveries.length, atCap);
 
-  board.postFromCoordinator(["a"], "Resume and process held hop.");
+  const bBeforeUnpause = workerB.deliveries.length;
+  board.postFromCoordinator(["b"], "B, stop looping and let A finish.");
   await new Promise((resolve) => setImmediate(resolve));
-  assert.match(workerA.deliveries.at(-1) ?? "", /Hop 17 held[\s\S]*Resume and process held hop/u);
+  assert.equal(workerB.deliveries.length, bBeforeUnpause + 1);
+  assert.match(workerA.deliveries.at(-1) ?? "", /Hop 17 held/u);
+  assert.equal(board.snapshots().find((w) => w.name === "a")?.state, "working");
+
+  // Unified coordinator cursor: peer-only chatter stays buffered from idle wakes (`requireWake: true`),
+  // surfaces on mid-flight user-started turns (`requireWake: false`) or `consumeStatus()`, and is not re-delivered on quiescence.
+  await workerA.post(["b"], "Mid-flight peer detail for B");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(board.takePendingCoordinatorUpdate(), undefined);
+  const runStartUpdate = board.takePendingCoordinatorUpdate({ requireWake: false });
+  assert.match(runStartUpdate?.content ?? "", /Mid-flight peer detail for B/u);
+
+  await workerB.post(["a"], "Full peer report before status check");
+  await new Promise((resolve) => setImmediate(resolve));
+  // Read-only `/swarm` formatting leaves coordinator cursor untouched; `consumeStatus()` advances it with full unseen text.
+  assert.match(
+    formatStatusReport(board.snapshots(), board.recentPosts()),
+    /Full peer report before status check/u,
+  );
+  assert.equal(board.hasPendingCoordinatorUpdate({ requireWake: false }), true);
+  const consumed = board.consumeStatus();
+  assert.match(consumed.text, /Unseen board posts:[\s\S]*Full peer report before status check/u);
+  assert.equal(board.hasPendingCoordinatorUpdate({ requireWake: false }), false);
+
+  // Both A and B already posted in this cycle, so settling into waiting triggers neither auto-post nor duplicate quiescence delivery.
+  workerA.settle("A done without duplicate");
+  workerB.settle("B done without duplicate");
+  assert.equal(board.hasPendingCoordinatorUpdate(), false);
+  assert.equal(board.takePendingCoordinatorUpdate(), undefined);
 });
 
 test("prompt sections, tool cards, and board notifications derive from results and isolate Markdown per post", async () => {

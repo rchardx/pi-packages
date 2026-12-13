@@ -83,7 +83,12 @@ confirms the stop without waking the model.
 
 - **`Esc` kills foreground commands only.** Interrupting a turn kills a
   foreground `bash` command as usual; an already-started background job runs
-  independently of the turn and survives `Esc`.
+  independently of the turn and survives `Esc`. Completions arriving during an
+  active run are delivered at the next turn boundary rather than queued as
+  steering messages, completions arriving during an `Esc`-aborted run are
+  recorded in the session without starting a new turn, and completions arriving
+  during manual compaction or branch summarization on an idle session deliver
+  with the next run or next completion.
 - **Print and JSON modes have no background execution.** `background: true` and
   `bash_cancel` calls fail closed, while `prepareLoadout` hides top-level
   `bash_cancel` declarations without removing `bash_cancel` from the session's
