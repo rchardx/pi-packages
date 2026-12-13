@@ -1,10 +1,18 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { stripVTControlCharacters } from "node:util";
-import type { SessionEntry } from "@earendil-works/pi-coding-agent";
-import { CURSOR_MARKER } from "@earendil-works/pi-tui";
+import type {
+  ContextUsage,
+  ExtensionAPI,
+  ExtensionContext,
+  ReadonlyFooterDataProvider,
+  SessionEntry,
+  Theme,
+} from "@earendil-works/pi-coding-agent";
+import { CURSOR_MARKER, type TUI } from "@earendil-works/pi-tui";
 import {
   accumulateSessionStats,
+  createStatuslineFooter,
   formatCwd,
   formatTokens,
   orderExtensionStatuses,
@@ -258,25 +266,26 @@ test("renderStatuslineRows sanitizes untrusted location/model fields, preserves 
   assert.equal(cjkLine1At16, `${ESC}[33m子代理: 2 运${ESC}[0m...${ESC}[0m`);
 });
 
-test("accumulateSessionStats sums usage across entry kinds and tracks latest assistant cache hit rate", () => {
-  const entries = [
-    {
-      type: "usage",
-      id: "u1",
-      parentId: null,
-      timestamp: "2026-01-01T00:00:00Z",
-      kind: "cache_warm",
-      provider: "anthropic",
-      model: "claude",
-      usage: {
-        input: 100,
-        output: 0,
-        cacheRead: 900,
-        cacheWrite: 0,
-        totalTokens: 1000,
-        cost: { input: 0.01, output: 0, cacheRead: 0.01, cacheWrite: 0, total: 0.02 },
-      },
+test("accumulateSessionStats and createStatuslineFooter cache stats in O(1) per frame and invalidate cleanly", () => {
+  const firstUsageEntry = {
+    type: "usage",
+    id: "u1",
+    parentId: null,
+    timestamp: "2026-01-01T00:00:00Z",
+    kind: "cache_warm",
+    provider: "anthropic",
+    model: "claude",
+    usage: {
+      input: 100,
+      output: 0,
+      cacheRead: 900,
+      cacheWrite: 0,
+      totalTokens: 1000,
+      cost: { input: 0.01, output: 0, cacheRead: 0.01, cacheWrite: 0, total: 0.02 },
     },
+  } satisfies SessionEntry;
+  const entries: SessionEntry[] = [
+    firstUsageEntry,
     {
       type: "message",
       id: "m1",
@@ -288,6 +297,7 @@ test("accumulateSessionStats sums usage across entry kinds and tracks latest ass
         api: "anthropic-messages",
         provider: "anthropic",
         model: "claude",
+        responseModel: "claude-20261201",
         usage: {
           input: 200,
           output: 50,
@@ -306,9 +316,9 @@ test("accumulateSessionStats sums usage across entry kinds and tracks latest ass
       parentId: "m1",
       timestamp: "2026-01-01T00:00:02Z",
       kind: "subagent",
-      provider: "openai",
-      model: "gpt-6.2-sol",
-      note: "explorer",
+      provider: "openai-codex",
+      model: "gpt-6.3-astra",
+      note: "reviewer",
       usage: {
         input: 500,
         output: 150,
@@ -318,7 +328,7 @@ test("accumulateSessionStats sums usage across entry kinds and tracks latest ass
         cost: { input: 0.01, output: 0.02, cacheRead: 0, cacheWrite: 0, total: 0.03 },
       },
     },
-  ] satisfies SessionEntry[];
+  ];
 
   const stats = accumulateSessionStats(entries);
   assert.deepEqual(stats.usageTotals, {
@@ -329,4 +339,102 @@ test("accumulateSessionStats sums usage across entry kinds and tracks latest ass
     cost: 0.09,
   });
   assert.equal(stats.latestCacheHitRate, 80);
+
+  let sessionId = "s1";
+  let leafId: string | null = null;
+  let treeVersion = 0;
+  let currentEntries = entries;
+  let scans = 0;
+  let renderRequests = 0;
+  let onBranch: (() => void) | undefined;
+  let unsubscribed = false;
+  let model = {
+    id: "claude-opus-5-5",
+    provider: "anthropic",
+    reasoning: true,
+    contextWindow: 200_000,
+  } as ExtensionContext["model"];
+  let contextUsage: ContextUsage = { tokens: 20_000, contextWindow: 200_000, percent: 10 };
+
+  const footer = createStatuslineFooter(
+    {
+      getSettings: () => ({ compaction: { enabled: true } }),
+      getThinkingLevel: () => "high",
+    } as unknown as ExtensionAPI,
+    {
+      get model() {
+        return model;
+      },
+      thinkingLevel: "high",
+      getContextUsage: () => contextUsage,
+      sessionManager: {
+        getSessionId: () => sessionId,
+        getLeafId: () => leafId,
+        getEntries: () => {
+          scans++;
+          return currentEntries;
+        },
+        getCwd: () => "/home/dev/repo",
+        getSessionName: () => undefined,
+      },
+    } as unknown as ExtensionContext,
+    {
+      requestRender: () => {
+        renderRequests++;
+      },
+    } as unknown as TUI,
+    plainTheme as unknown as Theme,
+    {
+      getGitBranch: () => "main",
+      getExtensionStatuses: () => new Map(),
+      getAvailableProviderCount: () => 1,
+      onBranchChange: (cb) => {
+        onBranch = cb;
+        return () => {
+          unsubscribed = true;
+        };
+      },
+    } satisfies ReadonlyFooterDataProvider,
+    () => treeVersion,
+  );
+
+  assert.match(
+    footer.render(120)[1] ?? "",
+    /claude-opus-5-5 • high · 10\.0%\/200k \(auto\) · \$0\.090/u,
+  );
+  assert.equal(scans, 1);
+
+  // Repeated frames, visual TUI invalidate(), and cloned Model objects keep O(1) CachedStats.
+  model = model ? { ...model } : undefined;
+  footer.invalidate();
+  footer.render(120);
+  footer.render(80);
+  assert.equal(scans, 1);
+
+  // Visual invalidate() preserves CachedStats even if side-branch entries exist at the same leafId,
+  // while advancing treeVersion (session_tree) refreshes totals immediately.
+  currentEntries = [...entries, { ...firstUsageEntry, id: "u3", parentId: "u1" }];
+  footer.invalidate();
+  footer.render(120);
+  assert.equal(scans, 1);
+  treeVersion++;
+  assert.match(footer.render(120)[1] ?? "", /\$0\.110/u);
+  assert.equal(scans, 2);
+
+  // Changing modelKey, leafId, or sessionId each trigger exactly one rescan.
+  if (model) model = { ...model, contextWindow: 1_000_000 };
+  contextUsage = { tokens: 20_000, contextWindow: 1_000_000, percent: 2 };
+  assert.match(footer.render(120)[1] ?? "", /2\.0%\/1\.0M \(auto\)/u);
+  assert.equal(scans, 3);
+  leafId = "u3";
+  footer.render(120);
+  assert.equal(scans, 4);
+  sessionId = "s2";
+  footer.render(120);
+  assert.equal(scans, 5);
+
+  onBranch?.();
+  assert.equal(renderRequests, 1);
+  footer.dispose();
+  assert.equal(unsubscribed, true);
 });

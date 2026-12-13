@@ -7,26 +7,19 @@ import {
   type ToolRenderResultOptions,
 } from "@earendil-works/pi-coding-agent";
 import { Box, Container, Markdown, Spacer, Text, TruncatedText } from "@earendil-works/pi-tui";
-import { record } from "@rchardx/pi-subagents/protocol";
 import {
-  type BoardPost,
-  type BoardUpdateDetails,
-  type SwarmInput,
-  type SwarmOutput,
-  sanitizeText,
+  durationPart,
+  errorText,
+  formatDuration,
+  record,
+  sanitizeDisplayText,
   singleLine,
-} from "./protocol.ts";
+} from "@rchardx/pi-subagents/protocol";
+import type { BoardPost, BoardUpdateDetails, SwarmInput, SwarmOutput } from "./protocol.ts";
+
+export { formatDuration };
 
 type RenderContext = Parameters<NonNullable<ToolDefinition["renderResult"]>>[3];
-
-export function formatDuration(ms: number): string {
-  const seconds = Math.max(0, Math.round(ms / 1000));
-  if (seconds < 60) return `${seconds}s`;
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return `${minutes}m${seconds % 60}s`;
-  const hours = Math.floor(minutes / 60);
-  return `${hours}h${minutes % 60}m`;
-}
 
 export function formatStatusBarText(counts: {
   working: number;
@@ -36,17 +29,6 @@ export function formatStatusBarText(counts: {
   if (counts.working > 0) parts.push(`${counts.working} working`);
   if (counts.waiting > 0) parts.push(`${counts.waiting} waiting`);
   return parts.length > 0 ? `swarm: ${parts.join(" · ")}` : undefined;
-}
-
-function errorText(result: AgentToolResult<unknown>, theme: Theme): Text {
-  const text = result.content
-    .flatMap((item) => (item.type === "text" ? [item.text] : []))
-    .join("\n");
-  return new Text(theme.fg("error", sanitizeText(text)), 0, 0);
-}
-
-function durationPart(durationMs: number | undefined): string[] {
-  return durationMs !== undefined ? [`${(durationMs / 1000).toFixed(1)}s`] : [];
 }
 
 export function renderSwarmCall(args: Partial<SwarmInput> | undefined, theme: Theme) {
@@ -131,7 +113,7 @@ export function renderSwarmResult(
           ? `Killed ${details.killed.map((n) => `@${n}`).join(", ")}`
           : "No active workers to kill"
         : `Posted #${details.postId ?? 1} to ${(details.to ?? []).map((n) => `@${n}`).join(", ")}`;
-  const body = details.body ? sanitizeText(details.body).trim() : "";
+  const body = details.body ? sanitizeDisplayText(details.body).trim() : "";
   const meta = [
     summary,
     ...durationPart(context.durationMs),
@@ -189,7 +171,7 @@ export const renderBoardNotification: MessageRenderer<BoardUpdateDetails> = (
     for (const post of details.posts) {
       const targets = post.to.map((name) => `@${singleLine(name, 32)}`).join(", ");
       const header = `#${post.id} [${singleLine(post.from, 32)} -> ${targets}]`;
-      const body = sanitizeText(post.message).trim();
+      const body = sanitizeDisplayText(post.message).trim();
       box.addChild(new Spacer(1));
       box.addChild(new Text(theme.fg("accent", header), 0, 0));
       if (body) {

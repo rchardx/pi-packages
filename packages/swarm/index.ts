@@ -1,11 +1,9 @@
 import { fileURLToPath } from "node:url";
-import type {
-  ExtensionAPI,
-  ExtensionContext,
-  SessionBoundaryDraft,
-} from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
   CHILD_ENV,
+  installRootDelivery,
+  isPersistentHostMode,
   isToolReachable,
   SUBAGENT_TOOL_NAMES,
   type SubagentChildBridge,
@@ -40,10 +38,6 @@ import {
 } from "./src/render.ts";
 
 const SWARM_EXTENSION_PATH = fileURLToPath(import.meta.url);
-
-function isPersistentHostMode(mode: ExtensionContext["mode"]): boolean {
-  return mode === "tui" || mode === "rpc";
-}
 
 function assertPersistentHostMode(ctx: ExtensionContext): void {
   if (!isPersistentHostMode(ctx.mode)) {
@@ -106,7 +100,16 @@ export default function swarm(pi: ExtensionAPI) {
   let currentCtx: ExtensionContext | undefined;
   let persistentModeAvailable = false;
   let sessionClosed = false;
-  let wakeRequested = false;
+
+  const delivery = installRootDelivery(pi, {
+    getContext: () => currentCtx,
+    takeWakeUpdate: () => board?.takePendingCoordinatorUpdate(),
+    takeRunStartUpdate: () => board?.takePendingCoordinatorUpdate({ requireWake: false }),
+    drainBoundaryUpdates: () => {
+      const update = board?.takePendingCoordinatorUpdate();
+      return update ? [update] : [];
+    },
+  });
 
   function updateStatus(ctx = currentCtx): void {
     if (!ctx || sessionClosed) return;
@@ -114,20 +117,12 @@ export default function swarm(pi: ExtensionAPI) {
     ctx.ui.setStatus("swarm", formatStatusBarText(counts));
   }
 
-  function wakeIdleSession(): void {
-    if (sessionClosed || wakeRequested || !currentCtx?.isIdle()) return;
-    const update = board?.takePendingCoordinatorUpdate();
-    if (!update) return;
-    wakeRequested = true;
-    pi.sendMessage({ ...update, display: true }, { triggerTurn: true });
-  }
-
   function ensureBoard(): SwarmBoard {
     if (!board) {
       board = new SwarmBoard({
         swarmExtensionPath: SWARM_EXTENSION_PATH,
         onUpdate: () => updateStatus(),
-        onCoordinatorWake: () => wakeIdleSession(),
+        onCoordinatorWake: () => delivery.wakeIdle(),
       });
     }
     return board;
@@ -151,7 +146,6 @@ export default function swarm(pi: ExtensionAPI) {
   });
 
   pi.on("before_agent_start", async (event) => {
-    wakeRequested = false;
     if (persistentModeAvailable && isToolReachable(SWARM_TOOL_NAME, event.systemPromptOptions)) {
       const rolesPrompt = await subagentHostBridge.tryAcquire(pi)?.getRolesPrompt("`swarm` `add`");
       event.systemPromptOptions.sections.swarm_roster = formatRosterSection(
@@ -159,35 +153,14 @@ export default function swarm(pi: ExtensionAPI) {
         rolesPrompt,
       );
     }
-    const update = board?.takePendingCoordinatorUpdate();
-    if (update) return { message: { ...update, display: true } };
+    const message = delivery.takeForRunStart();
+    if (message) return { message };
     return undefined;
-  });
-
-  const deliverAtBoundary = (event: { entries: SessionBoundaryDraft[] }) => {
-    const update = board?.takePendingCoordinatorUpdate();
-    if (!update) return undefined;
-    return {
-      entries: [...event.entries, { type: "custom_message" as const, ...update, display: true }],
-      continue: true,
-    };
-  };
-  pi.on("turn_end", deliverAtBoundary);
-  pi.on("agent_before_settle", deliverAtBoundary);
-
-  pi.on("agent_settled", (event) => {
-    if (!event.aborted) {
-      wakeIdleSession();
-      return;
-    }
-    const update = board?.takePendingCoordinatorUpdate();
-    if (update) {
-      pi.sendMessage({ ...update, display: true });
-    }
   });
 
   pi.on("session_shutdown", async (_event, ctx) => {
     sessionClosed = true;
+    delivery.close();
     try {
       await board?.closeAll();
     } finally {
@@ -319,15 +292,14 @@ export default function swarm(pi: ExtensionAPI) {
           };
         }
         case "status": {
-          const workers = activeBoard.snapshots();
-          const posts = activeBoard.recentPosts();
+          const { workers, posts, text } = activeBoard.consumeStatus();
           const output: SwarmOutput = {
             action: "status",
             workers,
             posts,
           };
           return {
-            content: [{ type: "text", text: formatStatusReport(workers, posts) }],
+            content: [{ type: "text", text }],
             details: output,
           };
         }

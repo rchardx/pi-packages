@@ -7,34 +7,29 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { Container, Markdown, Spacer, Text, TruncatedText } from "@earendil-works/pi-tui";
 import type { WaitOutcome } from "./inbox.ts";
-import { formatDuration, oneLine, sanitizeDisplayText, statusPhrase } from "./notify.ts";
-import { MAIN_AGENT_ID, type Result, type RunningAgent } from "./protocol.ts";
+import { statusPhrase } from "./notify.ts";
+import {
+  durationPart,
+  errorText,
+  formatDuration,
+  MAIN_AGENT_ID,
+  type Result,
+  type RunningAgent,
+  sanitizeDisplayText,
+  singleLine,
+} from "./protocol.ts";
 
 export type WaitDetails = WaitOutcome & { ids?: string[] };
 
 type RenderContext = Parameters<NonNullable<ToolDefinition["renderResult"]>>[3];
 
-function errorText(result: AgentToolResult<unknown>, theme: Theme): Text {
-  const text = result.content
-    .flatMap((item) => (item.type === "text" ? [item.text] : []))
-    .join("\n");
-  return new Text(theme.fg("error", sanitizeDisplayText(text)), 0, 0);
-}
-
-function durationPart(durationMs: number | undefined): string[] {
-  return durationMs !== undefined ? [`${(durationMs / 1000).toFixed(1)}s`] : [];
-}
-
-function singleLine(text: string): string {
-  return sanitizeDisplayText(text).replace(/\s+/gu, " ").trim();
-}
-
 export function renderSubagentCall(
   args: Partial<{ task: string; role: string }> | undefined,
   theme: Theme,
 ) {
-  const role = typeof args?.role === "string" ? oneLine(args.role, 64) : "";
-  const task = typeof args?.task === "string" ? singleLine(args.task) : "";
+  const role = typeof args?.role === "string" ? singleLine(args.role, 64) : "";
+  const task =
+    typeof args?.task === "string" ? singleLine(args.task, Number.POSITIVE_INFINITY) : "";
   const title =
     theme.fg("toolTitle", theme.bold("subagent")) +
     (role ? ` ${theme.fg("accent", `(${role})`)}` : "");
@@ -65,7 +60,7 @@ export function renderSubagentResult(
 }
 
 export function renderCancelCall(args: Partial<{ id: string }> | undefined, theme: Theme) {
-  const id = typeof args?.id === "string" ? oneLine(args.id, 64).slice(0, 8) : "";
+  const id = typeof args?.id === "string" ? singleLine(args.id, 64).slice(0, 8) : "";
   return new TruncatedText(
     theme.fg("toolTitle", theme.bold("subagent_cancel")) + (id ? `  ${theme.fg("muted", id)}` : ""),
     0,
@@ -125,7 +120,7 @@ export function renderListResult(
     for (const agent of agents) {
       const parts = [`- ${sanitizeDisplayText(agent.id)}`];
       if (agent.role) parts.push(sanitizeDisplayText(agent.role));
-      parts.push(formatDuration(agent.elapsedMs), oneLine(agent.task, 120));
+      parts.push(formatDuration(agent.elapsedMs), singleLine(agent.task, 120));
       view.addChild(new Text(theme.fg("muted", parts.join(" · ")), 0, 0));
     }
   }
@@ -136,8 +131,9 @@ export function renderSendCall(
   args: Partial<{ to: string; message: string }> | undefined,
   theme: Theme,
 ) {
-  const target = typeof args?.to === "string" ? oneLine(args.to, 64).slice(0, 8) : "";
-  const preview = typeof args?.message === "string" ? singleLine(args.message) : "";
+  const target = typeof args?.to === "string" ? singleLine(args.to, 64).slice(0, 8) : "";
+  const preview =
+    typeof args?.message === "string" ? singleLine(args.message, Number.POSITIVE_INFINITY) : "";
   const title =
     theme.fg("toolTitle", theme.bold("subagent_send")) +
     (target ? ` ${theme.fg("accent", `→ ${target}`)}` : "");
@@ -174,7 +170,7 @@ export function renderWaitCall(
   const ids = Array.isArray(args?.ids)
     ? args.ids
         .filter((id): id is string => typeof id === "string")
-        .map((id) => oneLine(id, 64).slice(0, 8))
+        .map((id) => singleLine(id, 64).slice(0, 8))
         .filter((id) => id.length > 0)
     : [];
   const summary = [

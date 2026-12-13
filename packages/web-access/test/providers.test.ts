@@ -1,19 +1,18 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import {
-  executeFetch,
-  fetchDeepSeek,
-  fetchExa,
-  fetchParallel,
-  PARALLEL_MIN_MAX_AGE_SECONDS,
-} from "../src/fetch.ts";
+import { executeFetch } from "../src/fetch.ts";
 import {
   DEEPSEEK_MAX_QUERY_CHARACTERS,
-  PARALLEL_MAX_QUERY_CHARACTERS,
+  fetchDeepSeek,
   searchDeepSeek,
-  searchExa,
+} from "../src/providers/deepseek.ts";
+import { fetchExa, searchExa } from "../src/providers/exa.ts";
+import {
+  fetchParallel,
+  PARALLEL_MAX_QUERY_CHARACTERS,
+  PARALLEL_MIN_MAX_AGE_SECONDS,
   searchParallel,
-} from "../src/search.ts";
+} from "../src/providers/parallel.ts";
 
 test("DeepSeek fetch and search enforce endpoint payloads, pre-auth option/query bounds, snippet fallback, and HTTP diagnostics", async () => {
   const key = "deepseek-provider-key";

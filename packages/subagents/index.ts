@@ -3,12 +3,11 @@ import type {
   ExtensionAPI,
   ExtensionContext,
   ExtensionToolContext,
-  SessionBoundaryDraft,
   ToolInfo,
 } from "@earendil-works/pi-coding-agent";
 import type { AutocompleteItem } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
-import { parentOptions } from "./src/cli.ts";
+import { MCP_RESOURCE_TOOLS, parentOptions } from "./src/cli.ts";
 import {
   formatRolesPrompt,
   isToolModifier,
@@ -28,21 +27,21 @@ import {
 import { Mailbox } from "./src/mailbox.ts";
 import {
   buildNotification,
-  formatDuration,
   formatMessage,
   MESSAGE_TYPE,
   NOTIFICATION_TYPE,
-  oneLine,
   type ResultDetails,
   renderMessageNotification,
   renderNotification,
-  sanitizeDisplayText,
 } from "./src/notify.ts";
 import {
   bounded,
   CHILD_ENV,
   COMMUNICATION_TOOLS,
   type DeliveryAck,
+  formatDuration,
+  installRootDelivery,
+  isPersistentHostMode,
   isToolReachable,
   type Launch,
   MANAGEMENT_TOOLS,
@@ -54,7 +53,10 @@ import {
   type MessageEnvelope,
   type ModelUsage,
   SUBAGENT_TOOL_NAMES,
+  sanitizeDisplayText,
+  singleLine,
   subagentHostBridge,
+  type ThinkingLevel,
 } from "./src/protocol.ts";
 import {
   renderCancelCall,
@@ -76,6 +78,17 @@ export interface ResolvedRole {
   config: RoleConfig;
 }
 
+const BUILTIN_TOOL_EXTENSIONS = new Set(["builtin:mcp", "builtin:codemode", "builtin:tool-search"]);
+
+function matchesToolPattern(pattern: string, name: string): boolean {
+  if (!pattern.includes("*")) return pattern === name;
+  const escaped = pattern
+    .split("*")
+    .map((part) => part.replace(/[.+?^${}()|[\]\\]/gu, "\\$&"))
+    .join(".*");
+  return new RegExp(`^${escaped}$`, "u").test(name);
+}
+
 function isDeclarableExposure(exposure: ToolInfo["exposure"]): boolean {
   return exposure === "direct" || exposure === "model-only";
 }
@@ -85,7 +98,12 @@ function resolveTools(
   ctx: ExtensionToolContext,
   allTools: readonly ToolInfo[],
   role?: ResolvedRole,
-): { activeTools: string[]; selected: Set<string> } {
+): {
+  mode: "inherit" | "modify" | "replace";
+  activeTools: string[];
+  selected: Set<string>;
+  excluded: string[];
+} {
   const baseActive = pi.getActiveTools().filter((name) => !MANAGEMENT_TOOLS.has(name));
   const baseRequired = ctx.tools
     .filter((tool) => !MANAGEMENT_TOOLS.has(tool.name))
@@ -93,8 +111,10 @@ function resolveTools(
 
   if (!role || role.config.tools === undefined) {
     return {
+      mode: "inherit",
       activeTools: baseActive,
       selected: new Set([...baseRequired, ...baseActive]),
+      excluded: [],
     };
   }
 
@@ -109,6 +129,7 @@ function resolveTools(
   if (entries.length > 0 && entries.every(isToolModifier)) {
     const active = [...baseActive];
     const selected = new Set([...baseRequired, ...baseActive]);
+    const removed = new Set<string>();
     for (const entry of entries) {
       const name = entry.slice(1);
       if (entry.startsWith("+")) {
@@ -117,6 +138,7 @@ function resolveTools(
           throw new Error(`Role "${role.name}" requires unavailable tool "${name}".`);
         }
         selected.add(name);
+        removed.delete(name);
         if (isDeclarableExposure(info.exposure) && !active.includes(name)) {
           active.push(name);
         }
@@ -124,9 +146,10 @@ function resolveTools(
         const index = active.indexOf(name);
         if (index !== -1) active.splice(index, 1);
         selected.delete(name);
+        removed.add(name);
       }
     }
-    return { activeTools: active, selected };
+    return { mode: "modify", activeTools: active, selected, excluded: [...removed] };
   }
 
   const active: string[] = [];
@@ -141,7 +164,7 @@ function resolveTools(
       active.push(name);
     }
   }
-  return { activeTools: active, selected };
+  return { mode: "replace", activeTools: active, selected, excluded: [] };
 }
 
 export function environment(
@@ -156,7 +179,7 @@ export function environment(
   let provider: string;
   let model: string;
   let modelConfig: { api: string; baseUrl: string };
-  let thinking: string | undefined;
+  let thinking: ThinkingLevel | undefined;
   if (role?.config.provider && role.config.model) {
     provider = role.config.provider;
     model = role.config.model;
@@ -173,20 +196,19 @@ export function environment(
     modelConfig = { api: ctx.model.api, baseUrl: ctx.model.baseUrl };
     thinking = role?.config.thinking ?? ctx.thinkingLevel ?? pi.getThinkingLevel();
   }
-  const options = parentOptions(process.argv.slice(2), process.cwd());
   if (!task.trim() || Buffer.byteLength(task) > MAX_TASK_BYTES)
     throw new Error(`Task must be nonempty and at most ${MAX_TASK_BYTES} bytes.`);
-  const extensions = new Set([...options.extensions, ...(overrides?.extraExtensions ?? [])]);
   const allTools = pi.getAllTools();
   const resolvedTools = resolveTools(pi, ctx, allTools, role);
+  const options = parentOptions(process.argv.slice(2), process.cwd());
+  const extensions = new Set([...options.extensions, ...(overrides?.extraExtensions ?? [])]);
+  const includeSet = new Set(overrides?.includeTools ?? []);
   const omitSet = new Set([
     ...(overrides?.omitTools ?? []),
     ...(overrides?.managed ? COMMUNICATION_TOOLS : []),
   ]);
   const activeTools = resolvedTools.activeTools.filter((name) => !omitSet.has(name));
   const selected = new Set([...resolvedTools.selected].filter((name) => !omitSet.has(name)));
-  // Pi registers these as each process connects its MCP servers, and waits for a server when
-  // a prompt or call needs it. A child allows them without demanding them at startup.
   const mcpTools = new Set<string>();
   let reachesOtherTools = false;
   for (const tool of allTools) {
@@ -198,7 +220,7 @@ export function environment(
       if (
         !options.noExtensions &&
         !(options.noMcp && path === "builtin:mcp") &&
-        ["builtin:mcp", "builtin:codemode", "builtin:tool-search"].includes(path)
+        BUILTIN_TOOL_EXTENSIONS.has(path)
       )
         extensions.add(path);
     } else if (isAbsolute(path)) {
@@ -210,11 +232,85 @@ export function environment(
         `Tool ${tool.name} has no reloadable extension path (${path}). Inline/SDK tools cannot be copied into a child process.`,
       );
   }
-  for (const extraTool of overrides?.includeTools ?? []) {
+  for (const extraTool of includeSet) {
     selected.add(extraTool);
     if (!activeTools.includes(extraTool)) activeTools.push(extraTool);
   }
-  const disableMcp = !options.noMcp && mcpTools.size === 0 && !reachesOtherTools;
+
+  const allPendingNamespaces = pi.getPendingNamespaces();
+  const hasPendingMcp = allPendingNamespaces.some(({ namespace }) =>
+    namespace.name.startsWith("mcp__"),
+  );
+  const requiredTools = [...selected].filter((name) => !mcpTools.has(name));
+  const extraExcludes: string[] = [];
+  let allowedTools: string[] | undefined;
+  let mcpDisabledBySelection = false;
+
+  if (resolvedTools.mode === "replace") {
+    allowedTools = [...selected];
+    if (mcpTools.size === 0) {
+      mcpDisabledBySelection = true;
+    } else if (![...mcpTools].some((name) => name.startsWith("mcp__"))) {
+      extraExcludes.push(
+        "mcp__*",
+        ...[...MCP_RESOURCE_TOOLS].filter((name) => !mcpTools.has(name)),
+      );
+    }
+  } else {
+    const roleExcluded = resolvedTools.excluded.filter((name) => !includeSet.has(name));
+    const unselectedParentTools = allTools
+      .filter((tool) => !selected.has(tool.name) && !includeSet.has(tool.name))
+      .map((tool) => tool.name);
+    extraExcludes.push(
+      ...MANAGEMENT_TOOLS,
+      ...[...omitSet].filter((name) => !includeSet.has(name)),
+      ...roleExcluded,
+      ...unselectedParentTools,
+    );
+
+    const parentAllowed = options.allowedTools;
+    if (parentAllowed === undefined) {
+      allowedTools = selected.size === 0 && allPendingNamespaces.length === 0 ? [] : undefined;
+    } else {
+      const includeAllowed = [...includeSet].filter(
+        (name) => !options.excludeTools.some((pattern) => matchesToolPattern(pattern, name)),
+      );
+      allowedTools = [...new Set([...parentAllowed, ...includeAllowed])];
+    }
+
+    const excludedSet = new Set([...options.excludeTools, ...extraExcludes]);
+    const parentFiltersMcp =
+      parentAllowed !== undefined &&
+      (parentAllowed.length === 0 || parentAllowed.some((entry) => entry.startsWith("mcp__")));
+    const parentBlocksAllMcp =
+      parentFiltersMcp &&
+      !parentAllowed.some(
+        (entry) =>
+          !excludedSet.has(entry) &&
+          (entry.includes("*") || entry.startsWith("mcp__") || MCP_RESOURCE_TOOLS.has(entry)),
+      );
+    mcpDisabledBySelection = parentBlocksAllMcp || (mcpTools.size === 0 && !reachesOtherTools);
+  }
+
+  const excludeTools = [...new Set([...options.excludeTools, ...extraExcludes])];
+  const disableMcp = !options.noMcp && mcpDisabledBySelection;
+  if (disableMcp || options.noMcp) {
+    extensions.delete("builtin:mcp");
+  } else if (
+    !options.noExtensions &&
+    (mcpTools.size > 0 ||
+      hasPendingMcp ||
+      pi.getCommands().some((cmd) => cmd.sourceInfo.path === "builtin:mcp"))
+  ) {
+    extensions.add("builtin:mcp");
+  }
+
+  const cliFlags = [
+    ...options.flags,
+    ...(excludeTools.length > 0 ? ["--exclude-tools", excludeTools.join(",")] : []),
+    ...(disableMcp ? ["--no-mcp"] : []),
+  ];
+
   return {
     ...(role ? { role: role.name } : {}),
     ...(role?.config.instructions ? { instructions: role.config.instructions } : {}),
@@ -226,18 +322,14 @@ export function environment(
     trusted: ctx.isProjectTrusted(),
     extensions: [...extensions],
     activeTools,
-    requiredTools: [...selected].filter((name) => !mcpTools.has(name)),
-    mcpTools: [...mcpTools],
-    cliFlags: disableMcp ? [...options.flags, "--no-mcp"] : options.flags,
+    requiredTools,
+    ...(allowedTools !== undefined ? { allowedTools } : {}),
+    cliFlags,
     task,
   };
 }
 
 const ROOT_TOOL_NAMES = new Set<string>(SUBAGENT_TOOL_NAMES);
-
-function isPersistentHostMode(mode: ExtensionContext["mode"]): boolean {
-  return mode === "tui" || mode === "rpc";
-}
 
 function assertPersistentHostMode(ctx: ExtensionContext): void {
   if (!isPersistentHostMode(ctx.mode)) {
@@ -275,7 +367,7 @@ export function completeSubagentArgs(
       description: [
         ...(child.role ? [child.role] : []),
         formatDuration(now - child.startedAt),
-        oneLine(child.task),
+        singleLine(child.task),
       ].join(" · "),
     }));
   return items.length > 0 ? items : null;
@@ -306,22 +398,13 @@ export default function subagents(pi: ExtensionAPI) {
     return config ? formatRolesPrompt(config.roles, target) : undefined;
   }
 
-  // Updates reach the root agent through handoffs Pi completes synchronously: the
-  // messages that start a run, or session entries appended at a run boundary. None
-  // waits in Pi's steering queue.
-  //
-  // Pi defers a run requested while agent_settled handlers execute and stays idle
-  // until it begins, so a wake is requested once and later updates wait for that run.
-  let wakeRequested = false;
-  function wakeIdleSession(): void {
-    if (sessionClosed || wakeRequested || !currentCtx?.isIdle()) return;
-    const update = mailbox.take();
-    if (!update) return;
-    wakeRequested = true;
-    pi.sendMessage({ ...update, display: true }, { triggerTurn: true });
-  }
+  const delivery = installRootDelivery(pi, {
+    getContext: () => currentCtx,
+    takeWakeUpdate: () => mailbox.take(),
+    drainBoundaryUpdates: () => mailbox.drain(),
+  });
+
   pi.on("before_agent_start", async (event) => {
-    wakeRequested = false;
     // While swarm is reachable it owns delegation, and its <swarm_roster> lists roles for `swarm add`.
     const opts = event.systemPromptOptions;
     if (
@@ -332,10 +415,8 @@ export default function subagents(pi: ExtensionAPI) {
       const rolesSection = await getRolesPrompt();
       if (rolesSection) opts.sections.subagent_roles = rolesSection;
     }
-    // Pi accepts one extra starting message per handler, so the oldest pending update
-    // reaches the first model request; any others follow at the first turn boundary.
-    const update = mailbox.take();
-    if (update) return { message: { ...update, display: true } };
+    const message = delivery.takeForRunStart();
+    if (message) return { message };
   });
 
   function deliverToMain(envelope: MessageEnvelope): DeliveryAck {
@@ -349,7 +430,7 @@ export default function subagents(pi: ExtensionAPI) {
       envelope.from,
     );
     if (!accepted) return { accepted: false, reason: "queue_full" };
-    wakeIdleSession();
+    delivery.wakeIdle();
     return { accepted: true };
   }
 
@@ -367,7 +448,10 @@ export default function subagents(pi: ExtensionAPI) {
       if (!sessionClosed && !usageErrorReported) {
         usageErrorReported = true;
         const detail = error instanceof Error ? error.message : String(error);
-        currentCtx?.ui.notify(`Failed to record ${kind} usage: ${oneLine(detail, 160)}`, "warning");
+        currentCtx?.ui.notify(
+          `Failed to record ${kind} usage: ${singleLine(detail, 160)}`,
+          "warning",
+        );
       }
     }
   }
@@ -381,7 +465,7 @@ export default function subagents(pi: ExtensionAPI) {
             { customType: NOTIFICATION_TYPE, ...buildNotification(child, result) },
             child.id,
           );
-          wakeIdleSession();
+          delivery.wakeIdle();
         },
         onChange: () => {
           updateStatus();
@@ -450,32 +534,9 @@ export default function subagents(pi: ExtensionAPI) {
     updateStatus(ctx);
   });
 
-  const deliverAtBoundary = (event: { entries: SessionBoundaryDraft[] }) => {
-    const updates = mailbox.drain();
-    if (updates.length === 0) return;
-    return {
-      entries: [
-        ...event.entries,
-        ...updates.map((update) => ({ type: "custom_message" as const, ...update, display: true })),
-      ],
-      continue: true,
-    };
-  };
-  pi.on("turn_end", deliverAtBoundary);
-  pi.on("agent_before_settle", deliverAtBoundary);
-
-  pi.on("agent_settled", (event) => {
-    if (!event.aborted) {
-      wakeIdleSession();
-      return;
-    }
-    // The user stopped the run: record what arrived after its last boundary
-    // without starting another one.
-    for (const update of mailbox.drain()) pi.sendMessage({ ...update, display: true });
-  });
-
   pi.on("session_shutdown", async () => {
     sessionClosed = true;
+    delivery.close();
     mailbox.clear();
     try {
       await tasks?.shutdown();
@@ -517,7 +578,7 @@ export default function subagents(pi: ExtensionAPI) {
       const [subcommand, id, ...rest] = trimmed.split(/\s+/u);
       if (subcommand !== "stop") {
         ctx.ui.notify(
-          `Unknown /subagents subcommand "${oneLine(subcommand ?? "", 64)}". Usage: /subagents [stop <id>]`,
+          `Unknown /subagents subcommand "${singleLine(subcommand ?? "", 64)}". Usage: /subagents [stop <id>]`,
           "error",
         );
         return;
@@ -529,17 +590,20 @@ export default function subagents(pi: ExtensionAPI) {
 
       const outcome = await tasks?.stop(id);
       if (!outcome || outcome.status === "not_found") {
-        ctx.ui.notify(`No running subagent ${oneLine(id, 64)} in this session.`, "error");
+        ctx.ui.notify(`No running subagent ${singleLine(id, 64)} in this session.`, "error");
         return;
       }
       if (outcome.status === "stopping") {
-        ctx.ui.notify(`Subagent ${oneLine(id, 64)} is already stopping.`, "error");
+        ctx.ui.notify(`Subagent ${singleLine(id, 64)} is already stopping.`, "error");
         return;
       }
       if (sessionClosed) return;
       const { task: stopped } = outcome;
       const roleTag = stopped.role ? ` (${stopped.role})` : "";
-      ctx.ui.notify(`Stopped subagent ${stopped.id}${roleTag}: ${oneLine(stopped.task)}`, "info");
+      ctx.ui.notify(
+        `Stopped subagent ${stopped.id}${roleTag}: ${singleLine(stopped.task)}`,
+        "info",
+      );
     },
   });
 

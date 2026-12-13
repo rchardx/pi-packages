@@ -1,5 +1,8 @@
+import { delimiter, join } from "node:path";
 import {
+  type AgentActivityOutcome,
   type AgentToolResult,
+  type BashOperations,
   type BashToolDetails,
   type BashToolOptions,
   createBashToolDefinition,
@@ -8,6 +11,8 @@ import {
   DEFAULT_MAX_LINES,
   type ExtensionAPI,
   type ExtensionContext,
+  getAgentDir,
+  type SessionBoundaryDraft,
   type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import { type AutocompleteItem, Container } from "@earendil-works/pi-tui";
@@ -79,6 +84,77 @@ function backgroundAllowed(ctx: ExtensionContext): boolean {
   return ctx.mode === "tui" || ctx.mode === "rpc";
 }
 
+function resolveBashEnv(ctx: ExtensionContext): NodeJS.ProcessEnv {
+  const binDir = join(getAgentDir(), "bin");
+  const pathKey = Object.keys(process.env).find((key) => key.toLowerCase() === "path") ?? "PATH";
+  const currentPath = process.env[pathKey] ?? "";
+  const entries = currentPath.split(delimiter).filter(Boolean);
+  const {
+    PI_SESSION_FILE: _file,
+    PI_PROVIDER: _provider,
+    PI_MODEL: _model,
+    PI_REASONING_LEVEL: _reasoning,
+    ...baseEnv
+  } = process.env;
+  const sessionFile = ctx.sessionManager.getSessionFile();
+  return {
+    ...baseEnv,
+    [pathKey]: entries.includes(binDir)
+      ? currentPath
+      : [binDir, currentPath].filter(Boolean).join(delimiter),
+    PI_SESSION_ID: ctx.sessionManager.getSessionId(),
+    ...(sessionFile ? { PI_SESSION_FILE: sessionFile } : {}),
+    ...(ctx.model ? { PI_PROVIDER: ctx.model.provider, PI_MODEL: ctx.model.id } : {}),
+    ...(ctx.thinkingLevel ? { PI_REASONING_LEVEL: ctx.thinkingLevel } : {}),
+  };
+}
+
+async function runBackgroundJob(
+  localOps: BashOperations,
+  session: SessionJobs,
+  job: JobRecord,
+  command: string,
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  timeout: number | undefined,
+  timeoutMs: number | undefined,
+): Promise<JobOutcome> {
+  let timeoutSignal: AbortSignal | undefined;
+  const abortedOrTimedOut = (): JobOutcome | undefined => {
+    if (job.controller.signal.aborted) return { kind: "aborted" };
+    if (timeout !== undefined && timeoutSignal?.aborted) {
+      return { kind: "timeout", seconds: timeout };
+    }
+    return undefined;
+  };
+  try {
+    timeoutSignal = timeoutMs !== undefined ? AbortSignal.timeout(timeoutMs) : undefined;
+    const signal = timeoutSignal
+      ? AbortSignal.any([job.controller.signal, timeoutSignal])
+      : job.controller.signal;
+    const { exitCode } = await localOps.exec(command, cwd, {
+      env,
+      signal,
+      onData: (chunk) => {
+        if (session.isActive(job)) job.tail.append(chunk);
+      },
+    });
+    return (
+      abortedOrTimedOut() ??
+      (exitCode === null
+        ? { kind: "error", message: "Command terminated without an exit code" }
+        : { kind: "exit", exitCode })
+    );
+  } catch (error) {
+    return (
+      abortedOrTimedOut() ?? {
+        kind: "error",
+        message: error instanceof Error ? error.message : String(error),
+      }
+    );
+  }
+}
+
 function updateStatus(ctx: ExtensionContext, session: SessionJobs): void {
   const count = session.shuttingDown ? 0 : session.runningCount();
   ctx.ui.setStatus("background", count > 0 ? `background: ${count} running` : undefined);
@@ -148,6 +224,26 @@ export default function background(pi: ExtensionAPI) {
       }
     : undefined;
 
+  interface PendingNotification {
+    customType: typeof NOTIFICATION_TYPE;
+    content: string;
+    details: NotificationDetails;
+  }
+  const pendingNotifications: PendingNotification[] = [];
+  let wakeRequested = false;
+
+  function wakeIdleSession(ctx = currentCtx): void {
+    if (session.shuttingDown || wakeRequested || !ctx?.isIdle()) return;
+    const next = pendingNotifications.shift();
+    if (!next) return;
+    wakeRequested = true;
+    try {
+      pi.sendMessage({ ...next, display: true }, { triggerTurn: true });
+    } catch {
+      wakeRequested = false;
+    }
+  }
+
   pi.on("session_start", (_event, ctx) => {
     currentCtx = ctx;
     persistentModeAvailable = backgroundAllowed(ctx);
@@ -160,8 +256,47 @@ export default function background(pi: ExtensionAPI) {
     updateStatus(ctx, session);
   });
 
+  pi.on("before_agent_start", () => {
+    wakeRequested = false;
+    const next = pendingNotifications.shift();
+    if (next) return { message: { ...next, display: true } };
+  });
+
+  const deliverAtBoundary = (event: {
+    entries: SessionBoundaryDraft[];
+    outcome: AgentActivityOutcome;
+  }) => {
+    if (event.outcome === "aborted" || pendingNotifications.length === 0) return;
+    const batch = pendingNotifications.splice(0);
+    return {
+      entries: [
+        ...event.entries,
+        ...batch.map((note) => ({ type: "custom_message" as const, ...note, display: true })),
+      ],
+      continue: true,
+    };
+  };
+  pi.on("turn_end", deliverAtBoundary);
+  pi.on("agent_before_settle", deliverAtBoundary);
+
+  pi.on("agent_settled", (event) => {
+    if (!event.aborted) {
+      wakeIdleSession();
+      return;
+    }
+    for (const note of pendingNotifications.splice(0)) {
+      try {
+        pi.sendMessage({ ...note, display: true });
+      } catch {
+        // The session already closed.
+      }
+    }
+  });
+
   pi.on("session_shutdown", async (_event, ctx) => {
     session.shuttingDown = true;
+    pendingNotifications.length = 0;
+    wakeRequested = false;
     updateStatus(currentCtx ?? ctx, session);
     await session.killAll();
   });
@@ -270,11 +405,13 @@ export default function background(pi: ExtensionAPI) {
         );
       }
       signal?.throwIfAborted();
+      let timeoutMs: number | undefined;
       if (timeout !== undefined) {
         if (!Number.isFinite(timeout) || timeout <= 0) {
           throw new Error("Invalid timeout: must be a finite number of seconds");
         }
-        if (timeout * 1000 > MAX_TIMEOUT_MS) {
+        timeoutMs = Math.ceil(timeout * 1000);
+        if (timeoutMs > MAX_TIMEOUT_MS) {
           throw new Error(`Invalid timeout: maximum is ${MAX_TIMEOUT_MS / 1000} seconds`);
         }
       }
@@ -294,6 +431,7 @@ export default function background(pi: ExtensionAPI) {
       const localOps = createLocalBashOperations(
         shellPath !== undefined ? { shellPath } : undefined,
       );
+      const resolvedCommand = commandPrefix ? `${commandPrefix}\n${command}` : command;
       const job: JobRecord = {
         id: session.newJobId(),
         command,
@@ -305,72 +443,26 @@ export default function background(pi: ExtensionAPI) {
 
       session.jobs.set(job.id, job);
 
-      let outcome: JobOutcome | undefined;
-      const execPromise = createBashToolDefinition(ctx.cwd, {
-        ...bashOptions,
-        operations: {
-          exec: async (resolvedCommand, cwd, opts) => {
-            try {
-              const res = await localOps.exec(resolvedCommand, cwd, {
-                ...opts,
-                onData: (chunk) => {
-                  if (session.isActive(job)) job.tail.append(chunk);
-                },
-              });
-              outcome =
-                res.exitCode === null
-                  ? { kind: "error", message: "Command terminated without an exit code" }
-                  : { kind: "exit", exitCode: res.exitCode };
-              return res;
-            } catch (error) {
-              const message = error instanceof Error ? error.message : String(error);
-              if (message === "aborted") {
-                outcome = { kind: "aborted" };
-              } else if (message.startsWith("timeout:")) {
-                outcome = {
-                  kind: "timeout",
-                  seconds: Number(message.slice("timeout:".length)),
-                };
-              } else {
-                outcome = { kind: "error", message };
-              }
-              throw error;
-            }
-          },
-        },
-      }).execute(
-        toolCallId,
-        { command, ...(timeout === undefined ? {} : { timeout }) },
-        job.controller.signal,
-        undefined,
-        ctx,
+      const outcomePromise = runBackgroundJob(
+        localOps,
+        session,
+        job,
+        resolvedCommand,
+        ctx.cwd,
+        resolveBashEnv(ctx),
+        timeout,
+        timeoutMs,
       );
-      job.settled = execPromise.then(
-        () => {},
-        () => {},
-      );
+      job.settled = outcomePromise.then(() => {});
       updateStatus(currentCtx ?? ctx, session);
-      execPromise.then(
-        () =>
-          finalizeJob(
-            pi,
-            () => currentCtx ?? ctx,
-            session,
-            job,
-            outcome ?? { kind: "error", message: "bash tool returned no result" },
-          ),
-        (error: unknown) =>
-          finalizeJob(
-            pi,
-            () => currentCtx ?? ctx,
-            session,
-            job,
-            outcome ?? {
-              kind: "error",
-              message: error instanceof Error ? error.message : String(error),
-            },
-          ),
-      );
+      void outcomePromise.then((outcome) => {
+        if (!session.finishJob(job, () => updateStatus(currentCtx ?? ctx, session))) return;
+        if (session.shuttingDown || outcome.kind === "aborted") return;
+        const durationMs = Date.now() - job.startedAtMs;
+        const { content, details } = buildNotification(job, outcome, durationMs);
+        pendingNotifications.push({ customType: NOTIFICATION_TYPE, content, details });
+        wakeIdleSession(currentCtx ?? ctx);
+      });
 
       return {
         content: [{ type: "text", text: `Started background job ${job.id}.` }],
@@ -401,14 +493,11 @@ export default function background(pi: ExtensionAPI) {
         );
       }
       signal?.throwIfAborted();
-      const trimmedId = job_id.trim();
-      const displayId = oneLine(trimmedId, 64) || "(empty)";
-      if (!trimmedId) {
-        throw new Error(`No running background job ${displayId} in this session.`);
-      }
-      const stopped = await session.stopJob(trimmedId);
+      const stopped = await session.stopJob(job_id.trim());
       if (!stopped) {
-        throw new Error(`No running background job ${displayId} in this session.`);
+        throw new Error(
+          `No running background job ${oneLine(job_id, 64) || "(empty)"} in this session.`,
+        );
       }
       if (!session.shuttingDown) {
         updateStatus(currentCtx ?? ctx, session);
@@ -434,25 +523,4 @@ export default function background(pi: ExtensionAPI) {
       };
     },
   });
-}
-
-function finalizeJob(
-  pi: ExtensionAPI,
-  getCtx: () => ExtensionContext,
-  session: SessionJobs,
-  job: JobRecord,
-  outcome: JobOutcome,
-): void {
-  if (!session.finishJob(job, () => updateStatus(getCtx(), session))) return;
-  if (session.shuttingDown || outcome.kind === "aborted") return;
-  const durationMs = Date.now() - job.startedAtMs;
-  const { content, details } = buildNotification(job, outcome, durationMs);
-  try {
-    pi.sendMessage(
-      { customType: NOTIFICATION_TYPE, content, display: true, details },
-      { triggerTurn: true, deliverAs: "steer" },
-    );
-  } catch {
-    // The session already closed.
-  }
 }

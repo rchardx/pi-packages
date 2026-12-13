@@ -1,8 +1,13 @@
 import type {
+  AgentToolResult,
   ExtensionAPI,
+  ExtensionContext,
   ExtensionToolContext,
+  SessionBoundaryDraft,
+  Theme,
   UsageRecord,
 } from "@earendil-works/pi-coding-agent";
+import { stripTerminalSequences, Text } from "@earendil-works/pi-tui";
 
 export const CHILD_ENV = "PI_SUBAGENTS_CHILD";
 export const MAIN_AGENT_ID = "main";
@@ -40,6 +45,27 @@ export const MAX_ROOT_WAIT_SECONDS = 3600;
 export const WAIT_COALESCE_MS = 25;
 export const MAX_TERMINAL_RECORDS = 256;
 
+export type ThinkingLevel = ReturnType<ExtensionAPI["getThinkingLevel"]>;
+export const THINKING_LEVELS = [
+  "off",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+] as const satisfies readonly ThinkingLevel[];
+const THINKING_LEVEL_CHECK: Record<ThinkingLevel, true> = {
+  off: true,
+  minimal: true,
+  low: true,
+  medium: true,
+  high: true,
+  xhigh: true,
+  max: true,
+};
+void THINKING_LEVEL_CHECK;
+
 export const STATUSES = ["completed", "failed", "cancelled", "timed_out", "limit_reached"] as const;
 export type Status = (typeof STATUSES)[number];
 export type Usage = UsageRecord["usage"];
@@ -71,15 +97,18 @@ export interface Launch {
   provider: string;
   model: string;
   modelConfig?: { api: string; baseUrl: string };
-  thinking?: string;
+  thinking?: ThinkingLevel;
   trusted: boolean;
   extensions: string[];
   /** Direct model exposure, restored after the CLI registers the allowed tools. */
   activeTools: string[];
   /** Active and indirectly callable tools that must be registered before the first prompt. */
   requiredTools: string[];
-  /** Built-in MCP tools: allowed, but registered whenever the child's own servers connect. */
-  mcpTools: string[];
+  /**
+   * CLI `--tools` allowlist entries (`[]` passes `--no-tools`; `undefined` omits `--tools` so Pi
+   * registers all non-excluded tools, including pending namespaces).
+   */
+  allowedTools?: string[];
   cliFlags?: string[];
   maxRequests?: number;
   deadlineMs?: number;
@@ -143,18 +172,9 @@ export function isUsage(value: unknown): value is Usage {
     isNonNegativeNumber(value.output) &&
     isNonNegativeNumber(value.cacheRead) &&
     isNonNegativeNumber(value.cacheWrite) &&
-    (value.cacheWrite1h === undefined || isNonNegativeNumber(value.cacheWrite1h)) &&
-    (value.reasoning === undefined || isNonNegativeNumber(value.reasoning)) &&
-    (value.imageOutput === undefined || isNonNegativeNumber(value.imageOutput)) &&
     isNonNegativeNumber(value.totalTokens) &&
     record(value.cost) &&
-    isNonNegativeNumber(value.cost.input) &&
-    isNonNegativeNumber(value.cost.output) &&
-    isNonNegativeNumber(value.cost.cacheRead) &&
-    isNonNegativeNumber(value.cost.cacheWrite) &&
-    isNonNegativeNumber(value.cost.total) &&
-    (value.cost.totalFromProvider === undefined ||
-      typeof value.cost.totalFromProvider === "boolean")
+    isNonNegativeNumber(value.cost.total)
   );
 }
 
@@ -242,13 +262,141 @@ export function validateWaitTimeout(
   return seconds;
 }
 
-export function bounded(text: string, bytes = MAX_REPORT_BYTES): string {
-  if (Buffer.byteLength(text) <= bytes) return text;
-  const suffix = "\n[truncated]";
-  const buffer = Buffer.from(text);
-  let end = bytes - Buffer.byteLength(suffix);
+export function isPersistentHostMode(mode: ExtensionContext["mode"]): boolean {
+  return mode === "tui" || mode === "rpc";
+}
+
+export function formatDuration(ms: number): string {
+  const seconds = Math.max(0, Math.round(ms / 1000));
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}m${seconds % 60}s`;
+  const hours = Math.floor(minutes / 60);
+  return `${hours}h${minutes % 60}m`;
+}
+
+/** Strip terminal escape sequences and control characters before TUI display. */
+export function sanitizeDisplayText(value: string): string {
+  return stripTerminalSequences(value)
+    .replace(/\r\n?/gu, "\n")
+    .replace(/[\p{Cc}]/gu, (character) =>
+      character === "\n" || character === "\t" ? character : "",
+    );
+}
+
+/** Single-line, codepoint-safe summary for collapsed cards and listings. */
+export function singleLine(text: string, max = 80): string {
+  const flat = sanitizeDisplayText(text).trim().replace(/\s+/gu, " ");
+  if (!Number.isFinite(max)) return flat;
+  const chars = [...flat];
+  return chars.length <= max ? flat : `${chars.slice(0, Math.max(0, max - 1)).join("")}…`;
+}
+
+export function errorText(result: AgentToolResult<unknown>, theme: Theme): Text {
+  const text = result.content
+    .flatMap((item) => (item.type === "text" ? [item.text] : []))
+    .join("\n");
+  return new Text(theme.fg("error", sanitizeDisplayText(text)), 0, 0);
+}
+
+export function durationPart(durationMs: number | undefined): string[] {
+  return durationMs !== undefined ? [`${(durationMs / 1000).toFixed(1)}s`] : [];
+}
+
+export function boundedUtf8(
+  text: string,
+  maxBytes = MAX_REPORT_BYTES,
+  suffix = "\n[truncated]",
+): string {
+  const buffer = Buffer.from(text, "utf8");
+  if (buffer.byteLength <= maxBytes) return text;
+  let end = Math.max(0, maxBytes - Buffer.byteLength(suffix, "utf8"));
   while (end > 0 && ((buffer[end] ?? 0) & 0xc0) === 0x80) end--;
   return buffer.subarray(0, end).toString("utf8") + suffix;
+}
+
+export const bounded = boundedUtf8;
+
+export interface RootSessionUpdate {
+  customType: string;
+  content: string;
+  details: unknown;
+}
+
+export interface RootDeliveryController {
+  wakeIdle(): void;
+  takeForRunStart(): (RootSessionUpdate & { display: true }) | undefined;
+  close(): void;
+}
+
+/**
+ * Deliver background updates to a persistent root session without placing them in Pi's
+ * steering queue: wake an idle session once, attach one extra starting message in
+ * `before_agent_start`, append boundary `custom_message` drafts on `turn_end` and
+ * `agent_before_settle`, and record post-abort updates without starting another run.
+ */
+export function installRootDelivery(
+  pi: ExtensionAPI,
+  options: {
+    getContext: () => ExtensionContext | undefined;
+    takeWakeUpdate: () => RootSessionUpdate | undefined;
+    takeRunStartUpdate?: () => RootSessionUpdate | undefined;
+    drainBoundaryUpdates: () => readonly RootSessionUpdate[];
+  },
+): RootDeliveryController {
+  let closed = false;
+  let wakeRequested = false;
+
+  const wakeIdle = (): void => {
+    if (closed || wakeRequested || !options.getContext()?.isIdle()) return;
+    const update = options.takeWakeUpdate();
+    if (!update) return;
+    wakeRequested = true;
+    pi.sendMessage({ ...update, display: true }, { triggerTurn: true });
+  };
+
+  const deliverAtBoundary = (event: { entries: SessionBoundaryDraft[]; outcome?: string }) => {
+    if (closed || event.outcome === "aborted") return undefined;
+    const updates = options.drainBoundaryUpdates();
+    if (updates.length === 0) return undefined;
+    return {
+      entries: [
+        ...event.entries,
+        ...updates.map((update) => ({
+          type: "custom_message" as const,
+          ...update,
+          display: true,
+        })),
+      ],
+      continue: true,
+    };
+  };
+
+  pi.on("turn_end", deliverAtBoundary);
+  pi.on("agent_before_settle", deliverAtBoundary);
+  pi.on("agent_settled", (event) => {
+    if (closed) return;
+    if (!event.aborted) {
+      wakeIdle();
+      return;
+    }
+    for (const update of options.drainBoundaryUpdates()) {
+      pi.sendMessage({ ...update, display: true });
+    }
+  });
+
+  return {
+    wakeIdle,
+    takeForRunStart() {
+      wakeRequested = false;
+      if (closed) return undefined;
+      const update = (options.takeRunStartUpdate ?? options.takeWakeUpdate)();
+      return update ? { ...update, display: true } : undefined;
+    },
+    close() {
+      closed = true;
+    },
+  };
 }
 
 /** With progress, each part has its own allowance, so a long error cannot crowd it out. */

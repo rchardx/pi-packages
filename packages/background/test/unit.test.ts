@@ -11,7 +11,10 @@ import {
 } from "../src/jobs.ts";
 import {
   buildNotification,
+  type CancelDetails,
   formatDuration,
+  isCancelDetails,
+  isNotificationDetails,
   isStartDetails,
   oneLine,
   renderCancelCall,
@@ -35,38 +38,34 @@ function makeJob(id: string, command = "npm test", settled = Promise.resolve()):
   };
 }
 
-test("TailBuffer preserves UTF-8 boundaries and SessionJobs serializes single-claim completion, stop, and shutdown", async () => {
+test("TailBuffer preserves UTF-8 boundaries, strips VT500 escapes in-stream, and SessionJobs serializes single-claim settlement", async () => {
   assert.equal(MAX_JOBS, 16);
   assert.equal(TAIL_BYTES, 64 * 1024);
 
-  // 1. Fixed circular buffer streams UTF-8 + VT500 across chunk boundaries without retaining per-chunk objects or control payloads.
   const buf = new TailBuffer(8);
   buf.append(Buffer.from("abcd"));
   assert.equal(buf.truncated, false);
-  for (const byte of Buffer.from("🚀ok", "utf8")) {
-    buf.append(Buffer.from([byte]));
-  }
+  for (const byte of Buffer.from("🚀ok", "utf8")) buf.append(Buffer.from([byte]));
   assert.equal(buf.truncated, true);
   assert.equal(buf.bytes, 8);
   assert.equal(buf.text(), "cd🚀ok");
+
   const utf8Ring = new TailBuffer(5);
   utf8Ring.append(Buffer.from("🚀xyz", "utf8"));
   assert.equal(utf8Ring.text(), "xyz");
-  assert.equal(utf8Ring.text().includes("\uFFFD"), false);
   utf8Ring.clear();
   assert.equal(utf8Ring.bytes, 0);
   assert.equal(utf8Ring.truncated, false);
 
-  // Split escape sequences, split CRLF, and >64 KiB APC image control strings never leak into tailText!
+  // Split escape sequences, split CRLF, CR progress bars, and >64 KiB APC payloads never leak into TailBuffer.text().
   const streamBuf = new TailBuffer();
   streamBuf.append(Buffer.from(`${ESC}[`));
-  streamBuf.append(Buffer.from("31mline1\r"));
+  streamBuf.append(Buffer.from("31m10%\r20%\rline1\r"));
   streamBuf.append(Buffer.from(`\n${ESC}[0m${ESC}_Gf=100;`));
   for (let i = 0; i < 70; i++) streamBuf.append(Buffer.alloc(1_000, 65));
   streamBuf.append(Buffer.from(`${ESC}\\OK\n`));
-  assert.equal(tailText(streamBuf.text()), "line1\nOK");
+  assert.equal(tailText(streamBuf.text(), 2), "line1\nOK");
 
-  // 65,540 independent 1-byte writes wrap cleanly inside the single pre-allocated 64 KiB ring.
   const singleByteRing = new TailBuffer();
   for (let i = 0; i < 65_536; i++) singleByteRing.append(Buffer.from([97]));
   for (const byte of Buffer.from("TAIL")) singleByteRing.append(Buffer.from([byte]));
@@ -74,14 +73,13 @@ test("TailBuffer preserves UTF-8 boundaries and SessionJobs serializes single-cl
   assert.equal(singleByteRing.truncated, true);
   assert.ok(singleByteRing.text().endsWith("aaaaTAIL"));
 
-  // 2. Unique IDs and single-claim finishJob.
   const session = createSessionJobs();
   const ids = new Set(Array.from({ length: 32 }, () => session.newJobId()));
   assert.equal(ids.size, 32);
   for (const id of ids) assert.match(id, /^bg_[0-9a-f]{8}$/u);
 
   const natural = makeJob(session.newJobId(), "echo ok");
-  natural.tail.append(Buffer.from([0x61, 0xe2, 0x82])); // 'a' + truncated 3-byte UTF-8 sequence
+  natural.tail.append(Buffer.from([0x61, 0xe2, 0x82]));
   session.jobs.set(natural.id, natural);
   let countWhenClaimed = -1;
   assert.equal(
@@ -94,7 +92,6 @@ test("TailBuffer preserves UTF-8 boundaries and SessionJobs serializes single-cl
   assert.equal(natural.tail.text(), "a\uFFFD");
   assert.equal(session.finishJob(natural), false);
 
-  // 3. Overlapping stopJob and killAll retain active registry slots until process exit and preserve appended tail.
   let releaseExit = () => {};
   const exitGate = new Promise<void>((resolve) => {
     releaseExit = resolve;
@@ -110,7 +107,7 @@ test("TailBuffer preserves UTF-8 boundaries and SessionJobs serializes single-cl
   assert.equal(fastSibling.controller.signal.aborted, false);
   assert.equal(await session.stopJob(slowExit.id), undefined);
   assert.equal(session.runningCount(), 1);
-  assert.equal(session.jobs.size, 2, "stopping job keeps active slot until settled resolves");
+  assert.equal(session.jobs.size, 2);
 
   session.shuttingDown = true;
   let killAllSettled = false;
@@ -119,7 +116,7 @@ test("TailBuffer preserves UTF-8 boundaries and SessionJobs serializes single-cl
   });
   await setImmediate();
   assert.equal(fastSibling.controller.signal.aborted, true);
-  assert.equal(killAllSettled, false, "killAll awaits already-in-flight stopJob process exit");
+  assert.equal(killAllSettled, false);
 
   releaseExit();
   await killing;
@@ -129,36 +126,37 @@ test("TailBuffer preserves UTF-8 boundaries and SessionJobs serializes single-cl
   assert.equal(session.jobs.size, 0);
 });
 
-test("VT500 state-machine sanitizers, notifications, start cards, and cancel cards uphold display invariants", () => {
+test("VT500 sanitizers, tailText bounding, runtime detail guards, and TUI cards uphold display invariants", () => {
   assert.equal(formatDuration(45_000), "45s");
   assert.equal(formatDuration(72_000), "1m12s");
   assert.equal(formatDuration(271_500_000), "75h25m");
 
-  // 1. DEC VT500 / ECMA-48 state machine: CSI, OSC/APC (BEL/ST/C1 ST), DCS (ignores BEL, ends on ST), CAN/SUB, ESC preemption.
-  assert.equal(
-    sanitizeDisplay(
+  const cleanSample = "line 1\t🚀\nline 2";
+  assert.equal(sanitizeDisplay(cleanSample), cleanSample);
+  for (const [raw, expected] of [
+    [
       `a${ESC}[31mb${ESC}]52;c;YQ==\u0007${ESC}_Gf=100;ok${ESC}\\${ESC}(0${ESC}([${ESC}c\u009d0;title\u009c\u0000c`,
-    ),
-    "abc",
-  );
-  assert.equal(sanitizeDisplay(`before${CURSOR_MARKER}after`), "beforeafter");
-  assert.equal(sanitizeDisplay("before\u009fpi:c\u0007after"), "beforeafter");
-  assert.equal(sanitizeDisplay(`${ESC}Pq#0;2;0;0;0\u009cbuild OK\u0007`), "build OK");
-  assert.equal(sanitizeDisplay(`start${ESC}Pqfoo\u0007bar${ESC}\\end`), "startend");
-  assert.equal(
-    tailText("before\u009d0;title\u0018build failed\u0007after"),
-    "beforebuild failedafter",
-  );
-  assert.equal(tailText(`${ESC}]0;unclosed${ESC}[31mbuild failed${ESC}[0m\u0007`), "build failed");
-  assert.equal(tailText(`${ESC}[1Aerror: missing file`), "error: missing file");
+      "abc",
+    ],
+    [`before${CURSOR_MARKER}after`, "beforeafter"],
+    ["before\u009fpi:c\u0007after", "beforeafter"],
+    [`${ESC}Pq#0;2;0;0;0\u009cbuild OK\u0007`, "build OK"],
+    [`start${ESC}Pqfoo\u0007bar${ESC}\\end`, "startend"],
+    ["before\u009d0;title\u0018build failed\u0007after", "beforebuild failedafter"],
+    [`${ESC}]0;unclosed${ESC}[31mbuild failed${ESC}[0m\u0007`, "build failed"],
+    [`${ESC}[1Aerror: missing file`, "error: missing file"],
+    ["10%\r20%\r30%\rdone", "10%\n20%\n30%\ndone"],
+  ] as const) {
+    assert.equal(sanitizeDisplay(raw), expected);
+  }
 
-  // 2. Codepoint-safe truncation on surrogate pairs / emoji.
-  const emojiCmd = `echo ${"🚀".repeat(20)}`;
-  const capped = oneLine(emojiCmd, 12);
+  const capped = oneLine(`echo ${"🚀".repeat(20)}`, 12);
   assert.equal([...capped].length, 12);
   assert.equal(/\p{Cs}/u.test(capped), false);
   assert.equal(oneLine("echo a\r\necho b"), "echo a ⏎ echo b");
-  assert.equal(tailText("10%\r20%\r30%\rdone", 2), "30%\ndone");
+  assert.equal(tailText("a\nb\nc\nd\n", 2), "c\nd");
+  assert.equal(tailText("   \n  "), "");
+  assert.equal(tailText("🚀".repeat(10), 40, 4), "🚀🚀🚀🚀");
 
   const theme = {
     bg: (_token: string, text: string) => text,
@@ -167,33 +165,48 @@ test("VT500 state-machine sanitizers, notifications, start cards, and cancel car
   };
   const keyHint = (_action: string, label: string) => `ctrl+o ${label}`;
 
-  // 3. Completion notification card: collapsed 3-line box truncates narrow summary; expanded wraps full command summary and shows error/tail.
+  assert.equal(isStartDetails({ jobId: "bg_a1b2c3d4" }), true);
+  assert.equal(isStartDetails({ jobId: "" }), false);
+  assert.equal(isCancelDetails({ jobId: "bg_a1b2c3d4", command: "npm test", tail: "ok" }), true);
+  assert.equal(isCancelDetails({ jobId: "bg_a1b2c3d4", command: 42, tail: "ok" }), false);
+
+  for (const malformed of [
+    undefined,
+    null,
+    "corrupt",
+    [],
+    {},
+    { jobId: "", command: "ls", outcome: "completed", durationMs: 0, tail: "" },
+    { jobId: "bg_1", command: 123, outcome: "completed", durationMs: 0, tail: "" },
+    { jobId: "bg_1", command: "ls", outcome: "unknown", durationMs: 0, tail: "" },
+    { jobId: "bg_1", command: "ls", outcome: "completed", durationMs: -1, tail: "" },
+    { jobId: "bg_1", command: "ls", outcome: "completed", durationMs: Number.NaN, tail: "" },
+    { jobId: "bg_1", command: "ls", outcome: "completed", durationMs: 0, tail: null },
+    { jobId: "bg_1", command: "ls", outcome: "completed", exitCode: "0", durationMs: 0, tail: "" },
+    { jobId: "bg_1", command: "ls", outcome: "error", durationMs: 0, tail: "", error: 99 },
+  ]) {
+    assert.equal(isNotificationDetails(malformed), false);
+    assert.equal(renderNotification({ details: malformed }, { expanded: true }, theme), undefined);
+  }
+
   const job = makeJob("bg_a1b2c3d4", "echo command_display_end");
   job.tail.append(Buffer.from("latest tail", "utf8"));
   const built = buildNotification(job, { kind: "exit", exitCode: 0 }, 72_000);
-  const collapsed = renderNotification(
-    { details: built.details },
-    { expanded: false, outputPad: 1 },
-    theme,
-  );
-  const expanded = renderNotification(
-    { details: built.details },
-    { expanded: true, outputPad: 1 },
-    theme,
-  );
+  assert.equal(isNotificationDetails(built.details), true);
+  const collapsed = renderNotification({ details: built.details }, { expanded: false }, theme);
+  const expanded = renderNotification({ details: built.details }, { expanded: true }, theme);
   assert.ok(collapsed && expanded);
   const narrow = collapsed.render(36);
   assert.equal(narrow.length, 3);
   assert.ok(narrow.every((line) => visibleWidth(line) <= 36));
   assert.doesNotMatch(narrow.join("\n"), /command_display_end/u);
   assert.match(collapsed.render(80)[1] ?? "", /bg_a1b2c3d4 · exit 0 · 1m12s/u);
-  const narrowExpandedJoined = expanded
-    .render(36)
-    .map((line) => line.trim())
-    .join("");
   assert.ok(
-    narrowExpandedJoined.includes("command_display_end"),
-    "expanded notification wraps full command summary on narrow widths",
+    expanded
+      .render(36)
+      .map((line) => line.trim())
+      .join("")
+      .includes("command_display_end"),
   );
   assert.match(expanded.render(120).join("\n"), /latest tail/u);
 
@@ -202,49 +215,46 @@ test("VT500 state-machine sanitizers, notifications, start cards, and cancel car
     { kind: "error", message: "spawn ENOENT" },
     3_000,
   );
-  const expandedErr = renderNotification(
-    { details: builtErr.details },
-    { expanded: true, outputPad: 1 },
-    theme,
+  assert.match(
+    renderNotification({ details: builtErr.details }, { expanded: true }, theme)
+      ?.render(120)
+      .join("\n") ?? "",
+    /Error: spawn ENOENT/u,
   );
-  assert.match(expandedErr?.render(120).join("\n") ?? "", /Error: spawn ENOENT/u);
 
-  // 4. Start and cancel cards.
-  assert.equal(isStartDetails({ jobId: "bg_a1b2c3d4" }), true);
-  assert.equal(isStartDetails({ truncating: true }), false);
-  const startCard = renderStartResult(
-    { jobId: "bg_a1b2c3d4" },
-    { expanded: false, isPartial: false },
-    theme,
-    { durationMs: 100 },
+  assert.equal(
+    renderStartResult({ jobId: "bg_a1b2c3d4" }, { expanded: false, isPartial: false }, theme, {
+      durationMs: 100,
+    })
+      .render(120)[0]
+      ?.trimEnd(),
+    "Started background job bg_a1b2c3d4 · 0.1s",
   );
-  assert.equal(startCard.render(120)[0]?.trimEnd(), "Started background job bg_a1b2c3d4 · 0.1s");
-
   assert.equal(
     renderCancelCall({ job_id: ` ${ESC}[31mbg_a1b2c3d4${ESC}[0m ` }, theme)
       .render(80)[0]
       ?.trimEnd(),
     "bash_cancel  bg_a1b2c3d4",
   );
-  assert.equal(
-    renderCancelResult(
-      {
-        content: [
-          { type: "text", text: `${ESC}[31mNo running background job bg_missing.${ESC}[0m` },
-        ],
-        details: undefined,
-      },
-      { expanded: false, isPartial: false },
-      theme,
-      { isError: true, durationMs: undefined, keyHint },
-    )
-      .render(120)[0]
-      ?.trimEnd(),
-    "No running background job bg_missing.",
-  );
+  for (const [isError, details, msg, expected] of [
+    [true, undefined, `${ESC}[31mNo running job.${ESC}[0m`, "No running job."],
+    [false, { jobId: 123 } as unknown as CancelDetails, "Corrupt entry", "Corrupt entry"],
+  ] as const) {
+    assert.equal(
+      renderCancelResult(
+        { content: [{ type: "text", text: msg }], details },
+        { expanded: true, isPartial: false },
+        theme,
+        { isError, durationMs: undefined, keyHint },
+      )
+        .render(120)[0]
+        ?.trimEnd(),
+      expected,
+    );
+  }
 
   for (const tail of ["", "ready on :3000"]) {
-    const details = {
+    const details: CancelDetails = {
       jobId: "bg_a1b2c3d4",
       command: "npm run dev --workspace important-service",
       tail,
@@ -260,7 +270,6 @@ test("VT500 state-machine sanitizers, notifications, start cards, and cancel car
       collapsedCancel.render(160).join("\n").includes("ctrl+o to expand"),
       Boolean(tail),
     );
-
     const expandedCancel = renderCancelResult(
       { content: [{ type: "text", text: "Cancelled" }], details },
       { expanded: true, isPartial: false },
@@ -273,7 +282,6 @@ test("VT500 state-machine sanitizers, notifications, start cards, and cancel car
         .map((line) => line.trim())
         .join("")
         .includes("important-service"),
-      "expanded cancel card wraps full command summary regardless of tail",
     );
     const wideExpanded = expandedCancel.render(160).join("\n");
     assert.equal(wideExpanded.includes("ctrl+o to collapse"), Boolean(tail));

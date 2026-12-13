@@ -21,7 +21,6 @@ const launch: Launch = {
   extensions: [],
   activeTools: [],
   requiredTools: [],
-  mcpTools: [],
   task: "Task",
 };
 const success = { status: "completed" as const, report: "done", requests: 1, tokens: 10 };
@@ -243,6 +242,14 @@ test("startChild handles IPC delivery acks, validated model usage streaming, and
   });
   const validUsage: ModelUsage = { provider: "mock", model: "fast", usage: mkUsage(100, 20, 0.01) };
   assert.equal(isModelUsage(validUsage), true);
+  assert.equal(
+    isModelUsage({
+      provider: "mock",
+      model: "fast",
+      usage: { ...mkUsage(10, 5, 0.002), extraProviderField: "trusted" } as Usage,
+    }),
+    true,
+  );
   assert.equal(isModelUsage({ provider: "mock", model: "fast", usage: mkUsage(0, 0, 0) }), false);
 
   const usages: ModelUsage[] = [];

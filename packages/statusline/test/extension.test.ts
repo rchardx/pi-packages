@@ -193,7 +193,7 @@ async function createStatuslineRuntime(
   return { runtime, cwd };
 }
 
-test("statusline renders prioritized inline statuses, adapts to narrow widths, and strips non-SGR sequences in TUI mode", async (t: TestContext) => {
+test("statusline renders prioritized inline statuses, adapts to narrow widths, caches stats across frames, and invalidates on session_tree", async (t: TestContext) => {
   let capturedCtx: ExtensionContext | undefined;
   const { runtime, cwd } = await createStatuslineRuntime(t, {
     extensionFactories: [
@@ -205,8 +205,21 @@ test("statusline renders prioritized inline statuses, adapts to narrow widths, a
     ],
   });
 
+  const getEntriesSpy = t.mock.method(runtime.session.sessionManager, "getEntries");
+
   initTheme();
   const { terminal, setColumns, clear, rawOutput, output } = createCaptureTerminal();
+  const waitForOutput = async (predicate: (rendered: string) => boolean, timeoutMs = 2_000) => {
+    const deadline = Date.now() + timeoutMs;
+    while (!predicate(output())) {
+      if (Date.now() >= deadline) {
+        assert.fail(`Timed out waiting for expected statusline output:\n${output()}`);
+      }
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    return output();
+  };
+
   const mode = new InteractiveMode(runtime, {
     terminal,
     tuiMode: "regular",
@@ -214,39 +227,65 @@ test("statusline renders prioritized inline statuses, adapts to narrow widths, a
   });
   await mode.init();
   t.after(() => mode.stop());
+  await waitForOutput((text) => text.includes(cwd));
 
   assert.ok(capturedCtx);
+  getEntriesSpy.mock.resetCalls();
   clear();
   capturedCtx.ui.setStatus("background", "background: 1 running\u001b]52;c;YQ==\u0007");
   capturedCtx.ui.setStatus("subagents", "subagents: 2 running");
   capturedCtx.ui.setStatus("swarm", "swarm: 1 working");
-  await new Promise((resolve) => setTimeout(resolve, 50));
+  const expectedInline = `${cwd} · swarm: 1 working · subagents: 2 running · background: 1 running`;
+  const rendered = await waitForOutput((text) => text.includes(expectedInline));
 
+  // Initial session render already cached stats; status-only frames do not call getEntries().
+  assert.equal(getEntriesSpy.mock.callCount(), 0);
   assert.equal(rawOutput().includes("\u001b]52;"), false);
-  const rendered = output();
-  assert.ok(
-    rendered.includes(`${cwd} · swarm: 1 working · subagents: 2 running · background: 1 running`),
-    `Expected inline statusline in output:\n${rendered}`,
-  );
   assert.ok(
     !rendered.includes("\nswarm: 1 working"),
     "extension statuses must not render on a separate third footer row",
   );
   assert.equal(rendered.includes("(sub)"), false);
 
-  // Shrink terminal width in the same session to verify narrow widths propagate to the footer.
+  // Full TUI visual/theme invalidations (ui.invalidate()) and narrow-width resizes keep O(1) CachedStats.
+  assert.deepEqual(capturedCtx.ui.setTheme("light"), { success: true });
+  assert.deepEqual(capturedCtx.ui.setTheme("dark"), { success: true });
   setColumns(76);
   clear();
   capturedCtx.ui.setStatus("subagents", "subagents: 3 running");
-  await new Promise((resolve) => setTimeout(resolve, 50));
-
-  const narrowRendered = output();
-  assert.ok(
-    narrowRendered.includes(
-      "... · swarm: 1 working · subagents: 3 running · background: 1 running",
-    ),
-    `Expected elided cwd and intact statuses in narrow output:\n${narrowRendered}`,
+  await waitForOutput((text) =>
+    text.includes("... · swarm: 1 working · subagents: 3 running · background: 1 running"),
   );
+  assert.equal(getEntriesSpy.mock.callCount(), 0);
+
+  // Append entries on a branch and navigateTree back to initialLeafId before rendering;
+  // session_tree advances treeVersion so cumulative totals refresh despite returning to initialLeafId.
+  setColumns(140);
+  const sm = runtime.session.sessionManager;
+  const initialLeafId = sm.getLeafId();
+  const userId = sm.appendMessage({ role: "user", content: "Check tree cache", timestamp: 1 });
+  sm.appendUsage("subagent", "openai-codex", "gpt-6.3-astra", {
+    input: 1_000,
+    output: 200,
+    cacheRead: 0,
+    cacheWrite: 0,
+    totalTokens: 1_200,
+    cost: { input: 0.02, output: 0.02, cacheRead: 0, cacheWrite: 0, total: 0.04 },
+  });
+  getEntriesSpy.mock.resetCalls();
+  clear();
+  await runtime.session.navigateTree(userId);
+  assert.equal(sm.getLeafId(), initialLeafId);
+  capturedCtx.ui.setStatus("swarm", "swarm: 2 working");
+  await waitForOutput((text) => text.includes("$0.040") && text.includes("swarm: 2 working"));
+  assert.ok(getEntriesSpy.mock.callCount() >= 1);
+
+  // Subsequent frames at initialLeafId hit O(1) cache again.
+  getEntriesSpy.mock.resetCalls();
+  clear();
+  capturedCtx.ui.setStatus("swarm", "swarm: 1 working");
+  await waitForOutput((text) => text.includes("swarm: 1 working"));
+  assert.equal(getEntriesSpy.mock.callCount(), 0);
 });
 
 test("statusline is a no-op outside interactive tui mode", async (t: TestContext) => {

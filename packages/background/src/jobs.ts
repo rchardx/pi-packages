@@ -146,7 +146,13 @@ export function createVtSanitizer(): VtSanitizer {
 
 /** Strip DEC VT500 / ECMA-48 escape and control strings from a complete string. */
 export function sanitizeDisplay(text: string): string {
-  return createVtSanitizer().push(text);
+  for (let i = 0; i < text.length; i++) {
+    const unit = text.charCodeAt(i);
+    if ((unit < 0x20 && unit !== 0x09 && unit !== 0x0a) || (unit >= 0x7f && unit <= 0x9f)) {
+      return createVtSanitizer().push(text);
+    }
+  }
+  return text;
 }
 
 export type JobOutcome =

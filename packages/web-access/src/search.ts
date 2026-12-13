@@ -7,23 +7,10 @@ import {
   type ResolvedSearchTarget,
   SEARCH_MODES,
 } from "./config.ts";
-import { DEEPSEEK_MAX_QUERY_CHARACTERS, searchDeepSeek } from "./providers/deepseek.ts";
+import { searchDeepSeek } from "./providers/deepseek.ts";
 import { searchExa } from "./providers/exa.ts";
-import { PARALLEL_MAX_QUERY_CHARACTERS, searchParallel } from "./providers/parallel.ts";
-import { MAX_RESPONSE_BYTES, SEARCH_TIMEOUT_MS } from "./request.ts";
+import { searchParallel } from "./providers/parallel.ts";
 import { MAX_DOMAIN_FILTERS } from "./url.ts";
-
-export {
-  DEEPSEEK_MAX_QUERY_CHARACTERS,
-  DEFAULT_SEARCH_COUNT,
-  MAX_DOMAIN_FILTERS,
-  MAX_RESPONSE_BYTES as MAX_SEARCH_RESPONSE_BYTES,
-  PARALLEL_MAX_QUERY_CHARACTERS,
-  SEARCH_TIMEOUT_MS,
-  searchDeepSeek,
-  searchExa,
-  searchParallel,
-};
 
 const MAX_SEARCH_COUNT = 50;
 

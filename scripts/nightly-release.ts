@@ -61,6 +61,7 @@ export async function runNightly(
       (command === "publish" && args.length === 2 && directory)
     )
   ) {
+    // nightly.yml runs plan and publish without `npm ci`, so Node strips types directly without tsx.
     throw new Error(
       "usage: node --experimental-strip-types scripts/nightly-release.ts plan|publish <archives-directory>",
     );

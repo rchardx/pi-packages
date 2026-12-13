@@ -50,8 +50,11 @@ the root session (`#1 [coordinator -> @parser]`, `#3 [parser -> @validator]`,
   than silently dropping wakeups, while message bodies can safely contain code
   tokens such as `@rchardx/pi-swarm` or `@param`.
 - **Cursor-based incremental delivery:** each member tracks its last delivered
-  post ID and receives only unseen board posts when addressed. Unmentioned
-  `waiting` workers stay asleep with zero token cost.
+  post ID and receives only unseen board posts when addressed (for the
+  coordinator, any starting turn or `swarm({ action: "status" })` call also
+  delivers unseen posts and advances its cursor so already-surfaced posts are
+  not re-delivered on quiescence, while read-only `/swarm` leaves the cursor
+  unchanged). Unmentioned `waiting` workers stay asleep with zero token cost.
 - **Direct worker-to-worker collaboration:** when `@parser` addresses
   `@validator`, the board immediately wakes or steers `validator` without
   requiring an intermediate coordinator LLM turn.
@@ -67,7 +70,9 @@ the root session (`#1 [coordinator -> @parser]`, `#3 [parser -> @validator]`,
      board for the next coordinator turn).
   3. *Autonomous hop bound:* up to `16` consecutive worker-to-worker posts wake
      peers without coordinator input; when a `17`th post exceeds that budget,
-     automatic peer wakeups pause and the coordinator wakes to review the board.
+     automatic peer wakeups pause and the coordinator wakes to review the board
+     (any subsequent coordinator `post` or `add` resets the budget and wakes all
+     workers holding paused targeted posts).
   4. *Unexpected worker exit:* if a worker process exits unexpectedly, it is
      removed from the active roster and a `system -> @coordinator` notice with
      its exit summary is posted on the board.

@@ -381,14 +381,14 @@ export function renderStatuslineRows(
   return [pwdLine, statsLine];
 }
 
+type StatsSnapshot = Pick<StatuslineState, "usageTotals" | "latestCacheHitRate" | "contextUsage">;
+
 interface CachedStats {
   sessionId: string;
   leafId: string | null;
-  entryCount: number;
-  model: ExtensionContext["model"];
-  usageTotals: UsageTotals;
-  latestCacheHitRate?: number;
-  contextUsage?: ContextUsage;
+  modelKey: string;
+  treeVersion: number;
+  snapshot: StatsSnapshot;
 }
 
 export function createStatuslineFooter(
@@ -397,61 +397,45 @@ export function createStatuslineFooter(
   tui: TUI,
   theme: Theme,
   footerData: ReadonlyFooterDataProvider,
+  getTreeVersion: () => number = () => 0,
 ): Component & { dispose(): void } {
   const unsubscribeBranch = footerData.onBranchChange(() => tui.requestRender());
   let cached: CachedStats | undefined;
 
-  const readStats = (): CachedStats => {
+  const readStats = (): StatsSnapshot => {
     const sessionId = ctx.sessionManager.getSessionId();
     const leafId = ctx.sessionManager.getLeafId();
-    const entries = ctx.sessionManager.getEntries();
-    const entryCount = entries.length;
     const model = ctx.model;
+    const modelKey = model ? `${model.provider}\0${model.id}\0${model.contextWindow}` : "";
+    const treeVersion = getTreeVersion();
     if (
       cached &&
       cached.sessionId === sessionId &&
       cached.leafId === leafId &&
-      cached.entryCount === entryCount &&
-      cached.model === model
+      cached.modelKey === modelKey &&
+      cached.treeVersion === treeVersion
     ) {
-      return cached;
+      return cached.snapshot;
     }
-    const accumulated = accumulateSessionStats(entries);
     const contextUsage = ctx.getContextUsage();
-    cached = {
-      sessionId,
-      leafId,
-      entryCount,
-      model,
-      usageTotals: accumulated.usageTotals,
-      ...(accumulated.latestCacheHitRate !== undefined
-        ? { latestCacheHitRate: accumulated.latestCacheHitRate }
-        : {}),
+    const snapshot: StatsSnapshot = {
+      ...accumulateSessionStats(ctx.sessionManager.getEntries()),
       ...(contextUsage !== undefined ? { contextUsage } : {}),
     };
-    return cached;
+    cached = { sessionId, leafId, modelKey, treeVersion, snapshot };
+    return snapshot;
   };
 
   return {
     dispose() {
       unsubscribeBranch();
     },
-    invalidate() {
-      cached = undefined;
-    },
+    invalidate() {},
     render(width: number): string[] {
       const stats = readStats();
       const model = ctx.model;
       const home = process.env.HOME || process.env.USERPROFILE;
       const sessionName = ctx.sessionManager.getSessionName();
-      const modelSummary: ModelSummary | undefined = model
-        ? {
-            id: model.id,
-            provider: model.provider,
-            reasoning: model.reasoning,
-            contextWindow: model.contextWindow,
-          }
-        : undefined;
       return renderStatuslineRows(
         {
           cwd: ctx.sessionManager.getCwd(),
@@ -459,13 +443,18 @@ export function createStatuslineFooter(
           branch: footerData.getGitBranch(),
           ...(sessionName !== undefined ? { sessionName } : {}),
           extensionStatuses: footerData.getExtensionStatuses(),
-          usageTotals: stats.usageTotals,
-          ...(stats.latestCacheHitRate !== undefined
-            ? { latestCacheHitRate: stats.latestCacheHitRate }
-            : {}),
-          ...(stats.contextUsage !== undefined ? { contextUsage: stats.contextUsage } : {}),
+          ...stats,
           autoCompactEnabled: pi.getSettings().compaction?.enabled !== false,
-          ...(modelSummary !== undefined ? { model: modelSummary } : {}),
+          ...(model !== undefined
+            ? {
+                model: {
+                  id: model.id,
+                  provider: model.provider,
+                  reasoning: model.reasoning,
+                  contextWindow: model.contextWindow,
+                },
+              }
+            : {}),
           thinkingLevel: ctx.thinkingLevel ?? pi.getThinkingLevel(),
           availableProviderCount: footerData.getAvailableProviderCount(),
         },
