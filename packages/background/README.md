@@ -93,9 +93,8 @@ confirms the stop without waking the model.
   `bash_cancel` calls fail closed, while `prepareLoadout` hides top-level
   `bash_cancel` declarations without removing `bash_cancel` from the session's
   selected tools (preserving selection if resumed in `tui` or `rpc`). Both
-  `bash` and `bash_cancel` carry `tui`/`rpc`-only backgrounding descriptions
-  when surfaced through Codemode `api()` lookup or the `codemode` system-prompt
-  section (`sections.codemode` under `codemode.mode: "only"`).
+  `bash` and `bash_cancel` carry `tui`/`rpc`-only backgrounding descriptions,
+  including when surfaced through Codemode.
 - **Session end kills jobs.** Quit, `/reload`, `/new`, resume, and fork all emit
   `session_shutdown`, which kills all remaining background jobs owned by the
   session and awaits process-tree exit before returning.

@@ -126,7 +126,7 @@ test("auth headers, hardcoded origins, and web-access.json parsing enforce stric
     { search: { providers: { exa: {} } } },
     { search: { providers: { parallel: {} } } },
     { search: { providers: { deepseek: {} } } },
-    { fetch: { providers: { exa: { maxAgeHours: 24 } } } },
+    { fetch: { providers: { exa: { maxAgeHours: -1 } } } },
     { fetch: { providers: { parallel: { maxAgeHours: 0 } } } },
     {
       search: {
@@ -543,86 +543,90 @@ test("shared HTTP transport, 2 MiB decoded stream cap, deadlines, and temp-file 
   }
 
   const origWriteFile = fs.writeFile;
+  const withFsMock = async <K extends "writeFile" | "mkdtemp">(
+    method: K,
+    impl: (typeof fs)[K],
+    run: () => Promise<void>,
+  ) => {
+    const mocked = t.mock.method(fs, method, impl);
+    syncBuiltinESMExports();
+    try {
+      await run();
+    } finally {
+      mocked.mock.restore();
+      syncBuiltinESMExports();
+    }
+  };
+
   let partialPath: string | undefined;
   const abortController = new AbortController();
-  const abortWriteMock = t.mock.method(
-    fs,
+  await withFsMock(
     "writeFile",
     async (...args: Parameters<typeof origWriteFile>) => {
       partialPath = String(args[0]);
       await origWriteFile(...args);
       abortController.abort(new Error("caller cancelled"));
     },
+    async () => {
+      await assert.rejects(
+        fetchDeepSeek("https://example.test/long", credentials, abortController.signal, async () =>
+          Response.json({ title: "Long", content: "line\n".repeat(2100) }),
+        ),
+        { message: "caller cancelled" },
+      );
+      assert.ok(partialPath);
+      await assert.rejects(access(dirname(partialPath)), { code: "ENOENT" });
+    },
   );
-  syncBuiltinESMExports();
-  try {
-    await assert.rejects(
-      fetchDeepSeek("https://example.test/long", credentials, abortController.signal, async () =>
-        Response.json({ title: "Long", content: "line\n".repeat(2100) }),
-      ),
-      { message: "caller cancelled" },
-    );
-    assert.ok(partialPath);
-    await assert.rejects(access(dirname(partialPath)), { code: "ENOENT" });
-  } finally {
-    abortWriteMock.mock.restore();
-    syncBuiltinESMExports();
-  }
 
   let enospcPath: string | undefined;
-  const enospcMock = t.mock.method(
-    fs,
+  await withFsMock(
     "writeFile",
     async (...args: Parameters<typeof origWriteFile>) => {
       enospcPath = String(args[0]);
       await origWriteFile(...args);
       throw Object.assign(new Error("ENOSPC /private/tmp/x"), { code: "ENOSPC" });
     },
+    async () => {
+      const degraded = await fetchDeepSeek(
+        "https://example.test/long",
+        credentials,
+        undefined,
+        async () => Response.json({ title: "Long", content: longText }),
+      );
+      assert.ok(enospcPath);
+      await assert.rejects(access(dirname(enospcPath)), { code: "ENOENT" });
+      assert.equal(degraded.details.fullOutputPath, undefined);
+      assert.equal(degraded.structuredContent.content, longText);
+      assert.match(
+        degraded.content[0]?.text ?? "",
+        /\[Output truncated\. Full fetched content could not be saved to a temporary file \(ENOSPC\)\.\]$/u,
+      );
+    },
   );
-  syncBuiltinESMExports();
-  try {
-    const degraded = await fetchDeepSeek(
-      "https://example.test/long",
-      credentials,
-      undefined,
-      async () => Response.json({ title: "Long", content: longText }),
-    );
-    assert.ok(enospcPath);
-    await assert.rejects(access(dirname(enospcPath)), { code: "ENOENT" });
-    assert.equal(degraded.details.fullOutputPath, undefined);
-    assert.equal(degraded.structuredContent.content, longText);
-    assert.match(
-      degraded.content[0]?.text ?? "",
-      /\[Output truncated\. Full fetched content could not be saved to a temporary file \(ENOSPC\)\.\]$/u,
-    );
-  } finally {
-    enospcMock.mock.restore();
-    syncBuiltinESMExports();
-  }
 
-  const mkdtempMock = t.mock.method(fs, "mkdtemp", async () => {
-    throw Object.assign(new Error("unwritable /secret/tmp"), { code: "bad/code" });
-  });
-  syncBuiltinESMExports();
-  try {
-    const degradedNoCode = await fetchDeepSeek(
-      "https://example.test/long",
-      credentials,
-      undefined,
-      async () => Response.json({ title: "Long", content: longText }),
-    );
-    assert.equal(degradedNoCode.details.fullOutputPath, undefined);
-    assert.equal(degradedNoCode.structuredContent.content, longText);
-    const noCodeText = degradedNoCode.content[0]?.text ?? "";
-    assert.match(
-      noCodeText,
-      /\[Output truncated\. Full fetched content could not be saved to a temporary file\.\]$/u,
-    );
-    assert.doesNotMatch(noCodeText, /bad\/code|\/secret\/tmp/u);
-  } finally {
-    mkdtempMock.mock.restore();
-    syncBuiltinESMExports();
-  }
+  await withFsMock(
+    "mkdtemp",
+    async () => {
+      throw Object.assign(new Error("unwritable /secret/tmp"), { code: "bad/code" });
+    },
+    async () => {
+      const degradedNoCode = await fetchDeepSeek(
+        "https://example.test/long",
+        credentials,
+        undefined,
+        async () => Response.json({ title: "Long", content: longText }),
+      );
+      assert.equal(degradedNoCode.details.fullOutputPath, undefined);
+      assert.equal(degradedNoCode.structuredContent.content, longText);
+      const noCodeText = degradedNoCode.content[0]?.text ?? "";
+      assert.match(
+        noCodeText,
+        /\[Output truncated\. Full fetched content could not be saved to a temporary file\.\]$/u,
+      );
+      assert.doesNotMatch(noCodeText, /bad\/code|\/secret\/tmp/u);
+    },
+  );
 });
 
 test("TUI call/result cards render normalized fetch URLs, wrap expanded headings, omit empty-search expand hints, and strip VT500 controls", async (t) => {

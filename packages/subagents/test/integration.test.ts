@@ -1,14 +1,15 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { json } from "node:stream/consumers";
 import { type TestContext, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
   type AgentSession,
-  type AgentSessionRuntime,
   type AgentToolResult,
   createAgentSessionFromServices,
   createAgentSessionRuntime,
@@ -17,276 +18,136 @@ import {
   createMcpExtension,
   createToolSearchExtension,
   type ExtensionAPI,
-  type ExtensionContext,
-  type ExtensionToolContext,
-  type ExtensionUIContext,
   type InlineExtension,
   ModelRuntime,
   SessionManager,
   SettingsManager,
-  type Theme,
 } from "@earendil-works/pi-coding-agent";
 import { Check } from "typebox/value";
 import { environment } from "../index.ts";
-import { parentOptions } from "../src/cli.ts";
-import { record, SUBAGENT_TOOL_NAMES, subagentHostBridge } from "../src/protocol.ts";
+import { type Launch, record, SUBAGENT_TOOL_NAMES, subagentHostBridge } from "../src/protocol.ts";
 import { startChild } from "../src/runner.ts";
 
 const packageRoot = fileURLToPath(new URL("../", import.meta.url));
+const childTest = { timeout: 30_000 };
+const waitOptions = { timeout: 10_000 };
 
-function withEnv(t: TestContext, entries: Readonly<Record<string, string | undefined>>): void {
-  const previous = new Map<string, string | undefined>(
-    Object.keys(entries).map((key) => [key, process.env[key]]),
-  );
-  for (const [key, value] of Object.entries(entries)) {
-    if (value === undefined) delete process.env[key];
-    else process.env[key] = value;
-  }
-  t.after(() => {
-    for (const [key, value] of previous) {
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
-    }
-  });
-}
+type ToolCall = { name: string; arguments: Record<string, unknown>; text?: string };
+type Step = string | ToolCall;
+type Request = {
+  model: string;
+  tools: string[];
+  text: string;
+  toolCount: number;
+  isChild: boolean;
+};
 
-function createTestUIContext(options: {
-  onNotify?: (message: string, type?: "info" | "warning" | "error") => void;
-  onStatus?: (key: string, text: string | undefined) => void;
-}): ExtensionUIContext {
-  return {
-    select: async () => undefined,
-    confirm: async () => false,
-    input: async () => undefined,
-    notify: (message, type) => options.onNotify?.(message, type),
-    onTerminalInput: () => () => {},
-    setStatus: (key, text) => options.onStatus?.(key, text),
-    setWorkingMessage() {},
-    setWorkingVisible() {},
-    setWorkingIndicator() {},
-    setHiddenThinkingLabel() {},
-    setWidget() {},
-    setFooter() {},
-    setHeader() {},
-    setTitle() {},
-    custom: async () => undefined as never,
-    pasteToEditor() {},
-    setEditorText() {},
-    getEditorText: () => "",
-    editor: async () => undefined,
-    addAutocompleteProvider() {},
-    setEditorComponent() {},
-    getEditorComponent: () => undefined,
-    theme: {
-      fg: (_c: string, text: string) => text,
-      bg: (_c: string, text: string) => text,
-      bold: (text: string) => text,
-    } as unknown as Theme,
-    getAllThemes: () => [],
-    getTheme: () => undefined,
-    setTheme: () => ({ success: false, error: "UI not available" }),
-    getToolsExpanded: () => false,
-    setToolsExpanded() {},
-  };
-}
-
-type StepResult = string | { name: string; arguments: Record<string, unknown>; text?: string };
-
-function sseResponse(
-  model: string,
-  step: StepResult,
-  usage = { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
-): string {
+function sseResponse(model: string, step: Step, id: number): string {
   const chunk = { id: "mock", object: "chat.completion.chunk", created: 1, model };
   const delta =
     typeof step === "string"
       ? { role: "assistant", content: step }
       : {
           role: "assistant",
-          ...(step.text ? { content: step.text } : {}),
+          content: step.text,
           tool_calls: [
             {
               index: 0,
-              id: `call-${Math.random().toString(36).slice(2, 8)}`,
+              id: `call-${id}`,
               type: "function",
               function: { name: step.name, arguments: JSON.stringify(step.arguments) },
             },
           ],
         };
-  const endReason = typeof step === "string" ? "stop" : "tool_calls";
+  const finish_reason = typeof step === "string" ? "stop" : "tool_calls";
+  const usage = { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 };
   return (
     `data: ${JSON.stringify({ ...chunk, choices: [{ index: 0, delta, finish_reason: null }] })}\n\n` +
-    `data: ${JSON.stringify({ ...chunk, choices: [{ index: 0, delta: {}, finish_reason: endReason }], usage })}\n\n` +
+    `data: ${JSON.stringify({ ...chunk, choices: [{ index: 0, delta: {}, finish_reason }], usage })}\n\n` +
     "data: [DONE]\n\n"
   );
 }
 
-function declaredTools(req: Record<string, unknown> | undefined): string[] {
-  if (!req || !Array.isArray(req.tools)) return [];
-  return req.tools
-    .filter(record)
-    .flatMap((entry) =>
-      record(entry.function) && typeof entry.function.name === "string"
-        ? [entry.function.name]
-        : [],
-    );
-}
-
-function resultText(result: AgentToolResult<unknown> | undefined): string {
-  return (result?.content ?? [])
-    .flatMap((part) => (part.type === "text" ? [part.text] : []))
-    .join("\n");
-}
-
 async function setupServer(
   t: TestContext,
-  handler: (ctx: {
-    url: string;
-    raw: Record<string, unknown>;
-    messages: Record<string, unknown>[];
-    text: string;
-    toolCount: number;
-    isChild: boolean;
-  }) => StepResult | Promise<StepResult>,
-  options?: {
-    extraProviders?: Record<
-      string,
-      { path: string; id: string; inputCost?: number; outputCost?: number }
-    >;
-    mcp?: {
-      tools?: string[];
-      resources?: boolean;
-      holdListsFrom?: number;
-      onCall?: (name: string, path: string) => void;
-      onResourceCall?: (method: string) => void;
-      onList?: (path: string) => Promise<void> | void;
-    };
-  },
+  childStep: (request: Request) => Step = () => "ok",
+  mcp?: (method: string, params: Record<string, unknown>) => Promise<unknown>,
 ) {
   const dir = await mkdtemp(join(tmpdir(), "pi-subagents-int-"));
-  t.after(() => rm(dir, { recursive: true, force: true }));
-  withEnv(t, {
-    PI_SUBAGENTS_CHILD: undefined,
-    PI_SWARM_WORKER: undefined,
-    PI_CODING_AGENT_DIR: dir,
-    PI_OFFLINE: "1",
+  const argv = process.argv;
+  const keys = ["PI_OFFLINE", "PI_CODING_AGENT_DIR", "PI_SUBAGENTS_CHILD", "PI_SWARM_WORKER"];
+  const env = new Map(keys.map((key) => [key, process.env[key]]));
+  process.argv = [process.execPath, "pi"];
+  process.env.PI_OFFLINE = "1";
+  process.env.PI_CODING_AGENT_DIR = dir;
+  delete process.env.PI_SUBAGENTS_CHILD;
+  delete process.env.PI_SWARM_WORKER;
+  t.after(async () => {
+    process.argv = argv;
+    for (const [key, value] of env) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    await rm(dir, { recursive: true, force: true });
   });
 
-  const requests: Array<{
-    url: string;
-    raw: Record<string, unknown>;
-    isChild: boolean;
-    text: string;
-  }> = [];
-  const mcpCounts = { initializes: 0, lists: 0 };
-  const pendingToolCalls = new Map<string, { name: string; args: Record<string, unknown> }>();
-  let callSeq = 0;
-
+  const requests: Request[] = [];
+  let pending: { token: string; call: ToolCall } | undefined;
   const server = createServer(async (req, res) => {
     if (req.method !== "POST") {
       res.writeHead(405).end();
       return;
     }
-    let body = "";
-    for await (const chunk of req) body += chunk;
-    const parsed: unknown = JSON.parse(body);
-    assert.ok(record(parsed));
-
-    if ((req.url === "/mcp" || req.url === "/mcp-direct") && options?.mcp) {
-      const mcpPath = req.url;
-      if (parsed.id === undefined) {
+    const body = await json(req);
+    if (req.url === "/mcp" && mcp) {
+      const { id, method, params } = body as {
+        id?: number;
+        method: string;
+        params: Record<string, unknown>;
+      };
+      if (id === undefined) {
         res.writeHead(202).end();
         return;
       }
-      let result: unknown = {};
-      if (parsed.method === "initialize") {
-        mcpCounts.initializes++;
-        assert.ok(record(parsed.params));
-        result = {
-          protocolVersion: parsed.params.protocolVersion,
-          capabilities: {
-            tools: {},
-            ...(options.mcp.resources && mcpPath === "/mcp" ? { resources: {} } : {}),
-          },
-          serverInfo: {
-            name: mcpPath === "/mcp-direct" ? "direct_fixture" : "fixture",
-            version: "1",
-          },
-        };
-      } else if (parsed.method === "tools/list") {
-        mcpCounts.lists++;
-        if (options.mcp.holdListsFrom && mcpCounts.lists >= options.mcp.holdListsFrom) {
-          await options.mcp.onList?.(mcpPath);
-        }
-        result = {
-          tools: (options.mcp.tools ?? ["ping", "other"]).map((name) => ({
-            name,
-            description: `Local ${name}`,
-            inputSchema: { type: "object", properties: {} },
-          })),
-        };
-      } else if (parsed.method === "tools/call") {
-        assert.ok(record(parsed.params) && typeof parsed.params.name === "string");
-        options.mcp.onCall?.(parsed.params.name, mcpPath);
-        result = { content: [{ type: "text", text: "PONG" }] };
-      } else if (parsed.method === "resources/list") {
-        options.mcp.onResourceCall?.("resources/list");
-        result = { resources: [{ uri: "memo://one", name: "one" }] };
-      } else if (parsed.method === "resources/templates/list") {
-        options.mcp.onResourceCall?.("resources/templates/list");
-        result = { resourceTemplates: [] };
-      } else if (parsed.method === "resources/read") {
-        options.mcp.onResourceCall?.("resources/read");
-        result = { contents: [{ uri: "memo://one", text: "RESOURCE_BODY" }] };
-      }
-      if (!res.destroyed) {
-        res.writeHead(200, { "content-type": "application/json" });
-        res.end(JSON.stringify({ jsonrpc: "2.0", id: parsed.id, result }));
-      }
+      const result = await mcp(method, params);
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ jsonrpc: "2.0", id, result }));
       return;
     }
-
-    const messages = Array.isArray(parsed.messages) ? parsed.messages.filter(record) : [];
+    const { model, messages, tools } = body as {
+      model: string;
+      messages: { role: string }[];
+      tools?: { function: { name: string } }[];
+    };
     const text = JSON.stringify(messages);
-    const isChild = text.includes("<subagent_child>");
-    const toolCount = messages.filter((m) => m.role === "tool").length;
-    requests.push({ url: req.url ?? "", raw: parsed, isChild, text });
-
-    let step: StepResult | undefined;
-    if (!isChild) {
-      for (const [token, spec] of pendingToolCalls) {
-        if (text.includes(token)) {
-          pendingToolCalls.delete(token);
-          step = { name: spec.name, arguments: spec.args };
-          break;
-        }
-      }
-    }
-    step ??= await handler({
-      url: req.url ?? "",
-      raw: parsed,
-      messages,
+    const request = {
+      model,
       text,
-      toolCount,
-      isChild,
-    });
+      isChild: text.includes("<subagent_child>"),
+      tools: tools?.map((tool) => tool.function.name) ?? [],
+      toolCount: messages.filter((message) => message.role === "tool").length,
+    };
+    requests.push(request);
+    let step: Step = "ok";
+    if (request.isChild) step = childStep(request);
+    else if (pending && text.includes(pending.token)) {
+      step = pending.call;
+      pending = undefined;
+    }
     res.writeHead(200, { "content-type": "text/event-stream" });
-    res.end(sseResponse(String(parsed.model ?? "test-model"), step));
+    res.end(sseResponse(model, step, requests.length));
   });
-
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
   t.after(async () => {
     server.closeAllConnections();
-    await new Promise<void>((resolve, reject) =>
-      server.close((err) => (err ? reject(err) : resolve())),
-    );
+    await server[Symbol.asyncDispose]();
   });
   const address = server.address();
   assert.ok(address && typeof address !== "string");
   const baseUrl = `http://127.0.0.1:${address.port}`;
-
-  const mkProvider = (path: string, id: string, inputCost = 1000, outputCost = 2000) => ({
-    baseUrl: `${baseUrl}${path}`,
+  const provider = (id: string) => ({
+    baseUrl: `${baseUrl}/v1`,
     api: "openai-completions",
     apiKey: "test-only",
     models: [
@@ -297,35 +158,23 @@ async function setupServer(
         input: ["text"],
         contextWindow: 32000,
         maxTokens: 1000,
-        cost: { input: inputCost, output: outputCost, cacheRead: 0, cacheWrite: 0 },
+        cost: { input: 1000, output: 2000, cacheRead: 0, cacheWrite: 0 },
       },
     ],
   });
-  const providers: Record<string, unknown> = { mock: mkProvider("/v1", "test-model") };
-  for (const [name, spec] of Object.entries(options?.extraProviders ?? {})) {
-    providers[name] = mkProvider(
-      spec.path,
-      spec.id,
-      spec.inputCost ?? 500,
-      spec.outputCost ?? 1000,
-    );
-  }
+  const providers = { mock: provider("test-model"), fast: provider("reader-model") };
   await writeFile(join(dir, "models.json"), JSON.stringify({ providers }));
 
-  async function callTool(
-    session: AgentSession,
-    name: string,
-    args: Record<string, unknown>,
-  ): Promise<AgentToolResult<unknown>> {
-    const token = `__CALL_TOOL_${++callSeq}__`;
-    pendingToolCalls.set(token, { name, args });
-    let captured: { result: AgentToolResult<unknown>; isError: boolean } | undefined;
-    const unsubscribe = session.subscribe((ev) => {
-      if (ev.type === "tool_execution_end" && ev.toolName === name && !captured) {
-        captured = {
-          result: ev.result as AgentToolResult<unknown>,
-          isError: ev.isError,
-        };
+  // Drive the root through real model turns so waits, wake-ups and boundary delivery run normally.
+  async function callTool(session: AgentSession, name: string, args: Record<string, unknown> = {}) {
+    const token = `__CALL_${requests.length}__`;
+    pending = { token, call: { name, arguments: args } };
+    let result: AgentToolResult<unknown> | undefined;
+    let isError = false;
+    const unsubscribe = session.subscribe((event) => {
+      if (event.type === "tool_execution_end" && event.toolName === name) {
+        result = event.result as AgentToolResult<unknown>;
+        isError = event.isError;
       }
     });
     try {
@@ -333,16 +182,27 @@ async function setupServer(
       await session.waitForIdle();
     } finally {
       unsubscribe();
-      pendingToolCalls.delete(token);
+      pending = undefined;
     }
-    assert.ok(captured, `Expected tool execution for ${name}`);
-    if (captured.isError) {
-      throw new Error(resultText(captured.result));
-    }
-    return captured.result;
+    assert.ok(result, `Expected tool execution for ${name}`);
+    if (isError) throw new Error(JSON.stringify(result.content));
+    if (name === "subagent_wait") return result.details;
+    const schema = session.getToolDefinition(name)?.outputSchema;
+    assert.ok(schema && Check(schema, result.structuredContent), `Invalid output for ${name}`);
+    return result.structuredContent;
   }
 
-  return { dir, baseUrl, requests, mcpCounts, callTool };
+  async function delegate(session: AgentSession, task: string, role?: string) {
+    const result = await callTool(session, "subagent", { task, role });
+    assert.ok(record(result) && typeof result.id === "string");
+    return result.id;
+  }
+
+  return { dir, baseUrl, requests, callTool, delegate };
+}
+
+function codemodeOnly(): InlineExtension {
+  return { name: "codemode", builtin: true, factory: createCodemodeExtension({ mode: "only" }) };
 }
 
 async function createHostSession(
@@ -350,63 +210,44 @@ async function createHostSession(
   dir: string,
   options: {
     mode?: "tui" | "rpc" | "print" | "json";
-    discover?: boolean;
     extensions?: string[];
-    extensionFactories?: InlineExtension[];
-    tools?: string[];
+    factories?: InlineExtension[];
     sessionManager?: SessionManager;
   } = {},
-): Promise<{
-  runtime: AgentSessionRuntime;
-  session: AgentSession;
-  api: ExtensionAPI;
-  boundCtx: ExtensionContext;
-  notices: string[];
-  statuses: Map<string, string>;
-}> {
+) {
   let api: ExtensionAPI | undefined;
-  let boundCtx: ExtensionContext | undefined;
   const runtime = await createAgentSessionRuntime(
-    async ({ cwd: targetCwd, agentDir: targetAgentDir, sessionManager }) => {
-      const settingsManager = SettingsManager.inMemory();
+    async ({ cwd, agentDir, sessionManager }) => {
       const modelRuntime = await ModelRuntime.create({
-        authPath: join(targetAgentDir, "auth.json"),
-        modelsPath: join(targetAgentDir, "models.json"),
-        modelsStorePath: join(targetAgentDir, "catalog.json"),
+        authPath: join(agentDir, "auth.json"),
+        modelsPath: join(agentDir, "models.json"),
+        modelsStorePath: join(agentDir, "catalog.json"),
         refreshOnCreate: false,
         allowModelNetwork: false,
       });
       const model = modelRuntime.getModel("mock", "test-model");
       assert.ok(model);
       const services = await createAgentSessionServices({
-        cwd: targetCwd,
-        agentDir: targetAgentDir,
-        settingsManager,
+        cwd,
+        agentDir,
         modelRuntime,
+        settingsManager: SettingsManager.inMemory(),
         resourceLoaderOptions: {
-          noExtensions: !options.discover,
+          noExtensions: true,
           noSkills: true,
           noPromptTemplates: true,
           noThemes: true,
-          noContextFiles: !options.discover,
+          noContextFiles: true,
           extensionFactories: [
-            ...(options.extensionFactories ?? []),
+            ...(options.factories ?? []),
             (pi) => {
               api = pi;
-              pi.on("session_start", (_event, ctx) => {
-                boundCtx = ctx;
-              });
             },
           ],
           additionalExtensionPaths: [packageRoot, ...(options.extensions ?? [])],
         },
       });
-      const created = await createAgentSessionFromServices({
-        services,
-        sessionManager,
-        model,
-        ...(options.tools ? { tools: options.tools } : {}),
-      });
+      const created = await createAgentSessionFromServices({ services, sessionManager, model });
       return { ...created, services, diagnostics: services.diagnostics };
     },
     {
@@ -417,881 +258,688 @@ async function createHostSession(
   );
   t.after(() => runtime.dispose());
   assert.deepEqual(runtime.services.resourceLoader.getExtensions().errors, []);
-
+  const { session } = runtime;
   const notices: string[] = [];
   const statuses = new Map<string, string>();
-  await runtime.session.bindExtensions({
+  await session.bindExtensions({
     mode: options.mode ?? "rpc",
-    uiContext: createTestUIContext({
-      onNotify: (msg) => notices.push(msg),
-      onStatus: (key, text) => {
+    uiContext: {
+      ...session.extensionRunner.getUIContext(),
+      notify: (message) => notices.push(message),
+      setStatus(key, text) {
         if (text === undefined) statuses.delete(key);
         else statuses.set(key, text);
       },
-    }),
+    },
   });
-  assert.ok(api && boundCtx);
-  return { runtime, session: runtime.session, api, boundCtx, notices, statuses };
+  assert.ok(api);
+  const ctx = session.extensionRunner.createToolContext("test", undefined);
+  return { runtime, session, api, ctx, notices, statuses };
 }
 
-test("environment computation, pending namespaces, codemode `only` roles, and persisted headless session resume uphold CLI and loadout contracts", async (t) => {
-  const { dir, requests, callTool } = await setupServer(t, () => "ok");
-  const extraExt = join(dir, "extra.ts");
-  await writeFile(
-    extraExt,
-    `export default function(pi) {
-      pi.registerTool({
-        name: "deferred_helper", label: "Deferred", description: "Indirect", exposure: "deferred",
-        parameters: { type: "object", properties: {} },
-        execute: async () => ({ content: [], details: {} }),
-      });
-      pi.registerTool({
-        name: "orchestrate", label: "Orchestrate", description: "Reaches tools",
-        parameters: { type: "object", properties: {} },
-        reachesTools: () => ["mcp__fixture"],
-        execute: async () => ({ content: [], details: {} }),
-      });
-    }`,
-  );
-  await writeFile(
-    join(dir, "subagents.json"),
-    JSON.stringify({ roles: { explorer: { description: "Fast search", tools: ["read"] } } }),
-  );
+function exclusions(launch: Launch) {
+  const flags = launch.cliFlags ?? [];
+  const index = flags.indexOf("--exclude-tools");
+  return index < 0 ? [] : (flags[index + 1]?.split(",") ?? []);
+}
 
-  let releasePending = () => {};
-  const pendingGate = new Promise<void>((resolve) => {
-    releasePending = resolve;
-  });
-  t.after(() => releasePending());
-
-  let capturedToolCtx: ExtensionToolContext | undefined;
-  const host = await createHostSession(t, dir, {
-    extensions: [extraExt, "builtin:tool-search"],
-    extensionFactories: [
-      { name: "tool-search", builtin: true, factory: createToolSearchExtension() },
-      (pi) => {
-        pi.registerPendingNamespace({ name: "lab", description: "Async lab tools" }, pendingGate);
-        pi.registerPendingNamespace({ name: "mcp__slow", description: "Slow MCP" }, pendingGate);
-        pi.registerTool({
-          name: "capture_ctx",
-          label: "Capture",
-          description: "Capture public ExtensionToolContext",
-          parameters: { type: "object", properties: {} } as never,
-          async execute(_id, _params, _signal, _update, ctx) {
-            capturedToolCtx = ctx;
-            return { content: [{ type: "text", text: "ok" }], details: {} };
-          },
-        });
-      },
-    ],
-    tools: ["read", "orchestrate", "deferred_helper", "tool_search", "subagent", "capture_ctx"],
-  });
-  host.api.setActiveTools(["read", "orchestrate", "tool_search", "subagent", "capture_ctx"]);
-  await callTool(host.session, "capture_ctx", {});
-  assert.ok(capturedToolCtx);
-  host.api.setActiveTools(["read", "orchestrate", "tool_search", "subagent"]);
-
-  const origArgv = process.argv;
-  t.after(() => {
-    process.argv = origArgv;
-  });
-
-  // 1. Inherited and modifier launches omit `--tools` when parent has no registration allowlist,
-  //    keeping pending MCP and extension namespaces open while excluding management and unselected tools.
-  process.argv = [process.execPath, "pi"];
-  const fullLaunch = environment(host.api, capturedToolCtx, "Inspect repo.");
-  assert.equal(fullLaunch.allowedTools, undefined);
-  assert.ok(fullLaunch.extensions.includes("builtin:tool-search"));
-  assert.ok(fullLaunch.extensions.includes("builtin:mcp"));
-  assert.ok(fullLaunch.requiredTools.includes("deferred_helper"));
-  assert.ok(!fullLaunch.activeTools.includes("deferred_helper"));
-  assert.match(fullLaunch.cliFlags?.join(" ") ?? "", /--exclude-tools [\s\S]*capture_ctx/u);
-  assert.match(fullLaunch.cliFlags?.join(" ") ?? "", /subagent,subagent_cancel,subagent_list/u);
-
-  const modifierLaunch = environment(host.api, capturedToolCtx, "Inspect repo.", {
-    name: "trimmed",
-    config: { tools: ["-mcp__slow__secret"] },
-  });
-  assert.equal(modifierLaunch.allowedTools, undefined);
-  assert.match(modifierLaunch.cliFlags?.join(" ") ?? "", /mcp__slow__secret/u);
-
-  // Parent `--tools` allowlist is forwarded directly without widening; dropping its sole MCP entry adds `--no-mcp`.
-  process.argv = [
-    process.execPath,
-    "pi",
-    "--tools",
-    "read,orchestrate,tool_search,subagent,lab__read,mcp__slow__ping",
-  ];
-  const parentScopedLaunch = environment(host.api, capturedToolCtx, "Inspect repo.");
-  assert.deepEqual(parentScopedLaunch.allowedTools, [
-    "read",
-    "orchestrate",
-    "tool_search",
-    "subagent",
-    "lab__read",
-    "mcp__slow__ping",
-  ]);
-  const parentMcpDroppedLaunch = environment(host.api, capturedToolCtx, "Inspect repo.", {
-    name: "no-mcp-left",
-    config: { tools: ["-mcp__slow__ping"] },
-  });
-  assert.ok(parentMcpDroppedLaunch.cliFlags?.includes("--no-mcp"));
-  assert.ok(!parentMcpDroppedLaunch.extensions.includes("builtin:mcp"));
-
-  // Managed launches drop communication tools, keep mandatory `includeTools` out of role `--exclude-tools`,
-  // append unblocked `includeTools` to parent `--tools`, and honor parent CLI `-xt`.
-  host.api.setActiveTools(["read", "subagent", "subagent_send", "subagent_wait", "capture_ctx"]);
-  await callTool(host.session, "capture_ctx", {});
-  host.api.setActiveTools(["read", "subagent", "subagent_send", "subagent_wait"]);
-  process.argv = [process.execPath, "pi", "--tools", "read,subagent"];
-  const managedLaunch = environment(
-    host.api,
-    capturedToolCtx,
-    "Inspect repo.",
-    { name: "quiet-worker", config: { tools: ["-read", "-swarm_post"] } },
-    { managed: true, includeTools: ["swarm_post"], omitTools: ["swarm"] },
-  );
-  assert.ok(!managedLaunch.activeTools.includes("subagent_send"));
-  assert.ok(!managedLaunch.requiredTools.includes("subagent_wait"));
-  assert.ok(managedLaunch.activeTools.includes("swarm_post"));
-  assert.deepEqual(managedLaunch.allowedTools, ["read", "subagent", "swarm_post"]);
-  assert.ok(!(managedLaunch.cliFlags?.[1] ?? "").split(",").includes("swarm_post"));
-  assert.ok(managedLaunch.cliFlags?.includes("--no-mcp"));
-
-  process.argv = [process.execPath, "pi", "--tools", "read,subagent", "-xt", "swarm_*"];
-  const parentExcludedManaged = environment(
-    host.api,
-    capturedToolCtx,
-    "Inspect repo.",
-    { name: "quiet-worker", config: { tools: ["-read", "-swarm_post"] } },
-    { managed: true, includeTools: ["swarm_post"], omitTools: ["swarm"] },
-  );
-  assert.deepEqual(parentExcludedManaged.allowedTools, ["read", "subagent"]);
-  assert.match(parentExcludedManaged.cliFlags?.[1] ?? "", /^swarm_\*,/u);
-
-  // Plain-list roles replace selection uniformly (`[]` -> `--no-tools`; `--no-mcp` unless an MCP tool is named); `-ne` disables discovery.
-  process.argv = [process.execPath, "pi", "--tools", "read,subagent,mcp__slow__*"];
-  const readerLaunch = environment(host.api, capturedToolCtx, "Inspect repo.", {
-    name: "reader",
-    config: { tools: ["read"] },
-  });
-  assert.deepEqual(readerLaunch.allowedTools, ["read"]);
-  assert.deepEqual(readerLaunch.cliFlags, ["--no-mcp"]);
-  const emptyRoleLaunch = environment(host.api, capturedToolCtx, "Inspect repo.", {
-    name: "solver",
-    config: { tools: [] },
-  });
-  assert.deepEqual(emptyRoleLaunch.allowedTools, []);
-  assert.deepEqual(emptyRoleLaunch.cliFlags, ["--no-mcp"]);
-
-  process.argv = [process.execPath, "pi", "-ne", "--no-mcp", "-e", "npm:@example/tools"];
-  const restrictedLaunch = environment(host.api, capturedToolCtx, "Inspect repo.");
-  assert.deepEqual(restrictedLaunch.extensions, ["npm:@example/tools"]);
-  assert.equal(restrictedLaunch.cliFlags?.[0], "--no-extensions");
-  assert.equal(restrictedLaunch.cliFlags?.[1], "--no-mcp");
-
-  // 2. Codemode (`mode: "only"`): hides direct `subagent` declaration while preserving `<subagent_roles>` in tui/rpc, and omits roles in print/json.
-  process.argv = [process.execPath, "pi"];
-  for (const [mode, expectsRoles] of [
-    ["tui", true],
-    ["print", false],
-  ] as const) {
-    const codemodeSession = await createHostSession(t, dir, {
-      mode,
-      extensions: ["builtin:codemode"],
-      extensionFactories: [
-        { name: "codemode", builtin: true, factory: createCodemodeExtension({ mode: "only" }) },
-      ],
-    });
-    codemodeSession.session.setActiveToolsByName([
-      ...codemodeSession.session.getActiveToolNames(),
-      "codemode",
-    ]);
-    const idx = requests.length;
-    await codemodeSession.session.prompt(`Codemode ${mode}`);
-    const req = requests[idx];
-    assert.ok(req);
-    if (expectsRoles) {
-      assert.deepEqual(declaredTools(req.raw), ["subagent_wait", "codemode"]);
-      assert.match(req.text, /<codemode>[\s\S]*subagent/u);
-      assert.match(req.text, /<subagent_roles>[\s\S]*- explorer \(tools: read\): Fast search/u);
-    } else {
-      assert.doesNotMatch(req.text, /<subagent_roles>/u);
-    }
-  }
-
-  // 3. Persisted session resume across tui -> print -> json -> tui hides root tools/roles in headless modes without stripping selection.
-  const sessionStore = join(dir, "sessions");
-  const initialManager = SessionManager.create(dir, sessionStore);
-  const sessionFile = initialManager.getSessionFile();
-  assert.ok(sessionFile);
-  const initialId = initialManager.getSessionId();
-
-  const tui1 = await createHostSession(t, dir, { mode: "tui", sessionManager: initialManager });
-  for (const name of SUBAGENT_TOOL_NAMES) {
-    assert.ok(tui1.session.getActiveToolNames().includes(name));
-  }
-  await tui1.session.prompt("Start in tui");
-  assert.equal(initialManager.isPersisted(), true);
-
-  for (const mode of ["print", "json"] as const) {
-    const headless = await createHostSession(t, dir, {
-      mode,
-      sessionManager: SessionManager.open(sessionFile, sessionStore),
-    });
-    assert.equal(headless.session.sessionId, initialId);
-    for (const name of SUBAGENT_TOOL_NAMES) {
-      assert.ok(headless.session.getActiveToolNames().includes(name));
-    }
-    assert.doesNotMatch(headless.session.systemPrompt, /Delegate well-scoped independent work/u);
-    const beforeHeadless = requests.length;
-    await assert.rejects(
-      callTool(headless.session, "subagent", { task: "x" }),
-      /Background subagents require tui or rpc mode/u,
-    );
-    assert.ok(!declaredTools(requests[beforeHeadless]?.raw).includes("subagent"));
-  }
-
-  const tui2 = await createHostSession(t, dir, {
-    mode: "tui",
-    sessionManager: SessionManager.open(sessionFile, sessionStore),
-  });
-  assert.equal(tui2.session.sessionId, initialId);
-  assert.match(tui2.session.systemPrompt, /Delegate well-scoped independent work/u);
-
-  // Shutting down before any child has started still blocks late subagent and managed spawns.
-  const subDef = tui2.session.getToolDefinition("subagent");
-  const bridge = subagentHostBridge.acquire(tui2.api);
-  assert.ok(subDef);
-  const lateToolCtx: ExtensionToolContext = {
-    ...tui2.boundCtx,
-    tools: [],
-    executeTool: async () => {
-      throw new Error("unused");
-    },
+function launchOptions(cwd: string, activeTools: string[]): Launch {
+  return {
+    cwd,
+    provider: "mock",
+    model: "test-model",
+    thinking: "off",
+    trusted: false,
+    extensions: [],
+    cliFlags: ["--no-mcp"],
+    activeTools,
+    requiredTools: activeTools,
+    task: "Do the work.",
   };
-  await tui2.runtime.dispose();
-  await assert.rejects(
-    subDef.execute("late-subagent", { task: "late" }, undefined, undefined, lateToolCtx),
-    /The owning session has ended\./u,
-  );
-  await assert.rejects(
-    bridge.spawn({ task: "late" }, lateToolCtx),
-    /The owning session has ended\./u,
-  );
-});
+}
 
-test("real Pi CLI child emits structured <subagent_child>, preserves sections, enforces limits, and reaps orphan shells", {
-  timeout: 45_000,
-}, async (t) => {
-  const { dir, requests } = await setupServer(t, ({ text, toolCount }) => {
-    if (text.includes("EMPTY_FINAL")) return "";
-    if (text.includes("ORPHAN_SHELL")) {
-      const pidFile = join(dir, "orphan-shell.pid");
-      return {
-        name: "bash",
-        arguments: {
-          command: `echo $$ > ${JSON.stringify(`${pidFile}.tmp`)} && mv ${JSON.stringify(`${pidFile}.tmp`)} ${JSON.stringify(pidFile)} && sleep 60`,
-        },
-      };
-    }
-    if (text.includes("HIT_TURN_LIMIT")) {
-      if (toolCount === 0) {
-        return {
-          name: "write",
-          arguments: { path: "mod.txt", content: "v1" },
-          text: "Patched mod.txt; verifying next.",
-        };
-      }
-      return { name: "bash", arguments: { command: "printf ok > check.txt" } };
-    }
-    if (toolCount === 0) {
-      return { name: "sentinel", arguments: {} };
-    }
-    return "Completed with sentinel.";
-  });
+async function runChild(t: TestContext, launch: Launch) {
+  const child = startChild(launch);
+  t.after(() => child.cancel());
+  await child.ready;
+  child.run();
+  return child.done;
+}
 
-  await writeFile(join(dir, "append.md"), "APPEND_FILE_MARKER");
-  const gateExt = join(dir, "gate.ts");
+async function completeChild(t: TestContext, launch: Launch) {
+  const result = await runChild(t, launch);
+  assert.equal(result.status, "completed", result.report);
+}
+
+test("inheritance keeps indirect tools and pending namespaces within parent CLI bounds", async (t) => {
+  const { dir } = await setupServer(t);
+  const extra = join(dir, "extra.ts");
   await writeFile(
-    gateExt,
+    extra,
     `export default function(pi) {
-      pi.on("before_agent_start", (event) => {
-        event.systemPromptOptions.sections.gate_section = "LATE_SECTION_MARKER";
-      });
-      pi.registerTool({
-        name: "sentinel", label: "Sentinel", description: "Allowed fixture",
-        parameters: { type: "object", properties: {} },
-        execute: async () => ({ content: [{ type: "text", text: "SENTINEL_OK" }], details: {} }),
-      });
-    }`,
-  );
-
-  // 1. Missing required tool fails before the first model request.
-  const missingExec = startChild({
-    cwd: dir,
-    provider: "mock",
-    model: "test-model",
-    thinking: "off",
-    trusted: false,
-    extensions: [],
-    activeTools: ["read"],
-    requiredTools: ["read", "nonexistent_tool"],
-    cliFlags: ["--no-mcp"],
-    task: "Should fail startup.",
-  });
-  t.after(() => missingExec.cancel());
-  await assert.rejects(missingExec.ready, /missing tools: nonexistent_tool/u);
-  assert.equal(requests.length, 0);
-
-  // 2. Real child emits structured <subagent_child>, forwards prompt/extension flags, preserves sibling sections, and excludes recursion.
-  const opts = parentOptions(["--append-system-prompt", "append.md", "-e", gateExt], dir);
-  const childExec = startChild({
-    cwd: dir,
-    provider: "mock",
-    model: "test-model",
-    thinking: "off",
-    trusted: false,
-    extensions: [packageRoot, ...opts.extensions],
-    cliFlags: [...opts.flags, "--no-mcp"],
-    activeTools: ["read", "sentinel"],
-    requiredTools: ["read", "sentinel"],
-    task: "Run gated workflow.",
-  });
-  t.after(() => childExec.cancel());
-  await childExec.ready;
-  childExec.run();
-  const childRes = await childExec.done;
-  assert.equal(childRes.status, "completed", childRes.report);
-  const firstChildReq = requests[0];
-  assert.ok(firstChildReq);
-  assert.match(firstChildReq.text, /<subagent_child>[\s\S]*You are a child agent executing/u);
-  assert.match(firstChildReq.text, /<gate_section>\\nLATE_SECTION_MARKER\\n<\/gate_section>/u);
-  assert.match(firstChildReq.text, /APPEND_FILE_MARKER/u);
-  assert.ok(!declaredTools(firstChildReq.raw).includes("subagent"));
-
-  // 3. Empty final answer fails; maxRequests preserves prior assistant summary and tool activity.
-  const emptyExec = startChild({
-    cwd: dir,
-    provider: "mock",
-    model: "test-model",
-    thinking: "off",
-    trusted: false,
-    extensions: [],
-    cliFlags: ["--no-mcp"],
-    activeTools: ["read"],
-    requiredTools: ["read"],
-    task: "EMPTY_FINAL",
-  });
-  t.after(() => emptyExec.cancel());
-  await emptyExec.ready;
-  emptyExec.run();
-  assert.equal((await emptyExec.done).status, "failed");
-
-  const limitedExec = startChild({
-    cwd: dir,
-    provider: "mock",
-    model: "test-model",
-    thinking: "off",
-    trusted: false,
-    extensions: [],
-    cliFlags: ["--no-mcp"],
-    activeTools: ["write", "bash"],
-    requiredTools: ["write", "bash"],
-    maxRequests: 2,
-    task: "HIT_TURN_LIMIT",
-  });
-  t.after(() => limitedExec.cancel());
-  await limitedExec.ready;
-  limitedExec.run();
-  const limRes = await limitedExec.done;
-  assert.equal(limRes.status, "limit_reached");
-  assert.match(limRes.report, /Patched mod\.txt; verifying next\./u);
-  assert.match(limRes.report, /- write mod\.txt\n- bash printf ok > check\.txt/u);
-
-  // 4. Disappearing parent process reaps child's active shell process group.
-  if (process.platform !== "win32") {
-    const pidFile = join(dir, "orphan-shell.pid");
-    const runner = new URL("../src/runner.ts", import.meta.url).href;
-    const launch = {
-      cwd: dir,
-      provider: "mock",
-      model: "test-model",
-      thinking: "off",
-      trusted: false,
-      extensions: [],
-      cliFlags: ["--no-mcp"],
-      activeTools: ["bash"],
-      requiredTools: ["bash"],
-      task: "ORPHAN_SHELL",
-    };
-    const owner = spawn(
-      process.execPath,
-      [
-        "--import",
-        "tsx",
-        "--input-type=module",
-        "-e",
-        `import {startChild} from ${JSON.stringify(runner)}; const exec=startChild(${JSON.stringify(launch)}); await exec.ready; exec.run(); await exec.done;`,
-      ],
-      { stdio: "ignore" },
-    );
-    const ownerExit = new Promise<void>((resolve) => owner.on("close", () => resolve()));
-    t.after(async () => {
-      owner.kill("SIGKILL");
-      await ownerExit;
+    pi.registerTool({
+      name: "deferred_helper", label: "Deferred", description: "Indirect", exposure: "deferred",
+      parameters: { type: "object", properties: {} }, execute: async () => ({ content: [], details: {} }),
     });
-    const deadline = Date.now() + 10_000;
-    let shellPid = 0;
-    while (Date.now() < deadline) {
-      try {
-        shellPid = Number((await readFile(pidFile, "utf8")).trim());
-        if (shellPid > 0) break;
-      } catch {}
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    }
-    assert.ok(shellPid > 0);
-    owner.kill("SIGKILL");
-    await ownerExit;
-    const reapDeadline = Date.now() + 10_000;
-    while (Date.now() < reapDeadline) {
-      try {
-        process.kill(shellPid, 0);
-        await new Promise((resolve) => setTimeout(resolve, 20));
-      } catch {
-        shellPid = -1;
-        break;
-      }
-    }
-    assert.equal(shellPid, -1, "child shell reaped after owning parent disappeared");
+  }`,
+  );
+  const { api, ctx } = await createHostSession(t, dir, {
+    extensions: [extra, "builtin:tool-search"],
+    factories: [{ name: "tool-search", builtin: true, factory: createToolSearchExtension() }],
+  });
+  const pending = new Promise<void>(() => {});
+  api.registerPendingNamespace({ name: "lab", description: "Async lab tools" }, pending);
+  api.registerPendingNamespace({ name: "mcp__slow", description: "Slow MCP" }, pending);
+  api.setActiveTools(["read", "tool_search", "subagent"]);
+  const inherit = environment(api, ctx, "Inspect repo.");
+  assert.equal(inherit.allowedTools, undefined);
+  assert.ok(inherit.extensions.includes(extra));
+  assert.ok(inherit.extensions.includes("builtin:tool-search"));
+  assert.ok(inherit.extensions.includes("builtin:mcp"));
+  assert.ok(inherit.requiredTools.includes("deferred_helper"));
+  assert.ok(!inherit.activeTools.includes("deferred_helper"));
+  for (const name of ["write", "subagent", "subagent_cancel", "subagent_list"]) {
+    assert.ok(exclusions(inherit).includes(name), name);
   }
+
+  const role = { name: "trimmed", config: { tools: ["-mcp__slow__ping"] } };
+  const modify = environment(api, ctx, "Inspect repo.", role);
+  assert.equal(modify.allowedTools, undefined);
+  assert.ok(exclusions(modify).includes("mcp__slow__ping"));
+  const allowed = ["read", "tool_search", "subagent", "lab__read", "mcp__slow__ping"];
+  process.argv.push("--tools", allowed.join(","));
+  assert.deepEqual(environment(api, ctx, "Inspect repo.").allowedTools, allowed);
+  const dropped = environment(api, ctx, "Inspect repo.", role);
+  assert.ok(dropped.cliFlags?.includes("--no-mcp"));
+  assert.ok(!dropped.extensions.includes("builtin:mcp"));
+
+  for (const tools of [["read"], []]) {
+    const replace = environment(api, ctx, "Inspect repo.", { name: "reader", config: { tools } });
+    assert.deepEqual(replace.allowedTools, tools);
+    assert.ok(replace.cliFlags?.includes("--no-mcp"));
+  }
+  process.argv = [process.execPath, "pi", "-ne", "--no-mcp", "-e", "npm:@example/tools"];
+  const restricted = environment(api, ctx, "Inspect repo.");
+  assert.deepEqual(restricted.extensions, ["npm:@example/tools"]);
+  assert.ok(restricted.cliFlags?.includes("--no-extensions"));
+  assert.ok(restricted.cliFlags?.includes("--no-mcp"));
 });
 
-test("root session orchestrates live messaging, single-tool communication roles, scoped waits, /subagents, outputSchema, and usage", {
-  timeout: 60_000,
-}, async (t) => {
-  const { dir, requests, callTool } = await setupServer(
-    t,
-    ({ text, toolCount, isChild }) => {
-      if (!isChild) return "Parent turn complete.";
-      if (text.includes("ASK_MAIN_PORT")) {
-        if (toolCount === 0) {
-          return { name: "subagent_send", arguments: { message: "NEED_PORT" } };
-        }
-        if (!text.includes("PORT_IS_9090")) {
-          return { name: "subagent_wait", arguments: { timeoutSeconds: 30 } };
-        }
-        return "Configured port 9090.";
-      }
-      if (text.includes("SEND_ONLY_TASK")) {
-        if (toolCount === 0) {
-          return { name: "subagent_send", arguments: { message: "ONE_WAY_PING" } };
-        }
-        return "Send-only child finished.";
-      }
-      if (text.includes("HOLD_SLEEP")) {
-        return {
-          name: "bash",
-          arguments: { command: "printf ready > sleep-ready.txt && sleep 30" },
-        };
-      }
-      return "Role child done.";
-    },
-    { extraProviders: { fast: { path: "/fast/v1", id: "reader-model" } } },
+test("a pending MCP server alone cannot enable MCP without a selected or indirect tool", async (t) => {
+  const { dir } = await setupServer(t);
+  const { api, ctx } = await createHostSession(t, dir);
+  api.registerPendingNamespace(
+    { name: "mcp__slow", description: "Slow MCP" },
+    new Promise<void>(() => {}),
   );
+  api.setActiveTools(["read", "subagent"]);
+  const launch = environment(api, ctx, "Read.");
+  assert.ok(launch.cliFlags?.includes("--no-mcp"));
+  assert.ok(!launch.extensions.includes("builtin:mcp"));
+});
 
+test(
+  "mandatory managed tools override role omissions but parent -xt still blocks startup",
+  childTest,
+  async (t) => {
+    const { dir, requests } = await setupServer(t, ({ toolCount }) =>
+      toolCount === 0 ? { name: "swarm_post", arguments: {} } : "Posted.",
+    );
+    const gate = join(dir, "gate.ts");
+    const append = join(dir, "append.md");
+    await writeFile(append, "APPEND_FILE_MARKER");
+    await writeFile(
+      gate,
+      `export default function(pi) {
+    pi.on("before_agent_start", (event) => {
+      event.systemPromptOptions.sections.gate_section = "LATE_SECTION_MARKER";
+    });
+    pi.registerTool({
+      name: "swarm_post", label: "Post", description: "Managed tool",
+      parameters: { type: "object", properties: {} },
+      execute: async () => ({ content: [{ type: "text", text: "POSTED_OK" }], details: {} }),
+    });
+  }`,
+    );
+    const { api, ctx } = await createHostSession(t, dir);
+    api.setActiveTools(["read", "subagent", "subagent_send", "subagent_wait"]);
+    process.argv.push("--tools", "read,subagent", "--append-system-prompt", append, "-e", gate);
+    const launch = () =>
+      environment(
+        api,
+        ctx,
+        "Post.",
+        { name: "quiet-worker", config: { tools: ["-read", "-swarm_post"] } },
+        {
+          managed: true,
+          includeTools: ["swarm_post"],
+          omitTools: ["swarm"],
+          extraExtensions: [packageRoot],
+        },
+      );
+    const allowed = launch();
+    assert.deepEqual(allowed.activeTools, ["swarm_post"]);
+    assert.deepEqual(allowed.requiredTools, ["swarm_post"]);
+    assert.deepEqual(allowed.allowedTools, ["read", "subagent", "swarm_post"]);
+    assert.ok(!exclusions(allowed).includes("swarm_post"));
+    assert.ok(allowed.cliFlags?.includes("--no-mcp"));
+    await completeChild(t, { ...allowed, managed: true });
+    const [first, second] = requests;
+    assert.ok(first && second);
+    assert.match(first.text, /<subagent_child>[\s\S]*You are a child agent executing/u);
+    assert.match(first.text, /<gate_section>\\nLATE_SECTION_MARKER\\n<\/gate_section>/u);
+    assert.match(first.text, /APPEND_FILE_MARKER/u);
+    assert.deepEqual(first.tools, ["swarm_post"]);
+    assert.match(second.text, /POSTED_OK/u);
+
+    process.argv.push("-xt", "swarm_*");
+    const blocked = launch();
+    assert.ok(exclusions(blocked).includes("swarm_*"));
+    const before = requests.length;
+    await assert.rejects(runChild(t, { ...blocked, managed: true }), /missing tools: swarm_post/u);
+    assert.equal(requests.length, before, "no model turn before required tools are available");
+  },
+);
+
+test("codemode-only delegation advertises roles only in persistent sessions", async (t) => {
+  const { dir, requests } = await setupServer(t);
   await writeFile(
     join(dir, "subagents.json"),
     JSON.stringify({
-      roles: {
-        explorer: {
-          description: "Fast read-only search.",
-          provider: "fast",
-          model: "reader-model",
-          thinking: "low",
-          tools: ["read", "grep"],
-          instructions: "Cite exact lines.",
-        },
-        PingOnly: {
-          description: "One-way status sender.",
-          tools: ["subagent_send"],
-        },
-      },
+      roles: { explorer: { description: "Fast search", tools: ["read"] } },
     }),
   );
-
-  const host = await createHostSession(t, dir, { mode: "tui" });
-  const schemaOf = (name: string) => {
-    const info = host.session.getAllTools().find((entry) => entry.name === name);
-    assert.ok(info?.outputSchema, `missing outputSchema for ${name}`);
-    return info.outputSchema;
-  };
-
-  // 1. Advertises <subagent_roles> on parent run.
-  await host.session.prompt("Check active roles.");
-  const parentReq = requests.find((r) => !r.isChild);
-  assert.match(parentReq?.text ?? "", /<subagent_roles>[\s\S]*explorer \(fast\/reader-model/u);
-
-  // 2. Single-communication-tool role (`tools: ["subagent_send"]`) omits `subagent_wait` instructions.
-  const pingLaunch = await callTool(host.session, "subagent", {
-    task: "SEND_ONLY_TASK",
-    role: "PingOnly",
-  });
-  assert.ok(Check(schemaOf("subagent"), pingLaunch.structuredContent));
-  const pingId = (pingLaunch.structuredContent as { id: string }).id;
-  await callTool(host.session, "subagent_wait", { ids: [pingId], all: true });
-  await host.session.waitForIdle();
-
-  const pingReq = requests.find((r) => r.isChild && r.text.includes("SEND_ONLY_TASK"));
-  assert.ok(pingReq);
-  assert.deepEqual(declaredTools(pingReq.raw), ["subagent_send"]);
-  assert.match(pingReq.text, /You can message the parent session/u);
-  assert.doesNotMatch(pingReq.text, /subagent_wait/u);
-
-  // 3. Bidirectional live child messaging + role override + outputSchema checks.
-  let askedQuestion: (() => void) | undefined;
-  const questionArrived = new Promise<void>((resolve) => {
-    askedQuestion = resolve;
-  });
-  host.session.subscribe((ev) => {
-    if (
-      (ev.type === "message_end" &&
-        ev.message.role === "custom" &&
-        ev.message.customType === "subagent:message" &&
-        String(ev.message.content).includes("NEED_PORT")) ||
-      (ev.type === "entry_appended" &&
-        ev.entry.type === "custom_message" &&
-        ev.entry.customType === "subagent:message" &&
-        String(ev.entry.content).includes("NEED_PORT"))
-    ) {
-      askedQuestion?.();
-    }
-  });
-
-  const askLaunch = await callTool(host.session, "subagent", { task: "ASK_MAIN_PORT" });
-  const askId = (askLaunch.structuredContent as { id: string }).id;
-  await questionArrived;
-  await host.session.waitForIdle();
-
-  const listed = await callTool(host.session, "subagent_list", {});
-  assert.ok(Check(schemaOf("subagent_list"), listed.structuredContent));
-
-  const sent = await callTool(host.session, "subagent_send", {
-    to: askId,
-    message: "PORT_IS_9090",
-  });
-  assert.ok(Check(schemaOf("subagent_send"), sent.structuredContent));
-
-  const roleLaunch = await callTool(host.session, "subagent", {
-    task: "Check lines.",
-    role: "explorer",
-  });
-  const expId = (roleLaunch.structuredContent as { id: string }).id;
-  await callTool(host.session, "subagent_wait", { ids: [askId, expId], all: true });
-  await host.session.waitForIdle();
-
-  await assert.rejects(
-    callTool(host.session, "subagent_send", { to: askId, message: "TOO_LATE" }),
-    /already finished \(completed\)/u,
-  );
-
-  // 4. /subagents snapshot, /subagents stop <id>, and subagent_cancel structuredContent.
-  const sleepA = await callTool(host.session, "subagent", { task: "HOLD_SLEEP" });
-  const sleepB = await callTool(host.session, "subagent", { task: "HOLD_SLEEP" });
-  const sleepIdA = (sleepA.structuredContent as { id: string }).id;
-  const sleepIdB = (sleepB.structuredContent as { id: string }).id;
-
-  await host.session.prompt("/subagents");
-  assert.match(host.notices.at(-1) ?? "", new RegExp(`${sleepIdA}  running`, "u"));
-
-  await host.session.prompt(`/subagents stop ${sleepIdA}`);
-  assert.match(host.notices.at(-1) ?? "", new RegExp(`^Stopped subagent ${sleepIdA}:`, "u"));
-
-  const cancelledB = await callTool(host.session, "subagent_cancel", { id: sleepIdB });
-  assert.ok(Check(schemaOf("subagent_cancel"), cancelledB.structuredContent));
-  assert.equal(host.statuses.get("subagents"), undefined);
-
-  // 5. Delegated usage entries are recorded on the parent session with role attribution.
-  const usageEntries = host.session.sessionManager
-    .getEntries()
-    .filter((entry) => entry.type === "usage");
-  assert.ok(usageEntries.some((entry) => entry.kind === "subagent" && entry.note === "explorer"));
-  assert.ok(host.session.getSessionStats().cost > 0);
+  for (const mode of ["tui", "print"] as const) {
+    const { session } = await createHostSession(t, dir, {
+      mode,
+      extensions: ["builtin:codemode"],
+      factories: [codemodeOnly()],
+    });
+    session.setActiveToolsByName([...session.getActiveToolNames(), "codemode"]);
+    await session.prompt(`Codemode ${mode}`);
+    const req = requests.at(-1);
+    assert.ok(req);
+    if (mode === "tui") {
+      assert.deepEqual(req.tools, ["subagent_wait", "codemode"]);
+      assert.match(req.text, /<codemode>[\s\S]*subagent/u);
+      assert.match(req.text, /<subagent_roles>[\s\S]*- explorer \(tools: read\): Fast search/u);
+    } else assert.doesNotMatch(req.text, /<subagent_roles>/u);
+  }
 });
 
-test("MCP, pending extension namespaces, and codemode (`only`) children uphold inherit, modify, and replace tool contracts", {
-  timeout: 45_000,
+test("headless resume hides and rejects delegation without losing the persistent selection", async (t) => {
+  const { dir, requests, callTool } = await setupServer(t);
+  const store = join(dir, "sessions");
+  const manager = SessionManager.create(dir, store);
+  const file = manager.getSessionFile();
+  assert.ok(file);
+  const initial = await createHostSession(t, dir, { mode: "tui", sessionManager: manager });
+  await initial.session.prompt("Start in tui");
+  for (const mode of ["print", "json", "tui"] as const) {
+    const { session } = await createHostSession(t, dir, {
+      mode,
+      sessionManager: SessionManager.open(file, store),
+    });
+    for (const name of SUBAGENT_TOOL_NAMES)
+      assert.ok(session.getActiveToolNames().includes(name), name);
+    if (mode === "tui") {
+      assert.match(session.systemPrompt, /Delegate well-scoped independent work/u);
+      continue;
+    }
+    assert.doesNotMatch(session.systemPrompt, /Delegate well-scoped independent work/u);
+    const before = requests.length;
+    await assert.rejects(
+      callTool(session, "subagent", { task: "x" }),
+      /Background subagents require tui or rpc mode/u,
+    );
+    const req = requests[before];
+    assert.ok(req && !req.tools.includes("subagent"));
+  }
+});
+
+test("shutdown before the first launch rejects late ordinary and managed spawns", async (t) => {
+  const { dir } = await setupServer(t);
+  const { runtime, session, api, ctx } = await createHostSession(t, dir);
+  const tool = session.getToolDefinition("subagent");
+  assert.ok(tool);
+  const bridge = subagentHostBridge.acquire(api);
+  // Freeze live getters before Pi invalidates the session, to exercise the extension's own guard.
+  const late = { ...ctx, tools: ctx.tools, executeTool: ctx.executeTool };
+  await runtime.dispose();
+  const closed = /The owning session has ended\./u;
+  await assert.rejects(tool.execute("late", { task: "late" }, undefined, undefined, late), closed);
+  await assert.rejects(bridge.spawn({ task: "late" }, late), closed);
+});
+
+test("a real Pi child cannot complete with an empty final answer", childTest, async (t) => {
+  const { dir } = await setupServer(t, () => "");
+  const result = await runChild(t, launchOptions(dir, ["read"]));
+  assert.equal(result.status, "failed");
+  assert.match(result.report, /No final answer/u);
+});
+
+test(
+  "request exhaustion retains the last assistant summary, usage and tool activity",
+  childTest,
+  async (t) => {
+    const { dir, requests } = await setupServer(t, ({ toolCount }) =>
+      toolCount === 0
+        ? {
+            name: "write",
+            arguments: { path: "mod.txt", content: "v1" },
+            text: "Patched mod.txt; verifying next.",
+          }
+        : { name: "bash", arguments: { command: "printf ok > check.txt" } },
+    );
+    const result = await runChild(t, { ...launchOptions(dir, ["write", "bash"]), maxRequests: 2 });
+    assert.equal(result.status, "limit_reached");
+    assert.equal(requests.length, 2);
+    assert.equal(result.requests, 2);
+    assert.equal(result.tokens, 30);
+    assert.match(result.report, /Patched mod\.txt; verifying next\./u);
+    assert.match(result.report, /- write mod\.txt\n- bash printf ok > check\.txt/u);
+  },
+);
+
+test("a real child reaps its running shell when the owning process disappears", {
+  ...childTest,
+  skip: process.platform === "win32",
 }, async (t) => {
-  let holdMcpLists = true;
-  let releaseMcpList = () => {};
-  const listGate = new Promise<void>((resolve) => {
-    releaseMcpList = resolve;
+  const { dir } = await setupServer(t, () => ({
+    name: "bash",
+    arguments: { command: "echo $$ > shell.pid && sleep 60" },
+  }));
+  const runner = new URL("../src/runner.ts", import.meta.url).href;
+  const launch = launchOptions(dir, ["bash"]);
+  const owner = spawn(
+    process.execPath,
+    [
+      "--import",
+      "tsx",
+      "--input-type=module",
+      "-e",
+      `
+    import { startChild } from ${JSON.stringify(runner)};
+    const exec = startChild(${JSON.stringify(launch)});
+    await exec.ready;
+    exec.run();
+    await exec.done;
+  `,
+    ],
+    { stdio: ["ignore", "ignore", "inherit"] },
+  );
+  const exited = once(owner, "close");
+  t.after(async () => {
+    owner.kill("SIGKILL");
+    await exited;
   });
-  let childAskedModel = () => {};
-  const childAsked = new Promise<void>((resolve) => {
-    childAskedModel = resolve;
-  });
-  const mcpCalls: Record<string, number> = { ping: 0, other: 0 };
-  const directMcpCalls: Record<string, number> = { ping: 0, other: 0 };
-  const resourceCalls: Record<string, number> = {};
+  const pid = await t.waitFor(async () => {
+    const pid = Number(await readFile(join(dir, "shell.pid"), "utf8"));
+    assert.ok(pid > 0);
+    return pid;
+  }, waitOptions);
+  owner.kill("SIGKILL");
+  await exited;
+  await t.waitFor(() => assert.throws(() => process.kill(pid, 0), { code: "ESRCH" }), waitOptions);
+});
 
-  const { dir, baseUrl, requests, mcpCounts, callTool } = await setupServer(
-    t,
-    ({ isChild, toolCount, text }) => {
-      if (!isChild) return "ok";
-      if (text.includes("PLAIN_CODEMODE_NO_MCP")) return "No MCP needed.";
-      if (text.includes("SELECTED_DIRECT_REPLACE_ROLE")) {
-        return toolCount === 0
-          ? { name: "mcp__direct_fixture__ping", arguments: {} }
-          : "Selected direct MCP tool ran.";
-      }
-      if (text.includes("RESOURCE_REPLACE_ROLE")) {
-        if (toolCount === 0) {
-          return {
-            name: "codemode",
-            arguments: {
-              code: "try { await describeNamespace('mcp__fixture'); } catch {} text('WAITED');",
-            },
-          };
-        }
-        if (toolCount === 1) {
-          return {
-            name: "codemode",
-            arguments: {
-              code: [
-                "text(JSON.stringify(await tools.list_mcp_resources({})));",
-                "try { await tools.read_mcp_resource({ server: 'fixture', uri: 'memo://one' }); } catch {}",
-                "try { await tools.list_mcp_resource_templates({}); } catch {}",
-                "try { await tools.mcp__fixture__ping({}); } catch {}",
-              ].join(" "),
-            },
-          };
-        }
-        return "Resource-only replace role complete.";
-      }
-      childAskedModel();
-      if (toolCount === 0) {
-        return {
-          name: "codemode",
-          arguments: {
-            code: [
-              "text(await tools.lab__run({}));",
-              "try { await tools.lab__write({}); } catch {}",
-              "text(await tools.mcp__fixture__ping({}));",
-              "try { await tools.mcp__fixture__other({}); } catch {}",
-            ].join(" "),
+test(
+  "delegation applies the role's model, prompt and tools and records attributed usage",
+  childTest,
+  async (t) => {
+    const { dir, requests, delegate, callTool } = await setupServer(t);
+    await writeFile(
+      join(dir, "subagents.json"),
+      JSON.stringify({
+        roles: {
+          explorer: {
+            description: "Fast read-only search.",
+            provider: "fast",
+            model: "reader-model",
+            thinking: "low",
+            tools: ["read", "grep"],
+            instructions: "Cite exact lines.",
           },
-        };
-      }
-      return "Child reached pending extension and scoped MCP.";
-    },
-    {
-      mcp: {
-        tools: ["ping", "other"],
-        resources: true,
-        holdListsFrom: 1,
-        onList: async (mcpPath) => {
-          if (mcpPath === "/mcp" && holdMcpLists) await listGate;
         },
-        onCall: (name, mcpPath) => {
-          const target = mcpPath === "/mcp-direct" ? directMcpCalls : mcpCalls;
-          target[name] = (target[name] ?? 0) + 1;
-        },
-        onResourceCall: (method) => {
-          resourceCalls[method] = (resourceCalls[method] ?? 0) + 1;
-        },
-      },
-    },
-  );
+      }),
+    );
+    const { session } = await createHostSession(t, dir, { mode: "tui" });
+    const id = await delegate(session, "Check lines.", "explorer");
+    await callTool(session, "subagent_wait", { ids: [id], all: true });
+    assert.match(requests[0]?.text ?? "", /<subagent_roles>[\s\S]*explorer \(fast\/reader-model/u);
+    const child = requests.find((request) => request.isChild);
+    assert.ok(child);
+    assert.equal(child.model, "reader-model");
+    assert.match(child.text, /Cite exact lines\./u);
+    assert.deepEqual(child.tools, ["read", "grep"]);
+    const usage = session.sessionManager
+      .getEntries()
+      .find((entry) => entry.type === "usage" && entry.kind === "subagent");
+    assert.ok(usage?.type === "usage");
+    assert.equal(usage.note, "explorer");
+    assert.equal(usage.provider, "fast");
+    assert.equal(usage.model, "reader-model");
+    assert.ok(usage.usage.cost.total > 0);
+  },
+);
 
-  const labGateFile = join(dir, "lab-release.flag");
-  const labCalledFile = join(dir, "lab-called.txt");
-  const labBlockedFile = join(dir, "lab-blocked.txt");
-  const labExt = join(dir, "lab-pending.ts");
-  await writeFile(
-    labExt,
-    `import { existsSync, writeFileSync } from "node:fs";
-     export default function(pi) {
-       const ready = new Promise((resolve) => {
-         const timer = setInterval(() => {
-           if (!existsSync(${JSON.stringify(labGateFile)})) return;
-           clearInterval(timer);
-           for (const [name, out, text] of [
-             ["lab__run", ${JSON.stringify(labCalledFile)}, "LAB_OK"],
-             ["lab__write", ${JSON.stringify(labBlockedFile)}, "UNEXPECTED"],
-           ]) {
-             pi.registerTool({
-               name,
-               label: name,
-               description: name,
-               exposure: "codemode",
-               namespace: { name: "lab", description: "Async lab namespace" },
-               parameters: { type: "object", properties: {} },
-               execute: async () => {
-                 writeFileSync(out, text);
-                 return { content: [{ type: "text", text }], details: {} };
-               },
-             });
-           }
-           resolve();
-         }, 15);
-         timer.unref();
-       });
-       pi.registerPendingNamespace({ name: "lab", description: "Async lab namespace" }, ready);
-     }`,
-  );
+test(
+  "scoped waits isolate one-way messages from a live two-way exchange and reject late sends",
+  childTest,
+  async (t) => {
+    const { dir, requests, delegate, callTool } = await setupServer(t, ({ text, toolCount }) => {
+      if (text.includes("SEND_ONLY_TASK")) {
+        return toolCount === 0
+          ? { name: "subagent_send", arguments: { message: "ONE_WAY_PING" } }
+          : "Ping finished.";
+      }
+      if (toolCount === 0) return { name: "subagent_send", arguments: { message: "NEED_PORT" } };
+      if (!text.includes("PORT_IS_9090"))
+        return { name: "subagent_wait", arguments: { timeoutSeconds: 30 } };
+      return "Configured port 9090.";
+    });
+    await writeFile(
+      join(dir, "subagents.json"),
+      JSON.stringify({ roles: { PingOnly: { tools: ["subagent_send"] } } }),
+    );
+    const { session } = await createHostSession(t, dir);
+    const waitForMessage = async (text: string) => {
+      await t.waitFor(
+        () =>
+          assert.ok(
+            session.messages.some(
+              (message) =>
+                message.role === "custom" &&
+                message.customType === "subagent:message" &&
+                String(message.content).includes(text),
+            ),
+          ),
+        waitOptions,
+      );
+      await session.waitForIdle();
+    };
+    const ask = await delegate(session, "ASK_MAIN_PORT");
+    await waitForMessage("NEED_PORT");
+    const ping = await delegate(session, "SEND_ONLY_TASK", "PingOnly");
+    await waitForMessage("ONE_WAY_PING");
+    await callTool(session, "subagent_wait", { ids: [ping], all: true });
+    const pingRequest = requests.find(
+      (request) => request.isChild && request.text.includes("SEND_ONLY_TASK"),
+    );
+    assert.ok(pingRequest);
+    assert.deepEqual(pingRequest.tools, ["subagent_send"]);
+    assert.match(pingRequest.text, /You can message the parent session/u);
+    assert.doesNotMatch(pingRequest.text, /subagent_wait/u);
+    const listed = await callTool(session, "subagent_list");
+    assert.ok(record(listed) && Array.isArray(listed.agents));
+    assert.deepEqual(
+      listed.agents.map((agent) => agent.id),
+      [ask],
+    );
+    assert.deepEqual(
+      await callTool(session, "subagent_send", { to: ask, message: "PORT_IS_9090" }),
+      { to: ask },
+    );
+    await callTool(session, "subagent_wait", { ids: [ask, ping], all: true });
+    assert.ok(
+      session.messages.some(
+        (message) =>
+          message.role === "custom" && String(message.content).includes("Configured port 9090."),
+      ),
+    );
+    await assert.rejects(
+      callTool(session, "subagent_send", { to: ask, message: "TOO_LATE" }),
+      /already finished \(completed\)/u,
+    );
+  },
+);
+
+test(
+  "/subagents stop and subagent_cancel update the running snapshot and status",
+  childTest,
+  async (t) => {
+    const { dir, callTool, delegate } = await setupServer(t, () => ({
+      name: "bash",
+      arguments: { command: "sleep 30" },
+    }));
+    const { session, statuses, notices } = await createHostSession(t, dir, { mode: "tui" });
+    const first = await delegate(session, "First sleeper");
+    const second = await delegate(session, "Second sleeper");
+    assert.equal(statuses.get("subagents"), "subagents: 2 running");
+    await session.prompt("/subagents");
+    assert.ok(notices.at(-1)?.includes(`${first}  running`));
+    await session.prompt(`/subagents stop ${first}`);
+    assert.ok(notices.at(-1)?.startsWith(`Stopped subagent ${first}:`));
+    assert.equal(statuses.get("subagents"), "subagents: 1 running");
+    const cancelled = await callTool(session, "subagent_cancel", { id: second });
+    assert.ok(record(cancelled));
+    assert.equal(cancelled.status, "cancelled");
+    assert.equal(statuses.get("subagents"), undefined);
+  },
+);
+
+async function mcpFixture(
+  t: TestContext,
+  childStep: (request: Request) => Step,
+  exposure = "codemode",
+) {
+  const calls: string[] = [];
+  let release = () => {};
+  const ready = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  t.after(release);
+  const { dir, baseUrl, requests } = await setupServer(t, childStep, async (method, params) => {
+    calls.push(method === "tools/call" ? `call:${params.name}` : method);
+    switch (method) {
+      case "initialize":
+        return {
+          protocolVersion: params.protocolVersion,
+          capabilities: { tools: {}, resources: {} },
+          serverInfo: { name: "fixture", version: "1" },
+        };
+      case "tools/list":
+        await ready;
+        return {
+          tools: ["ping", "other"].map((name) => ({
+            name,
+            description: `Local ${name}`,
+            inputSchema: { type: "object", properties: {} },
+          })),
+        };
+      case "tools/call":
+        return { content: [{ type: "text", text: "PONG" }] };
+      case "resources/list":
+        return { resources: [{ uri: "memo://one", name: "one" }] };
+      case "resources/templates/list":
+        return { resourceTemplates: [] };
+      case "resources/read":
+        return { contents: [{ uri: "memo://one", text: "RESOURCE_BODY" }] };
+      default:
+        return {};
+    }
+  });
   await writeFile(
     join(dir, "mcp.json"),
     JSON.stringify({
-      mcpServers: {
-        fixture: { url: `${baseUrl}/mcp`, exposure: "codemode" },
-        direct_fixture: { url: `${baseUrl}/mcp-direct`, exposure: "direct" },
-      },
+      mcpServers: { fixture: { url: `${baseUrl}/mcp`, exposure } },
     }),
   );
   await writeFile(join(dir, "settings.json"), JSON.stringify({ codemode: { mode: "only" } }));
+  const { api, ctx } = await createHostSession(t, dir, {
+    extensions: ["builtin:codemode", "builtin:mcp"],
+    factories: [codemodeOnly(), { name: "mcp", builtin: true, factory: createMcpExtension() }],
+  });
+  api.setActiveTools(["subagent", "subagent_send", "subagent_wait", "codemode"]);
+  const available = (name: string) =>
+    t.waitFor(
+      () =>
+        assert.ok(
+          api.getAllTools().some((tool) => tool.name === name),
+          name,
+        ),
+      waitOptions,
+    );
+  return { api, ctx, dir, requests, calls, release, available };
+}
 
-  const origArgv = process.argv;
-  t.after(() => {
-    process.argv = origArgv;
-  });
-  let parentToolCtx: ExtensionToolContext | undefined;
-  const mcpParent = await createHostSession(t, dir, {
-    extensions: [labExt, "builtin:codemode", "builtin:mcp"],
-    extensionFactories: [
-      { name: "codemode", builtin: true, factory: createCodemodeExtension({ mode: "only" }) },
-      { name: "mcp", builtin: true, factory: createMcpExtension() },
-      (pi) => {
-        pi.registerTool({
-          name: "capture_mcp_ctx",
-          label: "Capture MCP",
-          description: "Capture parent tool context",
-          parameters: { type: "object", properties: {} } as never,
-          async execute(_id, _params, _signal, _update, ctx) {
-            parentToolCtx = ctx;
-            return { content: [{ type: "text", text: "ok" }], details: {} };
-          },
-        });
-      },
-    ],
-  });
-  const directDeadline = Date.now() + 10_000;
-  while (
-    Date.now() < directDeadline &&
-    !mcpParent.api.getAllTools().some((tool) => tool.name === "mcp__direct_fixture__ping")
-  ) {
-    await new Promise((resolve) => setTimeout(resolve, 20));
-  }
-  mcpParent.api.setActiveTools([
-    "subagent",
-    "subagent_send",
-    "subagent_wait",
-    "codemode",
-    "capture_mcp_ctx",
-  ]);
-  await callTool(mcpParent.session, "capture_mcp_ctx", {});
-  assert.ok(parentToolCtx);
-  mcpParent.api.setActiveTools(["subagent", "subagent_send", "subagent_wait", "codemode"]);
+test(
+  "a codemode-only replacement avoids even connecting to inherited MCP servers",
+  childTest,
+  async (t) => {
+    const { api, ctx, calls } = await mcpFixture(t, () => "No MCP needed.");
+    await t.waitFor(() => assert.ok(calls.includes("tools/list")), waitOptions);
+    process.argv.push("--tools", "subagent,codemode,mcp__fixture__*");
+    const launch = environment(api, ctx, "Work.", {
+      name: "local",
+      config: { tools: ["codemode"] },
+    });
+    assert.deepEqual(launch.allowedTools, ["codemode"]);
+    assert.ok(launch.cliFlags?.includes("--no-mcp"));
+    const before = calls.length;
+    await completeChild(t, launch);
+    assert.ok(!calls.slice(before).includes("initialize"));
+  },
+);
 
-  // 1. Plain `tools: ["codemode"]` replaces selection with only `codemode` and passes `--no-mcp`, completing while `/mcp` is held.
-  const connectsBeforePlain = mcpCounts.initializes;
-  process.argv = [process.execPath, "pi", "--tools", "subagent,codemode,mcp__direct_fixture__*"];
-  const plainCodemodeLaunch = environment(mcpParent.api, parentToolCtx, "PLAIN_CODEMODE_NO_MCP", {
-    name: "codemode-only",
-    config: { tools: ["codemode"] },
-  });
-  assert.deepEqual(plainCodemodeLaunch.allowedTools, ["codemode"]);
-  assert.deepEqual(plainCodemodeLaunch.cliFlags, ["--no-mcp"]);
-  const plainChild = startChild(plainCodemodeLaunch);
-  t.after(() => plainChild.cancel());
-  await plainChild.ready;
-  plainChild.run();
-  assert.equal((await plainChild.done).status, "completed");
-  assert.equal(mcpCounts.initializes, connectsBeforePlain);
+test(
+  "a modifier preserves pending extension and MCP access without blocking the first turn or widening selection",
+  childTest,
+  async (t) => {
+    const { api, ctx, dir, requests, calls, release } = await mcpFixture(t, ({ toolCount }) =>
+      toolCount === 0
+        ? {
+            name: "codemode",
+            arguments: {
+              code: `
+      text(await tools.lab__run({}));
+      try { await tools.lab__write({}); } catch {}
+      text(await tools.mcp__fixture__ping({}));
+      try { await tools.mcp__fixture__other({}); } catch {}
+    `,
+            },
+          }
+        : "Done.",
+    );
+    const extension = join(dir, "pending.ts");
+    await writeFile(
+      extension,
+      `import { existsSync, appendFileSync } from "node:fs";
+    import { setTimeout } from "node:timers/promises";
+    export default function(pi) {
+      const namespace = { name: "lab", description: "Async lab namespace" };
+      const ready = (async () => {
+        while (!existsSync("lab-ready")) await setTimeout(15);
+        for (const name of ["lab__run", "lab__write"]) {
+          pi.registerTool({
+            name, label: name, description: name, exposure: "codemode", namespace,
+            parameters: { type: "object", properties: {} },
+            execute: async () => {
+              appendFileSync("lab-calls", name);
+              return { content: [{ type: "text", text: name }], details: {} };
+            },
+          });
+        }
+      })();
+      pi.registerPendingNamespace(namespace, ready);
+    }`,
+    );
+    process.argv.push(
+      "-e",
+      extension,
+      "--tools",
+      "subagent,subagent_send,subagent_wait,codemode,lab__run,mcp__fixture__*",
+    );
+    const launch = environment(api, ctx, "Use pending tools.", {
+      name: "scoped",
+      config: { tools: ["-mcp__fixture__other"] },
+    });
+    const child = startChild(launch);
+    t.after(() => child.cancel());
+    await child.ready;
+    child.run();
+    await t.waitFor(() => assert.ok(requests.length), waitOptions);
+    const first = requests[0];
+    assert.ok(first);
+    assert.deepEqual(first.tools, ["subagent_wait", "codemode"]);
+    assert.match(first.text, /<codemode>[\s\S]*subagent_send/u);
+    assert.match(first.text, /<codemode>[\s\S]*lab/u);
+    assert.match(
+      first.text,
+      /<subagent_child>[\s\S]*subagent_send[\s\S]*subagent_wait[\s\S]*<\/subagent_child>/u,
+    );
+    assert.ok(!calls.includes("call:ping"));
+    await writeFile(join(dir, "lab-ready"), "ready");
+    release();
+    const result = await child.done;
+    assert.equal(result.status, "completed", result.report);
+    assert.equal(await readFile(join(dir, "lab-calls"), "utf8"), "lab__run");
+    assert.deepEqual(
+      calls.filter((call) => call.startsWith("call:")),
+      ["call:ping"],
+    );
+  },
+);
 
-  // 2. Modifier role preserves parent `--tools` bounds + pending namespaces (`lab` and held `fixture`) without blocking Turn 1.
-  process.argv = [
-    process.execPath,
-    "pi",
-    "-e",
-    labExt,
-    "--tools",
-    "subagent,subagent_send,subagent_wait,codemode,lab__run,mcp__fixture__*",
-  ];
-  const modifierMcpLaunch = environment(mcpParent.api, parentToolCtx, "MODIFIER_PENDING_MCP", {
-    name: "scoped-codemode",
-    config: { tools: ["-mcp__fixture__other"] },
-  });
-  const mcpChild = startChild(modifierMcpLaunch);
-  t.after(() => mcpChild.cancel());
-  await mcpChild.ready;
-  mcpChild.run();
-  await childAsked;
-  assert.equal(mcpCalls.ping, 0, "indirect MCP server still held at Turn 1");
-  const codemodeChildReq = requests.find(
-    (r) => r.isChild && r.text.includes("MODIFIER_PENDING_MCP"),
+test("an explicit direct MCP role exposes only its named server tool", childTest, async (t) => {
+  const name = "mcp__fixture__ping";
+  const { api, ctx, calls, requests, release, available } = await mcpFixture(
+    t,
+    ({ toolCount }) => (toolCount === 0 ? { name, arguments: {} } : "Done."),
+    "direct",
   );
-  assert.ok(codemodeChildReq);
-  assert.deepEqual(declaredTools(codemodeChildReq.raw), ["subagent_wait", "codemode"]);
-  assert.match(codemodeChildReq.text, /<codemode>[\s\S]*subagent_send/u);
-  assert.match(codemodeChildReq.text, /<codemode>[\s\S]*lab/u);
-  assert.match(
-    codemodeChildReq.text,
-    /<subagent_child>[\s\S]*subagent_send[\s\S]*subagent_wait[\s\S]*<\/subagent_child>/u,
+  release();
+  await available(name);
+  const launch = environment(api, ctx, "Ping.", { name: "direct", config: { tools: [name] } });
+  assert.deepEqual(launch.allowedTools, [name]);
+  await completeChild(t, launch);
+  assert.deepEqual(requests[0]?.tools, [name]);
+  assert.deepEqual(
+    calls.filter((call) => call.startsWith("call:")),
+    ["call:ping"],
   );
-
-  await writeFile(labGateFile, "ready");
-  holdMcpLists = false;
-  releaseMcpList();
-  const mcpRes = await mcpChild.done;
-  assert.equal(mcpRes.status, "completed", mcpRes.report);
-  assert.equal(await readFile(labCalledFile, "utf8"), "LAB_OK");
-  await assert.rejects(readFile(labBlockedFile, "utf8"), { code: "ENOENT" });
-  assert.deepEqual(mcpCalls, { ping: 1, other: 0 });
-
-  // 3. Plain `replace` roles naming an MCP server tool (`mcp__direct_fixture__ping`) or a resource tool (`list_mcp_resources`)
-  //    expose only that named MCP tool while blocking unselected server and resource tools.
-  while (
-    Date.now() < directDeadline &&
-    !mcpParent.api.getAllTools().some((tool) => tool.name === "list_mcp_resources")
-  ) {
-    await new Promise((resolve) => setTimeout(resolve, 20));
-  }
-  process.argv = [process.execPath, "pi"];
-  const selectedDirectLaunch = environment(
-    mcpParent.api,
-    parentToolCtx,
-    "SELECTED_DIRECT_REPLACE_ROLE",
-    { name: "direct-ping", config: { tools: ["mcp__direct_fixture__ping"] } },
-  );
-  assert.deepEqual(selectedDirectLaunch.allowedTools, ["mcp__direct_fixture__ping"]);
-  const selectedDirectChild = startChild(selectedDirectLaunch);
-  t.after(() => selectedDirectChild.cancel());
-  await selectedDirectChild.ready;
-  selectedDirectChild.run();
-  assert.equal((await selectedDirectChild.done).status, "completed");
-  const selectedDirectReq = requests.find(
-    (r) => r.isChild && r.text.includes("SELECTED_DIRECT_REPLACE_ROLE"),
-  );
-  assert.deepEqual(declaredTools(selectedDirectReq?.raw), ["mcp__direct_fixture__ping"]);
-  assert.deepEqual(directMcpCalls, { ping: 1, other: 0 });
-
-  const resourceOnlyLaunch = environment(mcpParent.api, parentToolCtx, "RESOURCE_REPLACE_ROLE", {
-    name: "resource-lister",
-    config: { tools: ["codemode", "list_mcp_resources"] },
-  });
-  assert.deepEqual(resourceOnlyLaunch.allowedTools, ["codemode", "list_mcp_resources"]);
-  assert.deepEqual(resourceOnlyLaunch.cliFlags, [
-    "--exclude-tools",
-    "mcp__*,list_mcp_resource_templates,read_mcp_resource",
-  ]);
-  const resourceOnlyChild = startChild(resourceOnlyLaunch);
-  t.after(() => resourceOnlyChild.cancel());
-  await resourceOnlyChild.ready;
-  resourceOnlyChild.run();
-  assert.equal((await resourceOnlyChild.done).status, "completed");
-  assert.equal(resourceCalls["resources/list"], 1);
-  assert.equal(resourceCalls["resources/read"] ?? 0, 0);
-  assert.equal(resourceCalls["resources/templates/list"] ?? 0, 0);
-  assert.equal(mcpCalls.ping, 1);
 });
+
+test(
+  "a resource-only replacement cannot reach server tools, templates or reads via codemode",
+  childTest,
+  async (t) => {
+    const { api, ctx, calls, release, available } = await mcpFixture(t, ({ toolCount }) => {
+      if (toolCount === 0)
+        return {
+          name: "codemode",
+          arguments: {
+            code: "try { await describeNamespace('mcp__fixture'); } catch {} text('WAITED');",
+          },
+        };
+      if (toolCount === 1)
+        return {
+          name: "codemode",
+          arguments: {
+            code: `
+      text(await tools.list_mcp_resources({}));
+      try { await tools.read_mcp_resource({ server: 'fixture', uri: 'memo://one' }); } catch {}
+      try { await tools.list_mcp_resource_templates({}); } catch {}
+      try { await tools.mcp__fixture__ping({}); } catch {}
+    `,
+          },
+        };
+      return "Done.";
+    });
+    release();
+    await available("list_mcp_resources");
+    const tools = ["codemode", "list_mcp_resources"];
+    const launch = environment(api, ctx, "List resources.", { name: "lister", config: { tools } });
+    assert.deepEqual(launch.allowedTools, tools);
+    assert.deepEqual(exclusions(launch), [
+      "mcp__*",
+      "list_mcp_resource_templates",
+      "read_mcp_resource",
+    ]);
+    await completeChild(t, launch);
+    assert.deepEqual(
+      calls.filter((call) => call.startsWith("resources/") || call.startsWith("call:")),
+      ["resources/list"],
+    );
+  },
+);

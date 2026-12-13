@@ -9,7 +9,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { type Component, type TUI, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 
-const PRIORITY_STATUS_KEYS = ["swarm", "subagents", "background"] as const;
+const PRIORITY_STATUS_KEYS: readonly string[] = ["swarm", "subagents", "background"];
 
 type VtState = "ground" | "esc" | "esc_int" | "csi" | "osc" | "osc_esc" | "dcs" | "dcs_esc";
 
@@ -53,16 +53,12 @@ function stripFooterSequences(text: string, allowSgr: boolean, collapseSpaces: b
   let sgrValid = false;
   let out = "";
   const emitSpace = (code: number) => {
-    if (code === 0x0d) {
-      pendingCr = true;
-      out += " ";
-    } else if (code === 0x0a) {
-      if (pendingCr) pendingCr = false;
-      else out += " ";
-    } else if (code === 0x09) {
+    if (code === 0x0a && pendingCr) {
       pendingCr = false;
-      out += " ";
+      return;
     }
+    pendingCr = code === 0x0d;
+    out += " ";
   };
   const emitChar = (ch: string) => {
     pendingCr = false;
@@ -215,37 +211,23 @@ export function formatCwd(cwd: string, home: string | undefined): string {
 }
 
 export function orderExtensionStatuses(statuses: ReadonlyMap<string, string>): string[] {
-  const ordered: string[] = [];
-  const seen = new Set<string>();
-  for (const key of PRIORITY_STATUS_KEYS) {
-    const raw = statuses.get(key);
-    if (raw !== undefined) {
-      seen.add(key);
-      const clean = sanitizeStatusText(raw);
-      if (clean) ordered.push(clean);
-    }
-  }
-  const remaining = [...statuses.entries()]
-    .filter(([key]) => !seen.has(key))
-    .sort(([a], [b]) => a.localeCompare(b));
-  for (const [, raw] of remaining) {
-    const clean = sanitizeStatusText(raw);
-    if (clean) ordered.push(clean);
-  }
-  return ordered;
+  const keys = [
+    ...PRIORITY_STATUS_KEYS.filter((key) => statuses.has(key)),
+    ...[...statuses.keys()]
+      .filter((key) => !PRIORITY_STATUS_KEYS.includes(key))
+      .sort((a, b) => a.localeCompare(b)),
+  ];
+  return keys.flatMap((key) => {
+    const clean = sanitizeStatusText(statuses.get(key) ?? "");
+    return clean ? [clean] : [];
+  });
 }
 
 export function accumulateSessionStats(entries: readonly SessionEntry[]): {
   usageTotals: UsageTotals;
   latestCacheHitRate?: number;
 } {
-  const usageTotals: UsageTotals = {
-    input: 0,
-    output: 0,
-    cacheRead: 0,
-    cacheWrite: 0,
-    cost: 0,
-  };
+  const usageTotals: UsageTotals = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 };
   let latestCacheHitRate: number | undefined;
   const add = (usage: {
     input: number;

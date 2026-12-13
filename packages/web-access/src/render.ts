@@ -39,16 +39,12 @@ export function displayText(value: string): string {
   let pendingCr = false;
   let out = "";
   const emitWhitespace = (code: number) => {
-    if (code === 0x0d) {
-      pendingCr = true;
-      out += "\n";
-    } else if (code === 0x0a) {
-      if (pendingCr) pendingCr = false;
-      else out += "\n";
-    } else if (code === 0x09) {
+    if (code === 0x0a && pendingCr) {
       pendingCr = false;
-      out += "\t";
+      return;
     }
+    pendingCr = code === 0x0d;
+    out += code === 0x09 ? "\t" : "\n";
   };
   const emitChar = (ch: string) => {
     pendingCr = false;

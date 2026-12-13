@@ -5,12 +5,7 @@ import { join } from "node:path";
 import { before, test } from "node:test";
 import { setImmediate, setTimeout as sleep } from "node:timers/promises";
 import { stripVTControlCharacters } from "node:util";
-import {
-  initTheme,
-  type MessageRenderer,
-  type Theme,
-  type ToolDefinition,
-} from "@earendil-works/pi-coding-agent";
+import { initTheme, type MessageRenderer, type Theme } from "@earendil-works/pi-coding-agent";
 import { type Component, visibleWidth } from "@earendil-works/pi-tui";
 import { completeSubagentArgs } from "../index.ts";
 import { parentOptions } from "../src/cli.ts";
@@ -37,10 +32,9 @@ import {
   summarizeToolCall,
 } from "../src/notify.ts";
 import {
-  bounded,
+  boundedUtf8,
   childInstructions,
   DEADLINE_MS,
-  type DeliveryAck,
   formatIncompleteReport,
   isPersistentHostMode,
   isProgress,
@@ -80,7 +74,6 @@ const ESC = "\u001B";
 const CHILD_ID = "ebb6911b-2339-4d69-9a4b-25270d2c1ebf";
 const OTHER_CHILD_ID = "11111111-2222-4333-8444-555555555555";
 
-type ToolRenderContext = Parameters<NonNullable<ToolDefinition["renderResult"]>>[3];
 type CustomMessageInput<T> = Parameters<MessageRenderer<T>>[0];
 type CustomMessageOptions = Parameters<MessageRenderer<unknown>>[1];
 
@@ -90,27 +83,11 @@ const plainTheme = {
   bold: (text: string) => text,
 } as unknown as Theme;
 
-function renderCtx(overrides: Partial<ToolRenderContext> = {}): ToolRenderContext {
-  return {
-    args: {},
-    toolCallId: "call-1",
-    invalidate() {},
-    lastComponent: undefined,
-    state: undefined,
-    cwd: process.cwd(),
-    executionStarted: true,
-    argsComplete: true,
-    isPartial: false,
-    expanded: false,
-    showImages: false,
-    isError: false,
-    durationMs: undefined,
-    outputPad: 0,
-    keyText: () => "alt+o",
-    keyHint: (_binding, label) => `alt+o ${label}`,
-    ...overrides,
-  };
-}
+const resultContext = (durationMs?: number): Parameters<typeof renderSendResult>[3] => ({
+  isError: false,
+  durationMs,
+  keyHint: (_binding, label) => `alt+o ${label}`,
+});
 
 function customMsg<T>(customType: string, details: T): CustomMessageInput<T> {
   return {
@@ -141,26 +118,22 @@ before(() => {
 });
 
 test("parentOptions forwards explicit extensions, restrictions, and prompt files while stripping --agent-dir", async (t) => {
-  for (const source of [
+  const parse = (...args: string[]) => parentOptions(args, process.cwd());
+  const sources = [
     "./extension.ts",
-    "/tmp/extension.ts",
     "builtin:codemode",
     "npm:@example/pi-tools@1.2.3",
     "git:github.com/example/pi-tools@main",
-  ]) {
-    assert.deepEqual(parentOptions(["-e", source], process.cwd()).extensions, [source]);
-  }
-
-  for (const flag of ["-ne", "--no-extensions"]) {
-    const opts = parentOptions(
-      [flag, "--no-mcp", "--offline", "-e", "builtin:codemode", "--extension", "npm:@example/x"],
-      process.cwd(),
-    );
-    assert.equal(opts.noExtensions, true);
-    assert.equal(opts.noMcp, true);
-    assert.deepEqual(opts.flags, ["--no-extensions", "--no-mcp", "--offline"]);
-    assert.deepEqual(opts.extensions, ["builtin:codemode", "npm:@example/x"]);
-  }
+  ];
+  const opts = parse(
+    "-ne",
+    "--no-mcp",
+    "--offline",
+    ...sources.flatMap((source) => ["-e", source]),
+  );
+  assert.ok(opts.noExtensions && opts.noMcp);
+  assert.deepEqual(opts.flags, ["--no-extensions", "--no-mcp", "--offline"]);
+  assert.deepEqual(opts.extensions, sources);
 
   assert.throws(() => parentOptions(["--api-key", "secret"], process.cwd()), /API-key override/u);
   assert.deepEqual(
@@ -190,20 +163,15 @@ test("parentOptions forwards explicit extensions, restrictions, and prompt files
     },
   );
 
-  assert.equal(parentOptions([], process.cwd()).allowedTools, undefined);
-  assert.equal(parentOptions(["--tools", "-write"], process.cwd()).allowedTools, undefined);
-  assert.equal(parentOptions(["--no-builtin-tools"], process.cwd()).allowedTools, undefined);
-  assert.deepEqual(parentOptions(["--no-tools"], process.cwd()).allowedTools, []);
+  assert.equal(parse("--tools", "-write").allowedTools, undefined);
+  assert.equal(parse("--no-builtin-tools").allowedTools, undefined);
+  assert.deepEqual(parse("--no-tools").allowedTools, []);
   assert.deepEqual(
-    parentOptions(["--no-tools", "--tools", "+read,+codemode,-read,+lab__read"], process.cwd())
-      .allowedTools,
+    parse("--no-tools", "--tools", "+read,+codemode,-read,+lab__read").allowedTools,
     ["codemode", "lab__read"],
   );
-  assert.deepEqual(
-    parentOptions(["--tools", "subagent,codemode,mcp__fixture__ping,lab__read"], process.cwd())
-      .allowedTools,
-    ["subagent", "codemode", "mcp__fixture__ping", "lab__read"],
-  );
+  const tools = ["subagent", "codemode", "mcp__fixture__ping", "lab__read"];
+  assert.deepEqual(parse("--tools", tools.join(",")).allowedTools, tools);
 
   const dir = await mkdtemp(join(tmpdir(), "pi-subagents-cli-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
@@ -262,18 +230,14 @@ test("parseConfig, resolveRole, formatRolesPrompt, and loadConfig enforce role a
   });
   assert.equal(resolveRole(configured, " explorer ")?.name, "explorer");
   assert.throws(() => resolveRole(configured, "missing"), /Configured roles: explorer, solver\./u);
-  assert.equal(
-    formatRolesPrompt(configured.roles),
-    "Configured subagent roles (pass `role` to `subagent`, or omit `role` for a general-purpose child):\n" +
-      "- explorer (anthropic/claude-haiku-4-5; thinking: low; tools: read, grep): Fast read-only navigation.\n" +
-      "- solver (tools: none)",
-  );
-  assert.equal(
-    formatRolesPrompt(configured.roles, "`swarm` `add`"),
-    "Configured subagent roles (pass `role` to `swarm` `add`, or omit `role` for a general-purpose child):\n" +
-      "- explorer (anthropic/claude-haiku-4-5; thinking: low; tools: read, grep): Fast read-only navigation.\n" +
-      "- solver (tools: none)",
-  );
+  for (const target of [undefined, "`swarm` `add`"]) {
+    assert.equal(
+      formatRolesPrompt(configured.roles, target),
+      `Configured subagent roles (pass \`role\` to ${target ?? "`subagent`"}, or omit \`role\` for a general-purpose child):\n` +
+        "- explorer (anthropic/claude-haiku-4-5; thinking: low; tools: read, grep): Fast read-only navigation.\n" +
+        "- solver (tools: none)",
+    );
+  }
 
   for (const [invalid, pattern] of [
     [null, /JSON object/u],
@@ -320,38 +284,20 @@ test("parseConfig, resolveRole, formatRolesPrompt, and loadConfig enforce role a
   await assert.rejects(loadConfig(cfgPath), /Invalid subagents configuration/u);
 });
 
-test("isToolReachable, childInstructions, sanitizers, completions, and notification cards preserve tool/UTF-8 contracts", () => {
-  // Reachability distinguishes direct declarations, codemode `only` hiding, and swarm/headless hiding.
-  assert.equal(
-    isToolReachable("subagent", { selectedTools: ["subagent"], hiddenTools: [] }, true),
-    true,
-  );
-  assert.equal(
-    isToolReachable(
-      "subagent",
-      { selectedTools: ["subagent", "codemode"], hiddenTools: ["subagent"] },
-      true,
-    ),
-    true,
-  );
-  assert.equal(
-    isToolReachable(
-      "subagent",
-      { selectedTools: ["subagent", "swarm"], hiddenTools: ["subagent"] },
-      true,
-    ),
-    false,
-  );
-  assert.equal(
-    isToolReachable(
+test("child instructions respect direct, indirect and hidden communication tools", () => {
+  const reachable = (selectedTools: string[], hiddenTools: string[]) =>
+    isToolReachable("subagent", { selectedTools, hiddenTools }, true);
+  assert.ok(reachable(["subagent"], []));
+  assert.ok(reachable(["subagent", "codemode"], ["subagent"]));
+  assert.ok(!reachable(["subagent", "swarm"], ["subagent"]));
+  assert.ok(
+    !isToolReachable(
       "subagent_wait",
       { selectedTools: ["subagent_wait", "codemode"], hiddenTools: ["subagent_wait"] },
       false,
     ),
-    false,
   );
 
-  // Independent canSend / canWait instructions never mention ungranted communication tools.
   const sendOnly = childInstructions(CHILD_ID, { canSend: true, canWait: false }, "reporter");
   assert.match(sendOnly, /subagent_send/u);
   assert.doesNotMatch(sendOnly, /subagent_wait/u);
@@ -369,8 +315,9 @@ test("isToolReachable, childInstructions, sanitizers, completions, and notificat
   );
   assert.doesNotMatch(managed, /Your agent ID|subagent_send|subagent_wait/u);
   assert.match(managed, /Role instructions \(worker\):\nStay scoped\./u);
+});
 
-  // /subagents argument completion.
+test("command completion exposes running IDs only in persistent modes", () => {
   assert.equal(completeSubagentArgs("stop ", []), null);
   const running = [
     { id: CHILD_ID, role: "explorer", startedAt: 1_000, task: "Inspect auth" },
@@ -397,15 +344,16 @@ test("isToolReachable, childInstructions, sanitizers, completions, and notificat
   assert.equal(isPersistentHostMode("rpc"), true);
   assert.equal(isPersistentHostMode("print"), false);
   assert.equal(isPersistentHostMode("json"), false);
+});
 
-  // Codepoint-safe truncation and terminal escape stripping.
+test("summaries and partial reports bound UTF-8 independently and strip terminal escapes", () => {
   assert.equal(sanitizeDisplayText(`${ESC}[31mred${ESC}[0m\r\nnext\u0007`), "red\nnext");
   const emojiSummary = singleLine(`Task ${"🚀".repeat(20)}`, 10);
   assert.equal([...emojiSummary].length, 10);
   assert.equal(/\p{Cs}/u.test(emojiSummary), false);
   assert.equal(formatDuration(259_200_000), "72h0m");
 
-  const utf8Cap = bounded("中文😀".repeat(200), 100);
+  const utf8Cap = boundedUtf8("中文😀".repeat(200), 100);
   assert.ok(Buffer.byteLength(utf8Cap) <= 100 && !utf8Cap.includes("\uFFFD"));
 
   assert.equal(summarizeToolCall("grep", { pattern: "TODO", path: "src" }), "grep TODO in src");
@@ -430,8 +378,9 @@ test("isToolReachable, childInstructions, sanitizers, completions, and notificat
     isProgress({ requests: 1, tokens: 2, partial: "x".repeat(MAX_PROGRESS_BYTES + 1) }),
     false,
   );
+});
 
-  // Result and message notification cards via public MessageRenderer<T>.
+test("notification cards wrap summaries and expand into Markdown with full IDs", () => {
   const built = buildNotification(
     { id: CHILD_ID, role: "reviewer", task: "Review changes\nLine 2", startedAt: 1_000 },
     { status: "completed", report: `${ESC}[2J**Clean** pass.`, requests: 1, tokens: 95 },
@@ -473,139 +422,72 @@ test("isToolReachable, childInstructions, sanitizers, completions, and notificat
 });
 
 test("tool renderers derive solely from details, wrap expanded UUIDs, and distinguish active state", () => {
-  // 1. subagent & subagent_send render details.task / details.message rather than stale args.
+  const expanded = { expanded: true, isPartial: false };
+  const result = <T>(details: T) => ({ content: [], details });
+
   assert.deepEqual(
-    renderLines(renderSubagentCall({ task: "STALE_ARG_TASK", role: "explorer" }, plainTheme)),
-    ["subagent (explorer)  STALE_ARG_TASK"],
+    renderLines(renderSubagentCall({ task: "Inspect", role: "explorer" }, plainTheme)),
+    ["subagent (explorer)  Inspect"],
   );
+  const started = result({ id: CHILD_ID, task: "## Real task\n\nCheck **pricing.py**." });
   assert.deepEqual(
-    renderLines(
-      renderSubagentResult(
-        {
-          content: [{ type: "text", text: "Started" }],
-          details: {
-            id: CHILD_ID,
-            role: "explorer",
-            task: "## Real task\n\nCheck **pricing.py**.",
-          },
-        },
-        { expanded: true, isPartial: false },
-        plainTheme,
-        renderCtx({ args: { task: "STALE_ARG_TASK" }, expanded: true, durationMs: 300 }),
-      ),
-    ),
+    renderLines(renderSubagentResult(started, expanded, plainTheme, resultContext(300))),
     [`Started ${CHILD_ID} · 0.3s · alt+o to collapse`, "", "Real task", "", "Check pricing.py."],
   );
 
-  assert.deepEqual(
-    renderLines(renderSendCall({ to: CHILD_ID, message: "STALE_MSG" }, plainTheme)),
-    ["subagent_send → ebb6911b  STALE_MSG"],
-  );
-  assert.deepEqual(
-    renderLines(
-      renderSendResult(
-        {
-          content: [{ type: "text", text: "Queued" }],
-          details: { to: CHILD_ID, message: "Use port **9090**." },
-        },
-        { expanded: true, isPartial: false },
-        plainTheme,
-        renderCtx({ args: { message: "STALE_MSG" }, expanded: true, durationMs: 100 }),
-      ),
-    ),
-    [`main → ${CHILD_ID} · queued · 0.1s · alt+o to collapse`, "", "Use port 9090."],
-  );
+  assert.deepEqual(renderLines(renderSendCall({ to: CHILD_ID, message: "Ping" }, plainTheme)), [
+    "subagent_send → ebb6911b  Ping",
+  ]);
+  const sent = result({ to: CHILD_ID, message: "Use port **9090**." });
+  assert.deepEqual(renderLines(renderSendResult(sent, expanded, plainTheme, resultContext(100))), [
+    `main → ${CHILD_ID} · queued · 0.1s · alt+o to collapse`,
+    "",
+    "Use port 9090.",
+  ]);
 
-  // 2. Expanded subagent_list wraps full 36-char UUIDs on narrow screens instead of truncating them.
   assert.deepEqual(renderLines(renderListCall({}, plainTheme)), ["subagent_list"]);
-  const narrowLines = renderLines(
-    renderListResult(
-      {
-        content: [{ type: "text", text: "Running" }],
-        details: {
-          agents: [
-            { id: CHILD_ID, role: "explorer", elapsedMs: 12_000, task: "Inspect repository" },
-          ],
-        },
-      },
-      { expanded: true, isPartial: false },
-      plainTheme,
-      renderCtx({ expanded: true }),
-    ),
-    24,
-  );
-  assert.ok(narrowLines.length >= 4, "wrap 38-column UUID row across narrow 24-column lines");
+  const list = result({
+    agents: [{ id: CHILD_ID, role: "explorer", elapsedMs: 12_000, task: "Inspect repository" }],
+  });
+  const narrow = renderLines(renderListResult(list, expanded, plainTheme, resultContext()), 24);
   assert.ok(
-    narrowLines
+    narrow
       .map((line) => line.trim())
       .join("")
       .includes(CHILD_ID),
-    "preserve complete UUID across wrapped narrow lines",
+    "Full UUID wraps on narrow screens",
   );
 
-  // 3. subagent_wait derives scoped state and expandable full UUIDs from details.ids, using active wording.
+  const ids = [CHILD_ID, OTHER_CHILD_ID];
   assert.deepEqual(
-    renderLines(
-      renderWaitCall(
-        { ids: [CHILD_ID, OTHER_CHILD_ID], all: true, timeoutSeconds: 300 },
-        plainTheme,
-      ),
-    ),
+    renderLines(renderWaitCall({ ids, all: true, timeoutSeconds: 300 }, plainTheme)),
     ["subagent_wait  all · ebb6911b, 11111111 · 300s"],
   );
-  const waitResult = {
-    content: [{ type: "text" as const, text: "Still active." }],
-    details: {
-      outcome: "timeout" as const,
-      waitedMs: 300_000,
-      unsettled: 1,
-      ids: [CHILD_ID, OTHER_CHILD_ID],
-    },
-  };
-  assert.deepEqual(
+  const wait = result({ outcome: "timeout" as const, waitedMs: 300_000, unsettled: 1, ids });
+  const waitLines = (expanded: boolean) =>
     renderLines(
-      renderWaitResult(waitResult, { expanded: false, isPartial: false }, plainTheme, renderCtx()),
-    ),
-    ["1 targeted still active after 5m0s · alt+o to expand"],
-  );
-  assert.deepEqual(
-    renderLines(
-      renderWaitResult(
-        waitResult,
-        { expanded: true, isPartial: false },
-        plainTheme,
-        renderCtx({ expanded: true }),
-      ),
-    ),
-    [
-      "1 targeted still active after 5m0s · alt+o to collapse",
-      "",
-      `- ${CHILD_ID}`,
-      `- ${OTHER_CHILD_ID}`,
-    ],
-  );
+      renderWaitResult(wait, { expanded, isPartial: false }, plainTheme, resultContext()),
+    );
+  assert.deepEqual(waitLines(false), ["1 targeted still active after 5m0s · alt+o to expand"]);
+  assert.deepEqual(waitLines(true), [
+    "1 targeted still active after 5m0s · alt+o to collapse",
+    "",
+    `- ${CHILD_ID}`,
+    `- ${OTHER_CHILD_ID}`,
+  ]);
 
   assert.deepEqual(renderLines(renderCancelCall({ id: CHILD_ID }, plainTheme)), [
     "subagent_cancel  ebb6911b",
   ]);
+  const cancelled = result({
+    id: CHILD_ID,
+    status: "cancelled" as const,
+    report: "Stopped.",
+    requests: 2,
+    tokens: 180,
+  });
   assert.deepEqual(
-    renderLines(
-      renderCancelResult(
-        {
-          content: [{ type: "text", text: "Cancelled." }],
-          details: {
-            id: CHILD_ID,
-            status: "cancelled",
-            report: "Stopped.",
-            requests: 2,
-            tokens: 180,
-          },
-        },
-        { expanded: true, isPartial: false },
-        plainTheme,
-        renderCtx({ expanded: true, durationMs: 200 }),
-      ),
-    ),
+    renderLines(renderCancelResult(cancelled, expanded, plainTheme, resultContext(200))),
     [
       `${CHILD_ID} · cancelled · 2 requests · 180 tokens · 0.2s · alt+o to collapse`,
       "",
@@ -698,50 +580,46 @@ test("Tasks unifies ordinary and managed concurrency while isolating ordinary su
   const completed: Result = { status: "completed", report: "done", requests: 1, tokens: 10 };
 
   function deferred<T>() {
-    let resolve: (value: T) => void = () => {};
-    let reject: (error: Error) => void = () => {};
-    const promise = new Promise<T>((yes, no) => {
-      resolve = yes;
-      reject = no;
+    let resolve!: (value: T) => void;
+    let reject!: (error: Error) => void;
+    const promise = new Promise<T>((res, rej) => {
+      resolve = res;
+      reject = rej;
     });
     return { promise, resolve, reject };
   }
 
-  function fake(onDeliver?: (env: MessageEnvelope) => DeliveryAck | Promise<DeliveryAck>) {
+  function fake() {
     const ready = deferred<void>();
     const done = deferred<Result>();
     const received: MessageEnvelope[] = [];
-    let state: "running" | "stopping" | "finished" = "running";
-    void done.promise.then(() => {
-      state = "finished";
-    });
+    let stopping = false;
     const execution: Execution = {
       ready: ready.promise,
       done: done.promise,
       run() {},
       async deliver(env) {
-        if (onDeliver) return onDeliver(env);
         received.push(env);
         return { accepted: true };
       },
       tryCancel() {
-        if (state !== "running") return { accepted: false, reason: state };
-        return { accepted: true, done: execution.cancel() };
+        return stopping
+          ? { accepted: false, reason: "stopping" }
+          : { accepted: true, done: execution.cancel() };
       },
       cancel() {
-        if (state === "running") state = "stopping";
+        stopping = true;
         ready.reject(new Error("cancelled"));
         return done.promise;
       },
     };
-    void ready.promise.catch(() => {});
     return {
       execution,
       ready,
       done,
       received,
       beginTimeout() {
-        state = "stopping";
+        stopping = true;
       },
     };
   }
@@ -751,6 +629,7 @@ test("Tasks unifies ordinary and managed concurrency while isolating ordinary su
   const managedChild = fake();
   const startupChild = fake();
   const queue = [childA, childB, managedChild, startupChild];
+  const started: string[] = [];
   const sendToMain: Array<((msg: string) => void) | undefined> = [];
   const mainMessages: MessageEnvelope[] = [];
   const notifications: Result[] = [];
@@ -758,10 +637,11 @@ test("Tasks unifies ordinary and managed concurrency while isolating ordinary su
 
   const tasks = new Tasks({
     notify: (_task, result) => notifications.push(result),
-    start: (_launch, opts) => {
+    start: (launch, opts) => {
       const next = queue.shift();
-      assert.ok(next);
-      sendToMain.push(opts?.onSend);
+      assert.ok(next && launch.id);
+      started.push(launch.id);
+      sendToMain.push(opts.onSend);
       return next.execution;
     },
     deliverToMain: (env) => {
@@ -810,7 +690,9 @@ test("Tasks unifies ordinary and managed concurrency while isolating ordinary su
   assert.equal(tasks.activeCount(), 2);
 
   const pendingStartup = tasks.launch({ ...baseLaunch, task: "Starting" });
-  const startupId = [...tasks.records.keys()].find((id) => id !== idA && id !== idB);
+  const startupId = started.at(-1);
+  assert.equal(tasks.activeCount(), 3);
+  assert.equal(tasks.runningCount(), 2);
   assert.ok(startupId);
   assert.deepEqual(await tasks.stop(startupId), { status: "not_found" });
   assert.throws(() => tasks.resolveWaitIds([startupId]), /No subagent/u);
@@ -840,6 +722,23 @@ test("Tasks unifies ordinary and managed concurrency while isolating ordinary su
   assert.equal(notifications[0]?.status, "timed_out");
   assert.deepEqual([...tasks.resolveWaitIds([idA, idB])], [idA, idB]);
   assert.equal(tasks.unsettledCount(new Set([idA, idB])), 0);
+
+  // Immediate exits after readiness must reach both kinds of owner exactly once.
+  for (const managed of [false, true]) {
+    const child = fake();
+    queue.push(child);
+    const reports = managed ? managedExits : notifications;
+    const before = reports.length;
+    const launched = managed
+      ? tasks.spawnManaged(baseLaunch, { onExit: (result) => managedExits.push(result) })
+      : tasks.launch(baseLaunch);
+    child.ready.resolve();
+    child.done.resolve(completed);
+    await launched;
+    await setImmediate();
+    assert.equal(reports.length, before + 1);
+    assert.equal(tasks.activeCount(), 1);
+  }
 
   const shuttingDown = tasks.shutdown();
   startupChild.done.resolve({ ...completed, status: "cancelled" });

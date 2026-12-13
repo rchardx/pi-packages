@@ -18,10 +18,12 @@ async function verifyInstalled(root: string): Promise<void> {
   const packages = await loadPackages(repoRoot);
   const sources = packages.map((pkg) => join(root, "node_modules", ...pkg.name.split("/")));
   const extensionSources = packages
-    .filter((pkg) => {
-      const pi = pkg.manifest.pi;
-      return typeof pi === "object" && pi !== null && "extensions" in pi;
-    })
+    .filter(
+      (pkg) =>
+        typeof pkg.manifest.pi === "object" &&
+        pkg.manifest.pi !== null &&
+        "extensions" in pkg.manifest.pi,
+    )
     .map((pkg) => join(root, "node_modules", ...pkg.name.split("/")));
   let networkAttempts = 0;
   globalThis.fetch = async () => {
@@ -71,11 +73,7 @@ async function verifyInstalled(root: string): Promise<void> {
       const created = await createAgentSessionFromServices({ services, sessionManager });
       return { ...created, services, diagnostics: services.diagnostics };
     },
-    {
-      cwd,
-      agentDir,
-      sessionManager: SessionManager.inMemory(cwd),
-    },
+    { cwd, agentDir, sessionManager: SessionManager.inMemory(cwd) },
   );
   const runtimeErrors: unknown[] = [];
   let skillCount = 0;
@@ -109,7 +107,7 @@ async function verifyInstalled(root: string): Promise<void> {
       );
     }
 
-    const session = runtime.session;
+    const { session } = runtime;
     await session.bindExtensions({ mode: "print", onError: (error) => runtimeErrors.push(error) });
     assert.ok(boundCtx, "Expected session_start to bind ExtensionContext");
     const toolCtx: ExtensionToolContext = {
@@ -136,16 +134,11 @@ async function verifyInstalled(root: string): Promise<void> {
         join(root, "node_modules", "@rchardx", `pi-${owner}`, "index.ts"),
       );
     }
-    assert.ok(!session.getActiveToolNames().includes("swarm"));
-    assert.ok(!session.getActiveToolNames().includes("web_search"));
-    assert.ok(!session.getActiveToolNames().includes("web_fetch"));
+    const gatedTools = ["swarm", "web_search", "web_fetch"] as const;
+    for (const name of gatedTools) assert.ok(!session.getActiveToolNames().includes(name));
     // Explicit activation is not consent. Both web tools must still fail closed.
-    session.setActiveToolsByName([
-      ...session.getActiveToolNames(),
-      "swarm",
-      "web_search",
-      "web_fetch",
-    ]);
+    session.setActiveToolsByName([...session.getActiveToolNames(), ...gatedTools]);
+
     const execute = (name: string, args: Record<string, unknown>) => {
       const tool = session.getToolDefinition(name);
       assert.ok(tool, `Missing executable tool: ${name}`);
@@ -156,39 +149,43 @@ async function verifyInstalled(root: string): Promise<void> {
       timeout: 5,
     });
     assert.deepEqual(bash.content, [{ type: "text", text: "nightly-installed-bash\n" }]);
-    await assert.rejects(
-      execute("bash", { command: "exit 99", background: true, timeout: 5 }),
-      /Background execution is unavailable in print mode/u,
-    );
-    await assert.rejects(
-      execute("bash_cancel", { job_id: "bg_00000000" }),
-      /Background execution is unavailable in print mode/u,
-    );
-    await assert.rejects(
-      execute("ask", {
-        questions: [
-          { id: "smoke", question: "Choose one", options: [{ label: "A" }, { label: "B" }] },
-        ],
-      }),
-      /requires tui or rpc mode \(current mode: print\)/u,
-    );
-    await assert.rejects(
-      execute("subagent", { task: "This must not launch a child." }),
-      /Background subagents require tui or rpc mode/u,
-    );
-    await assert.rejects(
-      execute("subagent_cancel", { id: "00000000-0000-4000-8000-000000000000" }),
-      /No subagents belong to this session/u,
-    );
-    await assert.rejects(
-      execute("swarm", { action: "status" }),
-      /Swarm workers require tui or rpc mode/u,
-    );
-    await assert.rejects(execute("web_search", { query: "nightly smoke" }), /Search is disabled/u);
-    await assert.rejects(
-      execute("web_fetch", { url: "https://example.invalid/nightly-smoke" }),
-      /Fetch is disabled/u,
-    );
+
+    for (const [name, args, pattern] of [
+      [
+        "bash",
+        { command: "exit 99", background: true, timeout: 5 },
+        /Background execution is unavailable in print mode/u,
+      ],
+      [
+        "bash_cancel",
+        { job_id: "bg_00000000" },
+        /Background execution is unavailable in print mode/u,
+      ],
+      [
+        "ask",
+        {
+          questions: [
+            { id: "smoke", question: "Choose one", options: [{ label: "A" }, { label: "B" }] },
+          ],
+        },
+        /requires tui or rpc mode \(current mode: print\)/u,
+      ],
+      [
+        "subagent",
+        { task: "This must not launch a child." },
+        /Background subagents require tui or rpc mode/u,
+      ],
+      [
+        "subagent_cancel",
+        { id: "00000000-0000-4000-8000-000000000000" },
+        /No subagents belong to this session/u,
+      ],
+      ["swarm", { action: "status" }, /Swarm workers require tui or rpc mode/u],
+      ["web_search", { query: "nightly smoke" }, /Search is disabled/u],
+      ["web_fetch", { url: "https://example.invalid/nightly-smoke" }, /Fetch is disabled/u],
+    ] as const) {
+      await assert.rejects(execute(name, args), pattern);
+    }
   } finally {
     await runtime.dispose();
   }
@@ -278,7 +275,6 @@ async function main(args: string[]): Promise<void> {
   }
 }
 
-// The private worker branch receives only the temporary install root from main.
 const args = process.argv.slice(2);
 try {
   if (args[0] === "--installed" && args.length === 2 && args[1]) {

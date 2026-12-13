@@ -108,94 +108,51 @@ export class SwarmBoard {
 
   resolveTargets(from: string, rawTargets: readonly string[] | undefined): string[] {
     const liveWorkers = this.liveWorkerNames();
-    const resolved: string[] = [];
-    const addUnique = (target: string) => {
-      if (!resolved.includes(target)) resolved.push(target);
-    };
+    const isCoord = from === "coordinator";
+    if (isCoord && liveWorkers.length === 0) {
+      throw new Error('No active swarm workers. Spawn a worker with action "add" first.');
+    }
+    const validTargets = isCoord
+      ? liveWorkers
+      : ["coordinator", ...liveWorkers.filter((name) => name !== from)];
+    const hint = isCoord
+      ? `Active workers: ${liveWorkers.join(", ")} (or "all").`
+      : `Active targets: ${[...validTargets, "all"].join(", ")}.`;
 
-    if (from === "coordinator") {
-      if (liveWorkers.length === 0) {
-        throw new Error('No active swarm workers. Spawn a worker with action "add" first.');
-      }
-      if (!rawTargets || rawTargets.length === 0) {
+    if (!rawTargets || rawTargets.length === 0) {
+      throw new Error(`Parameter 'to' must contain at least one recipient name. ${hint}`);
+    }
+    const resolved = new Set<string>();
+    for (const raw of rawTargets) {
+      const target = normalizeTargetName(raw);
+      if (!target) throw new Error(`Recipient names in 'to' must be nonempty. ${hint}`);
+      if (/[\s,]/u.test(target)) {
         throw new Error(
-          `Parameter 'to' must contain at least one recipient name. Active workers: ${liveWorkers.join(", ")} (or "all").`,
+          `Invalid recipient "${raw.trim()}"; pass each target as a separate item in 'to'. ${hint}`,
         );
       }
-      for (const raw of rawTargets) {
-        const target = normalizeTargetName(raw);
-        if (!target) {
-          throw new Error(
-            `Recipient names in 'to' must be nonempty. Active workers: ${liveWorkers.join(", ")} (or "all").`,
-          );
-        }
-        if (/[\s,]/u.test(target)) {
-          throw new Error(
-            `Invalid recipient "${raw.trim()}"; pass each target as a separate item in 'to'. Active workers: ${liveWorkers.join(", ")} (or "all").`,
-          );
-        }
-        if (target === "all") {
-          for (const workerName of liveWorkers) addUnique(workerName);
-          continue;
-        }
-        if (target === "coordinator") {
+      if (target === "all") {
+        for (const member of validTargets) resolved.add(member);
+      } else if (target === from) {
+        if (isCoord) {
           throw new Error(
             `Coordinator cannot target "coordinator". Active workers: ${liveWorkers.join(", ")}.`,
           );
         }
-        if (!liveWorkers.includes(target)) {
-          throw new Error(
-            `Unknown or inactive worker "${target}". Active workers: ${liveWorkers.join(", ")} (or "all").`,
-          );
-        }
-        addUnique(target);
+      } else if (!validTargets.includes(target)) {
+        throw new Error(
+          `Unknown or inactive ${isCoord ? "worker" : "target"} "${target}". ${hint}`,
+        );
+      } else {
+        resolved.add(target);
       }
-      return resolved;
     }
-
-    const peerWorkers = liveWorkers.filter((name) => name !== from);
-    const validTargets = ["coordinator", ...peerWorkers];
-    if (!rawTargets || rawTargets.length === 0) {
+    if (resolved.size === 0) {
       throw new Error(
-        `Parameter 'to' must contain at least one recipient name. Active targets: ${[...validTargets, "all"].join(", ")}.`,
+        `Worker "${from}" cannot post only to itself. Active targets: ${validTargets.join(", ")}.`,
       );
     }
-    let sawSelf = false;
-    for (const raw of rawTargets) {
-      const target = normalizeTargetName(raw);
-      if (!target) {
-        throw new Error(
-          `Recipient names in 'to' must be nonempty. Active targets: ${[...validTargets, "all"].join(", ")}.`,
-        );
-      }
-      if (/[\s,]/u.test(target)) {
-        throw new Error(
-          `Invalid recipient "${raw.trim()}"; pass each target as a separate item in 'to'. Active targets: ${[...validTargets, "all"].join(", ")}.`,
-        );
-      }
-      if (target === "all") {
-        for (const member of validTargets) addUnique(member);
-        continue;
-      }
-      if (target === from) {
-        sawSelf = true;
-        continue;
-      }
-      if (!validTargets.includes(target)) {
-        throw new Error(
-          `Unknown or inactive target "${target}". Active targets: ${[...validTargets, "all"].join(", ")}.`,
-        );
-      }
-      addUnique(target);
-    }
-    if (resolved.length === 0) {
-      throw new Error(
-        sawSelf
-          ? `Worker "${from}" cannot post only to itself. Active targets: ${validTargets.join(", ")}.`
-          : `No valid recipients specified. Active targets: ${validTargets.join(", ")}.`,
-      );
-    }
-    return resolved;
+    return [...resolved];
   }
 
   async add(
@@ -324,14 +281,32 @@ export class SwarmBoard {
     const to = this.resolveTargets("coordinator", rawTo);
     const post = this.appendPost("coordinator", to, "post", message);
     this.resumeCoordinatorBudget();
-    for (const target of to) {
-      const worker = this.workers.get(target);
-      if (worker && isLiveWorker(worker)) {
-        void this.flushToWorker(worker);
-      }
-    }
+    this.wakeTargets(to);
     this.options.onUpdate();
     return post;
+  }
+
+  private wakeTargets(to: readonly string[]): void {
+    for (const name of to) {
+      const worker = this.workers.get(name);
+      if (worker) void this.flushToWorker(worker);
+    }
+  }
+
+  private async stopWorker(worker: WorkerRecord): Promise<void> {
+    worker.state = "killed";
+    this.workers.delete(worker.name);
+    worker.startupAbort.abort();
+    await worker.startupDone;
+    await worker.handle?.cancel();
+  }
+
+  private async stopAll(): Promise<string[]> {
+    const targets = [...this.workers.values()];
+    const stopping = targets.map((worker) => this.stopWorker(worker));
+    if (!this.closed) this.options.onUpdate();
+    await Promise.allSettled(stopping);
+    return targets.map((worker) => worker.name);
   }
 
   async kill(rawName: string | undefined): Promise<string[]> {
@@ -340,39 +315,19 @@ export class SwarmBoard {
       throw new Error("Worker 'name' (or 'all') is required for action 'kill'.");
     }
     if (normalized === "all") {
-      const targets = [...this.workers.values()];
-      for (const worker of targets) {
-        worker.state = "killed";
-        worker.startupAbort.abort();
-      }
-      this.workers.clear();
-      this.options.onUpdate();
-      await Promise.allSettled(
-        targets.map(async (worker) => {
-          await worker.startupDone;
-          await worker.handle?.cancel();
-        }),
-      );
+      const killed = await this.stopAll();
       this.checkQuiescence();
-      return targets.map((worker) => worker.name);
+      return killed;
     }
-
     if (RESERVED_WORKER_NAMES.has(normalized)) {
       throw new Error(`Cannot kill reserved name "${normalized}".`);
     }
     const name = validateWorkerName(normalized);
     const worker = this.workers.get(name);
-    if (!worker) {
-      throw new Error(`Unknown worker "${name}".`);
-    }
-    worker.state = "killed";
-    worker.startupAbort.abort();
-    if (this.workers.get(name) === worker) {
-      this.workers.delete(name);
-    }
+    if (!worker) throw new Error(`Unknown worker "${name}".`);
+    const stopping = this.stopWorker(worker);
     this.options.onUpdate();
-    await worker.startupDone;
-    await worker.handle?.cancel();
+    await stopping;
     this.checkQuiescence();
     return [name];
   }
@@ -380,18 +335,7 @@ export class SwarmBoard {
   async closeAll(): Promise<void> {
     this.closed = true;
     this.coordinatorWakePending = false;
-    const active = [...this.workers.values()];
-    for (const worker of active) {
-      worker.state = "killed";
-      worker.startupAbort.abort();
-    }
-    this.workers.clear();
-    await Promise.allSettled(
-      active.map(async (worker) => {
-        await worker.startupDone;
-        await worker.handle?.cancel();
-      }),
-    );
+    await this.stopAll();
     this.options.onUpdate();
   }
 
@@ -570,26 +514,9 @@ export class SwarmBoard {
         `Workers exchanged ${MAX_AUTONOMOUS_POSTS} autonomous board posts without coordinator input; pausing automatic worker-to-worker wakeups for coordinator review.`,
       );
       this.markCoordinatorWake();
-      this.options.onUpdate();
-      return { id: post.id, to, activeTargets };
-    }
-    if (this.peerWakePaused) {
-      if (to.includes("coordinator")) {
-        this.markCoordinatorWake();
-      }
-      this.options.onUpdate();
-      return { id: post.id, to, activeTargets };
-    }
-
-    for (const target of to) {
-      if (target === "coordinator") continue;
-      const recipient = this.workers.get(target);
-      if (recipient && isLiveWorker(recipient)) {
-        void this.flushToWorker(recipient);
-      }
-    }
-    if (to.includes("coordinator")) {
-      this.markCoordinatorWake();
+    } else {
+      if (!this.peerWakePaused) this.wakeTargets(to);
+      if (to.includes("coordinator")) this.markCoordinatorWake();
     }
     this.options.onUpdate();
     return { id: post.id, to, activeTargets };

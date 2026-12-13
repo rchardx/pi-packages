@@ -11,15 +11,17 @@ import {
   durationPart,
   errorText,
   formatDuration,
-  record,
   sanitizeDisplayText,
   singleLine,
 } from "@rchardx/pi-subagents/protocol";
-import type { BoardPost, BoardUpdateDetails, SwarmInput, SwarmOutput } from "./protocol.ts";
+import type { BoardUpdateDetails, SwarmInput, SwarmOutput } from "./protocol.ts";
 
 export { formatDuration };
 
-type RenderContext = Parameters<NonNullable<ToolDefinition["renderResult"]>>[3];
+type RenderContext = Pick<
+  Parameters<NonNullable<ToolDefinition["renderResult"]>>[3],
+  "durationMs" | "isError" | "keyHint"
+>;
 
 export function formatStatusBarText(counts: {
   working: number;
@@ -91,14 +93,16 @@ export function renderSwarmResult(
             formatDuration(worker.elapsedMs),
             worker.briefSummary,
           ];
-          view.addChild(new TruncatedText(theme.fg("muted", parts.join(" · ")), 0, 0));
+          view.addChild(
+            new TruncatedText(theme.fg("muted", sanitizeDisplayText(parts.join(" · "))), 0, 0),
+          );
         }
       }
       if (posts.length > 0) {
         view.addChild(new Spacer(1));
         for (const post of posts) {
           const line = `#${post.id} [${post.from} -> ${post.to.map((t) => `@${t}`).join(", ")}] ${singleLine(post.message, 96)}`;
-          view.addChild(new TruncatedText(theme.fg("muted", line), 0, 0));
+          view.addChild(new TruncatedText(theme.fg("muted", sanitizeDisplayText(line)), 0, 0));
         }
       }
     }
@@ -115,7 +119,7 @@ export function renderSwarmResult(
         : `Posted #${details.postId ?? 1} to ${(details.to ?? []).map((n) => `@${n}`).join(", ")}`;
   const body = details.body ? sanitizeDisplayText(details.body).trim() : "";
   const meta = [
-    summary,
+    sanitizeDisplayText(summary),
     ...durationPart(context.durationMs),
     ...(body ? [context.keyHint("app.tools.expand", expanded ? "to collapse" : "to expand")] : []),
   ];
@@ -127,53 +131,33 @@ export function renderSwarmResult(
   return view;
 }
 
-function isBoardPost(value: unknown): value is BoardPost {
-  return (
-    record(value) &&
-    typeof value.id === "number" &&
-    typeof value.from === "string" &&
-    Array.isArray(value.to) &&
-    value.to.every((item): item is string => typeof item === "string") &&
-    typeof value.message === "string"
-  );
-}
-
-function isBoardUpdateDetails(value: unknown): value is BoardUpdateDetails {
-  return (
-    record(value) &&
-    Array.isArray(value.posts) &&
-    value.posts.every(isBoardPost) &&
-    Array.isArray(value.workers)
-  );
-}
-
 export const renderBoardNotification: MessageRenderer<BoardUpdateDetails> = (
   message,
   options,
   theme,
 ) => {
-  const details = message.details;
-  if (!isBoardUpdateDetails(details) || details.posts.length === 0) return undefined;
+  const posts = message.details?.posts;
+  const latest = posts?.at(-1);
+  if (!posts || !latest) return undefined;
 
-  const latest = details.posts.at(-1);
-  const hasNotice = details.posts.some((post) => post.kind === "notice");
+  const hasNotice = posts.some((post) => post.kind === "notice");
   const icon = hasNotice ? theme.fg("warning", "!") : theme.fg("success", "●");
   const countLabel =
-    details.posts.length === 1 && latest
+    posts.length === 1
       ? `#${latest.id} ${latest.from} -> ${latest.to.map((t) => `@${t}`).join(", ")}`
-      : `${details.posts.length} board posts`;
-  const preview = latest ? singleLine(latest.message, 72) : "";
-  const headline = `${icon} ${theme.bold("swarm board")} · ${countLabel}${preview ? ` · ${preview}` : ""}`;
+      : `${posts.length} board posts`;
+  const preview = singleLine(latest.message, 72);
+  const headline = `${icon} ${theme.bold("swarm board")} · ${sanitizeDisplayText(countLabel)}${preview ? ` · ${preview}` : ""}`;
 
   const box = new Box(options.outputPad, 1, (text) => theme.bg("customMessageBg", text));
   box.addChild(options.expanded ? new Text(headline, 0, 0) : new TruncatedText(headline, 0, 0));
   if (options.expanded) {
-    for (const post of details.posts) {
+    for (const post of posts) {
       const targets = post.to.map((name) => `@${singleLine(name, 32)}`).join(", ");
       const header = `#${post.id} [${singleLine(post.from, 32)} -> ${targets}]`;
       const body = sanitizeDisplayText(post.message).trim();
       box.addChild(new Spacer(1));
-      box.addChild(new Text(theme.fg("accent", header), 0, 0));
+      box.addChild(new Text(theme.fg("accent", sanitizeDisplayText(header)), 0, 0));
       if (body) {
         box.addChild(new Markdown(body, 0, 0, getMarkdownTheme()));
       }

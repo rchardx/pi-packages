@@ -29,13 +29,11 @@ const ENV_KEYS = [
   "PI_SWARM_WORKER",
 ] as const;
 
-function record(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
+const record = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
 
-function isSkillPackage(pkg: WorkspacePackage): boolean {
-  return record(pkg.manifest.pi) && "skills" in pkg.manifest.pi;
-}
+const isSkillPackage = (pkg: WorkspacePackage) =>
+  record(pkg.manifest.pi) && "skills" in pkg.manifest.pi;
 
 /** Loopback provider with no listener: suite runtimes run on this explicit model, so prompt
  * probes never reach a hosted API through ambient provider keys. */
@@ -60,10 +58,22 @@ const OFFLINE_MODELS = JSON.stringify({
   },
 });
 
-function isolatePiEnv(t: TestContext, agentDir: string, homeDir: string): void {
-  const previous = new Map<string, string | undefined>(
-    ENV_KEYS.map((key) => [key, process.env[key]]),
-  );
+async function createSuiteRuntime(
+  t: TestContext,
+  packageSources: string[],
+  options?: {
+    extensionFactories?: ExtensionFactory[];
+    prepare?: (agentDir: string) => Promise<void>;
+  },
+): Promise<{ runtime: AgentSessionRuntime; agentDir: string }> {
+  const root = await mkdtemp(join(tmpdir(), "pi-packages-suite-"));
+  const homeDir = join(root, "home");
+  const agentDir = join(root, "agent");
+  const cwd = join(root, "cwd");
+  await Promise.all([homeDir, agentDir, cwd].map((dir) => mkdir(dir, { recursive: true })));
+  t.after(() => rm(root, { recursive: true, force: true }));
+
+  const previous = new Map(ENV_KEYS.map((key) => [key, process.env[key]]));
   process.env.HOME = homeDir;
   process.env.USERPROFILE = homeDir;
   process.env.PI_OFFLINE = "1";
@@ -76,30 +86,12 @@ function isolatePiEnv(t: TestContext, agentDir: string, homeDir: string): void {
       else process.env[key] = value;
     }
   });
-}
-
-async function createSuiteRuntime(
-  t: TestContext,
-  packageSources: string[],
-  options?: {
-    extensionFactories?: ExtensionFactory[];
-    prepare?: (agentDir: string) => Promise<void>;
-  },
-): Promise<{ runtime: AgentSessionRuntime; agentDir: string; cwd: string }> {
-  const root = await mkdtemp(join(tmpdir(), "pi-packages-suite-"));
-  const homeDir = join(root, "home");
-  const agentDir = join(root, "agent");
-  const cwd = join(root, "cwd");
-  await Promise.all([
-    mkdir(homeDir, { recursive: true }),
-    mkdir(agentDir, { recursive: true }),
-    mkdir(cwd, { recursive: true }),
-  ]);
-  t.after(() => rm(root, { recursive: true, force: true }));
-  isolatePiEnv(t, agentDir, homeDir);
 
   await options?.prepare?.(agentDir);
-  await writeFile(join(agentDir, "settings.json"), JSON.stringify({ packages: packageSources }));
+  await writeFile(
+    join(agentDir, "settings.json"),
+    JSON.stringify({ packages: packageSources, retry: { enabled: false } }),
+  );
   await writeFile(join(agentDir, "models.json"), OFFLINE_MODELS);
 
   const runtime = await createAgentSessionRuntime(
@@ -131,11 +123,7 @@ async function createSuiteRuntime(
       const created = await createAgentSessionFromServices({ services, sessionManager, model });
       return { ...created, services, diagnostics: services.diagnostics };
     },
-    {
-      cwd,
-      agentDir,
-      sessionManager: SessionManager.inMemory(cwd),
-    },
+    { cwd, agentDir, sessionManager: SessionManager.inMemory(cwd) },
   );
   t.after(() => runtime.dispose());
 
@@ -145,8 +133,18 @@ async function createSuiteRuntime(
   assert.deepEqual(loadedExtensions.warnings ?? [], []);
   assert.deepEqual(runtime.services.resourceLoader.getSkills().diagnostics, []);
 
-  return { runtime, agentDir, cwd };
+  return { runtime, agentDir };
 }
+
+const extensionSummary = (runtime: AgentSessionRuntime) =>
+  runtime.services.resourceLoader
+    .getExtensions()
+    .extensions.filter((ext) => !ext.hidden && ext.sourceInfo.origin === "package")
+    .map((ext) => ({
+      resolvedPath: ext.resolvedPath,
+      source: ext.sourceInfo.source,
+      baseDir: ext.sourceInfo.baseDir,
+    }));
 
 test("workspace manifests and tarballs satisfy suite packaging contracts", async () => {
   const packages = await loadPackages(repoRoot);
@@ -173,7 +171,6 @@ test("workspace manifests and tarballs satisfy suite packaging contracts", async
 
   for (const pkg of packages) {
     assert.deepEqual(pkg.manifest.engines, { node: rootManifest.engines.node });
-
     if (record(pkg.manifest.peerDependencies)) {
       for (const [dep, range] of Object.entries(pkg.manifest.peerDependencies)) {
         assert.equal(range, "*", `${pkg.name} peerDependency ${dep} must use "*"`);
@@ -183,7 +180,6 @@ test("workspace manifests and tarballs satisfy suite packaging contracts", async
         );
       }
     }
-
     if (record(pkg.manifest.dependencies)) {
       for (const [dep, range] of Object.entries(pkg.manifest.dependencies)) {
         assert.equal(
@@ -193,12 +189,10 @@ test("workspace manifests and tarballs satisfy suite packaging contracts", async
         );
       }
     }
-
-    if (isSkillPackage(pkg)) {
-      assert.deepEqual(pkg.manifest.pi, { skills: ["./skills"] });
-    } else {
-      assert.deepEqual(pkg.manifest.pi, { extensions: ["./index.ts"] });
-    }
+    assert.deepEqual(
+      pkg.manifest.pi,
+      isSkillPackage(pkg) ? { skills: ["./skills"] } : { extensions: ["./index.ts"] },
+    );
 
     const pack = spawnSync("npm", ["pack", "--workspace", pkg.name, "--dry-run", "--json"], {
       cwd: repoRoot,
@@ -211,105 +205,19 @@ test("workspace manifests and tarballs satisfy suite packaging contracts", async
   }
 });
 
-test("Pi discovers workspace packages from local directories and managed npm specs", async (t) => {
+test("Pi discovers local and managed workspace packages, skill tool references, and subagent role config", async (t) => {
+  const skillsReadme = await readFile(join(packagesRoot, "skills", "README.md"), "utf8");
+  const subagentsJson = /```json\n([\s\S]*?)\n```/u.exec(skillsReadme)?.[1];
+  assert.ok(subagentsJson, "Expected subagents.json example in packages/skills/README.md");
+  JSON.parse(subagentsJson);
+
   const packages = await loadPackages(repoRoot);
   const extensionPackages = packages.filter((pkg) => !isSkillPackage(pkg));
   const skillPackage = packages.find(isSkillPackage);
   assert.ok(skillPackage, "Expected @rchardx/pi-skills workspace package");
 
-  const local = await createSuiteRuntime(
-    t,
-    packages.map((pkg) => pkg.directory),
-  );
-  const localExtensions = local.runtime.services.resourceLoader
-    .getExtensions()
-    .extensions.filter((ext) => !ext.hidden);
-  assert.deepEqual(
-    localExtensions.map((ext) => ({
-      resolvedPath: ext.resolvedPath,
-      source: ext.sourceInfo.source,
-      origin: ext.sourceInfo.origin,
-      baseDir: ext.sourceInfo.baseDir,
-    })),
-    extensionPackages.map((pkg) => ({
-      resolvedPath: join(pkg.directory, "index.ts"),
-      source: pkg.directory,
-      origin: "package",
-      baseDir: pkg.directory,
-    })),
-  );
-  const localSkills = local.runtime.services.resourceLoader.getSkills().skills;
-  assert.ok(localSkills.length > 0, "Expected discovered workspace skills");
-  for (const skill of localSkills) {
-    assert.equal(skill.sourceInfo.source, skillPackage.directory);
-    assert.equal(skill.sourceInfo.origin, "package");
-    assert.equal(skill.sourceInfo.baseDir, skillPackage.directory);
-  }
-
-  const specs = packages.map((pkg) => `npm:${pkg.name}@${pkg.version}`);
-  const managed = await createSuiteRuntime(t, specs, {
-    prepare: async (agentDir) => {
-      for (const pkg of packages) {
-        const target = join(agentDir, "npm", "node_modules", ...pkg.name.split("/"));
-        await mkdir(target, { recursive: true });
-        await cp(join(pkg.directory, "package.json"), join(target, "package.json"));
-        if (isSkillPackage(pkg)) {
-          await cp(join(pkg.directory, "skills"), join(target, "skills"), { recursive: true });
-        } else {
-          await cp(join(pkg.directory, "index.ts"), join(target, "index.ts"));
-          await cp(join(pkg.directory, "src"), join(target, "src"), { recursive: true });
-        }
-      }
-    },
-  });
-  const managedExtensions = managed.runtime.services.resourceLoader
-    .getExtensions()
-    .extensions.filter((ext) => !ext.hidden);
-  assert.deepEqual(
-    managedExtensions.map((ext) => ({
-      resolvedPath: ext.resolvedPath,
-      source: ext.sourceInfo.source,
-      origin: ext.sourceInfo.origin,
-      baseDir: ext.sourceInfo.baseDir,
-    })),
-    extensionPackages.map((pkg) => {
-      const baseDir = join(managed.agentDir, "npm", "node_modules", ...pkg.name.split("/"));
-      return {
-        resolvedPath: join(baseDir, "index.ts"),
-        source: `npm:${pkg.name}@${pkg.version}`,
-        origin: "package",
-        baseDir,
-      };
-    }),
-  );
-  const managedSkillBaseDir = join(
-    managed.agentDir,
-    "npm",
-    "node_modules",
-    ...skillPackage.name.split("/"),
-  );
-  const managedSkills = managed.runtime.services.resourceLoader.getSkills().skills;
-  assert.deepEqual(
-    managedSkills.map((skill) => skill.name),
-    localSkills.map((skill) => skill.name),
-  );
-  for (const skill of managedSkills) {
-    assert.equal(skill.sourceInfo.source, `npm:${skillPackage.name}@${skillPackage.version}`);
-    assert.equal(skill.sourceInfo.origin, "package");
-    assert.equal(skill.sourceInfo.baseDir, managedSkillBaseDir);
-  }
-});
-
-test("suite skills reference registered tools and documented subagent role config loads cleanly", async (t) => {
-  const skillsReadme = await readFile(join(packagesRoot, "skills", "README.md"), "utf8");
-  const jsonMatch = /```json\n([\s\S]*?)\n```/u.exec(skillsReadme);
-  const subagentsJson = jsonMatch?.[1];
-  assert.ok(subagentsJson, "Expected subagents.json example in packages/skills/README.md");
-  JSON.parse(subagentsJson);
-
   let subagentRolesSection: string | undefined;
-  const packages = await loadPackages(repoRoot);
-  const { runtime } = await createSuiteRuntime(
+  const local = await createSuiteRuntime(
     t,
     packages.map((pkg) => pkg.directory),
     {
@@ -325,18 +233,31 @@ test("suite skills reference registered tools and documented subagent role confi
       },
     },
   );
+  assert.deepEqual(
+    extensionSummary(local.runtime),
+    extensionPackages.map((pkg) => ({
+      resolvedPath: join(pkg.directory, "index.ts"),
+      source: pkg.directory,
+      baseDir: pkg.directory,
+    })),
+  );
+  const localSkills = local.runtime.services.resourceLoader.getSkills().skills;
+  assert.ok(localSkills.length > 0, "Expected discovered workspace skills");
+  for (const skill of localSkills) {
+    assert.equal(skill.sourceInfo.source, skillPackage.directory);
+    assert.equal(skill.sourceInfo.origin, "package");
+    assert.equal(skill.sourceInfo.baseDir, skillPackage.directory);
+  }
 
   const runtimeErrors: unknown[] = [];
-  await runtime.session.bindExtensions({
+  await local.runtime.session.bindExtensions({
     mode: "rpc",
     onError: (error) => runtimeErrors.push(error),
   });
   assert.deepEqual(runtimeErrors, []);
 
-  const registeredTools = new Set(runtime.session.getAllTools().map((tool) => tool.name));
-  const skills = runtime.services.resourceLoader.getSkills().skills;
-  assert.ok(skills.length > 0, "Expected at least one workspace skill");
-  for (const skill of skills) {
+  const registeredTools = new Set(local.runtime.session.getAllTools().map((tool) => tool.name));
+  for (const skill of localSkills) {
     const skillMarkdown = await readFile(skill.filePath, "utf8");
     const referencedTools = new Set<string>();
     for (const match of skillMarkdown.matchAll(/`([^`\n]+)`/gu)) {
@@ -357,10 +278,54 @@ test("suite skills reference registered tools and documented subagent role confi
       );
     }
   }
-
-  await runtime.session.sendCustomMessage(
+  await local.runtime.session.sendCustomMessage(
     { customType: "roles-probe", content: "probe", display: false },
     { triggerTurn: true },
   );
+  assert.deepEqual(runtimeErrors, []);
   assert.match(subagentRolesSection ?? "", /^- reviewer \(/mu);
+
+  const specs = packages.map((pkg) => `npm:${pkg.name}@${pkg.version}`);
+  const managed = await createSuiteRuntime(t, specs, {
+    prepare: async (agentDir) => {
+      for (const pkg of packages) {
+        const target = join(agentDir, "npm", "node_modules", ...pkg.name.split("/"));
+        await mkdir(target, { recursive: true });
+        await cp(join(pkg.directory, "package.json"), join(target, "package.json"));
+        if (isSkillPackage(pkg)) {
+          await cp(join(pkg.directory, "skills"), join(target, "skills"), { recursive: true });
+        } else {
+          await cp(join(pkg.directory, "index.ts"), join(target, "index.ts"));
+          await cp(join(pkg.directory, "src"), join(target, "src"), { recursive: true });
+        }
+      }
+    },
+  });
+  assert.deepEqual(
+    extensionSummary(managed.runtime),
+    extensionPackages.map((pkg) => {
+      const baseDir = join(managed.agentDir, "npm", "node_modules", ...pkg.name.split("/"));
+      return {
+        resolvedPath: join(baseDir, "index.ts"),
+        source: `npm:${pkg.name}@${pkg.version}`,
+        baseDir,
+      };
+    }),
+  );
+  const managedSkillBaseDir = join(
+    managed.agentDir,
+    "npm",
+    "node_modules",
+    ...skillPackage.name.split("/"),
+  );
+  const managedSkills = managed.runtime.services.resourceLoader.getSkills().skills;
+  assert.deepEqual(
+    managedSkills.map((skill) => skill.name),
+    localSkills.map((skill) => skill.name),
+  );
+  for (const skill of managedSkills) {
+    assert.equal(skill.sourceInfo.source, `npm:${skillPackage.name}@${skillPackage.version}`);
+    assert.equal(skill.sourceInfo.origin, "package");
+    assert.equal(skill.sourceInfo.baseDir, managedSkillBaseDir);
+  }
 });

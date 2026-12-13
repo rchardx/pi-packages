@@ -157,23 +157,15 @@ export function sanitizeDisplay(text: string): string {
 
 export type JobOutcome =
   | { kind: "exit"; exitCode: number }
-  | { kind: "aborted" }
   | { kind: "timeout"; seconds: number }
   | { kind: "error"; message: string };
 
 export interface JobRecord {
   readonly id: string;
   readonly command: string;
-  /**
-   * Per-job abort handle. Aborting it kills the background process tree via
-   * Pi's local shell backend while keeping the job independent of turn Esc.
-   */
-  readonly controller: AbortController;
   readonly startedAtMs: number;
   /** Bounded in-memory ring buffer of sanitized visible output. */
   readonly tail: TailBuffer;
-  /** Resolves once the underlying shell execution settles after exit or abort. */
-  settled: Promise<void>;
 }
 
 const encoder = new TextEncoder();
@@ -303,89 +295,95 @@ export class TailBuffer {
   }
 }
 
-export interface SessionJobs {
-  readonly jobs: Map<string, JobRecord>;
-  shuttingDown: boolean;
-  isActive(job: JobRecord): boolean;
-  runningJobs(): JobRecord[];
-  runningCount(): number;
-  newJobId(): string;
-  /**
-   * Claim a running job for natural completion and remove it from the registry.
-   * Returns false when the job was already claimed by stop or shutdown.
-   */
-  finishJob(job: JobRecord, onClaimed?: () => void): boolean;
-  /**
-   * Abort a running job's process tree and wait for exit. Claims settlement
-   * synchronously and resolves to undefined when unknown or already settling.
-   */
-  stopJob(id: string): Promise<JobRecord | undefined>;
-  /** Abort every active job and await all in-flight process exits. */
-  killAll(): Promise<void>;
+const MAX_TIMEOUT_MS = 2_147_483_647;
+
+function jobSignal(signal: AbortSignal, timeout: number | undefined): AbortSignal {
+  if (timeout === undefined) return signal;
+  if (!Number.isFinite(timeout) || timeout <= 0) {
+    throw new Error("Invalid timeout: must be a finite positive number of seconds");
+  }
+  const ms = Math.ceil(timeout * 1000);
+  if (ms > MAX_TIMEOUT_MS) {
+    throw new Error(`Invalid timeout: maximum is ${MAX_TIMEOUT_MS / 1000} seconds`);
+  }
+  return AbortSignal.any([signal, AbortSignal.timeout(ms)]);
 }
 
-export function createSessionJobs(): SessionJobs {
-  const jobs = new Map<string, JobRecord>();
-  const closingJobs = new Map<string, Promise<void>>();
-  const settledJobs = new WeakSet<JobRecord>();
+interface ActiveJob {
+  job: JobRecord;
+  controller: AbortController;
+  settled: Promise<void>;
+}
 
-  function abortRecord(job: JobRecord): Promise<void> {
-    const existing = closingJobs.get(job.id);
-    if (existing) return existing;
-    settledJobs.add(job);
-    job.controller.abort();
-    const run = job.settled
-      .catch(() => {})
-      .then(() => {
-        job.tail.flush();
-      })
-      .finally(() => {
-        closingJobs.delete(job.id);
-        jobs.delete(job.id);
-      });
-    closingJobs.set(job.id, run);
-    return run;
+export class SessionJobs {
+  // Stopping jobs still occupy a slot until Pi finishes process-tree cleanup.
+  private readonly jobs = new Map<string, ActiveJob>();
+  private shuttingDown = false;
+
+  runningJobs(): JobRecord[] {
+    return Array.from(this.jobs.values())
+      .filter(({ controller }) => !controller.signal.aborted)
+      .map(({ job }) => job);
   }
 
-  const state: SessionJobs = {
-    jobs,
-    shuttingDown: false,
-    isActive(job) {
-      return !settledJobs.has(job) && !state.shuttingDown;
-    },
-    runningJobs() {
-      return Array.from(jobs.values()).filter((job) => state.isActive(job));
-    },
-    runningCount() {
-      return state.runningJobs().length;
-    },
-    newJobId() {
-      let id = "";
-      do {
-        id = `bg_${randomBytes(4).toString("hex")}`;
-      } while (jobs.has(id));
-      return id;
-    },
-    finishJob(job, onClaimed) {
-      if (!state.isActive(job)) return false;
-      settledJobs.add(job);
-      job.tail.flush();
-      jobs.delete(job.id);
-      onClaimed?.();
-      return true;
-    },
-    async stopJob(id) {
-      const job = jobs.get(id);
-      if (!job || !state.isActive(job)) return undefined;
-      await abortRecord(job);
-      return job;
-    },
-    async killAll() {
-      for (const job of jobs.values()) {
-        if (!closingJobs.has(job.id)) abortRecord(job);
-      }
-      await Promise.allSettled(closingJobs.values());
-    },
-  };
-  return state;
+  startJob(
+    command: string,
+    timeout: number | undefined,
+    run: (signal: AbortSignal, onData: (chunk: Buffer) => void) => Promise<number>,
+    onComplete: (job: JobRecord, outcome: JobOutcome) => void,
+  ): JobRecord {
+    if (this.shuttingDown) {
+      throw new Error("Background execution is unavailable because the session is shutting down.");
+    }
+    if (this.jobs.size >= MAX_JOBS) {
+      throw new Error(
+        `${this.jobs.size} background jobs are already active (max ${MAX_JOBS}). ` +
+          "Wait for a running or stopping job to finish before starting more.",
+      );
+    }
+    const controller = new AbortController();
+    const signal = jobSignal(controller.signal, timeout);
+    let id: string;
+    do {
+      id = `bg_${randomBytes(4).toString("hex")}`;
+    } while (this.jobs.has(id));
+    const job = { id, command, startedAtMs: Date.now(), tail: new TailBuffer() };
+    const settled = run(signal, (chunk) => {
+      if (!controller.signal.aborted) job.tail.append(chunk);
+    })
+      .then(
+        (exitCode): JobOutcome => ({ kind: "exit", exitCode }),
+        (error): JobOutcome => ({
+          kind: "error",
+          message: error instanceof Error ? error.message : String(error),
+        }),
+      )
+      .then((outcome) => {
+        this.jobs.delete(id);
+        job.tail.flush();
+        // Explicit cancellation owns the result. Only a deadline wakes the session.
+        if (controller.signal.aborted) return;
+        onComplete(
+          job,
+          timeout !== undefined && signal.aborted ? { kind: "timeout", seconds: timeout } : outcome,
+        );
+      });
+    this.jobs.set(id, { job, controller, settled });
+    return job;
+  }
+
+  async stopJob(id: string): Promise<JobRecord | undefined> {
+    const active = this.jobs.get(id);
+    if (!active || active.controller.signal.aborted) return undefined;
+    active.controller.abort();
+    await active.settled;
+    return active.job;
+  }
+
+  async shutdown(): Promise<void> {
+    this.shuttingDown = true;
+    const active = Array.from(this.jobs.values());
+    for (const { controller } of active) controller.abort();
+    await Promise.allSettled(active.map(({ settled }) => settled));
+  }
 }

@@ -1,11 +1,8 @@
 import { getMarkdownTheme, type MessageRenderer } from "@earendil-works/pi-coding-agent";
 import { Box, Markdown, Spacer, Text, TruncatedText } from "@earendil-works/pi-tui";
 import {
-  bounded,
+  boundedUtf8,
   formatDuration,
-  isMessageEnvelope,
-  isResult,
-  isRoleName,
   MAIN_AGENT_ID,
   type MessageEnvelope,
   type Result,
@@ -83,20 +80,6 @@ export function statusPhrase(status: Status): string {
   }
 }
 
-function isResultDetails(value: unknown): value is ResultDetails {
-  return (
-    isResult(value) &&
-    record(value) &&
-    typeof value.id === "string" &&
-    value.id.length > 0 &&
-    (value.role === undefined || isRoleName(value.role)) &&
-    typeof value.task === "string" &&
-    typeof value.durationMs === "number" &&
-    Number.isFinite(value.durationMs) &&
-    value.durationMs >= 0
-  );
-}
-
 export function buildNotification(
   child: { id: string; role?: string; task: string; startedAt: number },
   result: Result,
@@ -106,7 +89,7 @@ export function buildNotification(
   const roleTag = child.role ? ` (${child.role})` : "";
   const content =
     `Subagent ${child.id}${roleTag}: ${result.status}\n` +
-    `Task: ${bounded(child.task, 512)}\n` +
+    `Task: ${boundedUtf8(child.task, 512)}\n` +
     `Duration: ${Math.round(durationMs / 1000)}s; requests: ${result.requests}; tokens: ${result.tokens}\n\n` +
     result.report;
   return {
@@ -129,21 +112,28 @@ export function formatMessage(envelope: MessageEnvelope): string {
 /** Collapsed one-line card; expanded view adds full ID, usage counts, and report. */
 export const renderNotification: MessageRenderer<ResultDetails> = (message, options, theme) => {
   const details = message.details;
-  if (!isResultDetails(details)) return undefined;
+  if (!details) return undefined;
   const succeeded = details.status === "completed";
   const icon = succeeded ? theme.fg("success", "✓") : theme.fg("error", "✗");
   const label = details.role
-    ? `subagent ${details.id.slice(0, 8)} (${sanitizeDisplayText(details.role)})`
+    ? `subagent ${details.id.slice(0, 8)} (${details.role})`
     : `subagent ${details.id.slice(0, 8)}`;
-  const summary = `${statusPhrase(details.status)} · ${formatDuration(details.durationMs)}`;
+  const summary = `${sanitizeDisplayText(statusPhrase(details.status))} · ${formatDuration(details.durationMs)}`;
   const task = sanitizeDisplayText(details.task).replaceAll("\n", " ");
-  const headline = `${icon} ${theme.bold(label)} · ${summary} · ${task}`;
+  const headline = `${icon} ${theme.bold(sanitizeDisplayText(label))} · ${summary} · ${task}`;
   const box = new Box(options.outputPad, 1, (text) => theme.bg("customMessageBg", text));
   box.addChild(options.expanded ? new Text(headline, 0, 0) : new TruncatedText(headline, 0, 0));
   if (options.expanded) {
     const requestLabel = details.requests === 1 ? "1 request" : `${details.requests} requests`;
     box.addChild(
-      new Text(theme.fg("dim", `${details.id} · ${requestLabel} · ${details.tokens} tokens`), 0, 0),
+      new Text(
+        theme.fg(
+          "dim",
+          sanitizeDisplayText(`${details.id} · ${requestLabel} · ${details.tokens} tokens`),
+        ),
+        0,
+        0,
+      ),
     );
     const report = sanitizeDisplayText(details.report).trim();
     if (report) {
@@ -161,15 +151,17 @@ export const renderMessageNotification: MessageRenderer<MessageEnvelope> = (
   theme,
 ) => {
   const details = message.details;
-  if (!isMessageEnvelope(details)) return undefined;
+  if (!details) return undefined;
   const senderLabel =
     details.from === MAIN_AGENT_ID ? MAIN_AGENT_ID : `subagent ${details.from.slice(0, 8)}`;
-  const sender = `${theme.fg("accent", "✉")} ${theme.bold(senderLabel)}`;
+  const sender = `${theme.fg("accent", "✉")} ${theme.bold(sanitizeDisplayText(senderLabel))}`;
   const headline = options.expanded ? sender : `${sender} · ${singleLine(details.message)}`;
   const box = new Box(options.outputPad, 1, (text) => theme.bg("customMessageBg", text));
   box.addChild(options.expanded ? new Text(headline, 0, 0) : new TruncatedText(headline, 0, 0));
   if (options.expanded) {
-    box.addChild(new Text(theme.fg("dim", `${details.from} → ${details.to}`), 0, 0));
+    box.addChild(
+      new Text(theme.fg("dim", sanitizeDisplayText(`${details.from} → ${details.to}`)), 0, 0),
+    );
     const body = sanitizeDisplayText(details.message).trim();
     if (body) {
       box.addChild(new Spacer(1));
