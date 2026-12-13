@@ -35,7 +35,7 @@ import {
   renderNotification,
 } from "./src/notify.ts";
 import {
-  bounded,
+  boundedUtf8,
   CHILD_ENV,
   COMMUNICATION_TOOLS,
   type DeliveryAck,
@@ -80,91 +80,56 @@ export interface ResolvedRole {
 
 const BUILTIN_TOOL_EXTENSIONS = new Set(["builtin:mcp", "builtin:codemode", "builtin:tool-search"]);
 
-function matchesToolPattern(pattern: string, name: string): boolean {
-  if (!pattern.includes("*")) return pattern === name;
-  const escaped = pattern
-    .split("*")
-    .map((part) => part.replace(/[.+?^${}()|[\]\\]/gu, "\\$&"))
-    .join(".*");
-  return new RegExp(`^${escaped}$`, "u").test(name);
-}
-
-function isDeclarableExposure(exposure: ToolInfo["exposure"]): boolean {
-  return exposure === "direct" || exposure === "model-only";
-}
-
 function resolveTools(
   pi: ExtensionAPI,
   ctx: ExtensionToolContext,
   allTools: readonly ToolInfo[],
   role?: ResolvedRole,
-): {
-  mode: "inherit" | "modify" | "replace";
-  activeTools: string[];
-  selected: Set<string>;
-  excluded: string[];
-} {
-  const baseActive = pi.getActiveTools().filter((name) => !MANAGEMENT_TOOLS.has(name));
-  const baseRequired = ctx.tools
-    .filter((tool) => !MANAGEMENT_TOOLS.has(tool.name))
-    .map((tool) => tool.name);
+) {
+  const entries = role?.config.tools;
+  const replace = entries !== undefined && !entries.some(isToolModifier);
+  const active = new Set(
+    replace ? [] : pi.getActiveTools().filter((name) => !MANAGEMENT_TOOLS.has(name)),
+  );
+  const selected = new Set(
+    replace ? [] : ctx.tools.map((tool) => tool.name).filter((name) => !MANAGEMENT_TOOLS.has(name)),
+  );
+  for (const name of active) selected.add(name);
+  const excluded = new Set<string>();
 
-  if (!role || role.config.tools === undefined) {
-    return {
-      mode: "inherit",
-      activeTools: baseActive,
-      selected: new Set([...baseRequired, ...baseActive]),
-      excluded: [],
-    };
-  }
-
-  const available = new Map<string, ToolInfo>();
-  for (const tool of allTools) {
-    if (!MANAGEMENT_TOOLS.has(tool.name) && tool.exposure !== "hidden") {
-      available.set(tool.name, tool);
+  // Config parsing guarantees either plain names or ordered +/- modifiers.
+  for (const entry of entries ?? []) {
+    const name = replace ? entry : entry.slice(1);
+    if (entry.startsWith("-")) {
+      active.delete(name);
+      selected.delete(name);
+      excluded.add(name);
+      continue;
     }
-  }
-
-  const entries = role.config.tools;
-  if (entries.length > 0 && entries.every(isToolModifier)) {
-    const active = [...baseActive];
-    const selected = new Set([...baseRequired, ...baseActive]);
-    const removed = new Set<string>();
-    for (const entry of entries) {
-      const name = entry.slice(1);
-      if (entry.startsWith("+")) {
-        const info = available.get(name);
-        if (!info) {
-          throw new Error(`Role "${role.name}" requires unavailable tool "${name}".`);
-        }
-        selected.add(name);
-        removed.delete(name);
-        if (isDeclarableExposure(info.exposure) && !active.includes(name)) {
-          active.push(name);
-        }
-      } else {
-        const index = active.indexOf(name);
-        if (index !== -1) active.splice(index, 1);
-        selected.delete(name);
-        removed.add(name);
-      }
-    }
-    return { mode: "modify", activeTools: active, selected, excluded: [...removed] };
-  }
-
-  const active: string[] = [];
-  const selected = new Set<string>();
-  for (const name of entries) {
-    const info = available.get(name);
-    if (!info) {
-      throw new Error(`Role "${role.name}" requires unavailable tool "${name}".`);
+    const tool = allTools.find((candidate) => candidate.name === name);
+    if (!tool || tool.exposure === "hidden" || MANAGEMENT_TOOLS.has(name)) {
+      throw new Error(`Role "${role?.name}" requires unavailable tool "${name}".`);
     }
     selected.add(name);
-    if (isDeclarableExposure(info.exposure) && !active.includes(name)) {
-      active.push(name);
-    }
+    excluded.delete(name);
+    if (tool.exposure === "direct" || tool.exposure === "model-only") active.add(name);
   }
-  return { mode: "replace", activeTools: active, selected, excluded: [] };
+  return { replace, active, selected, excluded };
+}
+
+// Pi only restricts MCP registration when the allowlist is empty or names MCP.
+// Keep patterns for Pi to resolve; an exhausted exact list needs no connection.
+function excludesAllMcp(allowed: string[] | undefined, excluded: Set<string>): boolean {
+  if (!allowed) return false;
+  if (allowed.length === 0) return true;
+  return (
+    allowed.some((name) => name.startsWith("mcp__")) &&
+    !allowed.some(
+      (name) =>
+        !excluded.has(name) &&
+        (name.startsWith("mcp__") || name.includes("*") || MCP_RESOURCE_TOOLS.has(name)),
+    )
+  );
 }
 
 export function environment(
@@ -199,16 +164,15 @@ export function environment(
   if (!task.trim() || Buffer.byteLength(task) > MAX_TASK_BYTES)
     throw new Error(`Task must be nonempty and at most ${MAX_TASK_BYTES} bytes.`);
   const allTools = pi.getAllTools();
-  const resolvedTools = resolveTools(pi, ctx, allTools, role);
+  const { replace, active, selected, excluded } = resolveTools(pi, ctx, allTools, role);
   const options = parentOptions(process.argv.slice(2), process.cwd());
   const extensions = new Set([...options.extensions, ...(overrides?.extraExtensions ?? [])]);
-  const includeSet = new Set(overrides?.includeTools ?? []);
-  const omitSet = new Set([
-    ...(overrides?.omitTools ?? []),
-    ...(overrides?.managed ? COMMUNICATION_TOOLS : []),
-  ]);
-  const activeTools = resolvedTools.activeTools.filter((name) => !omitSet.has(name));
-  const selected = new Set([...resolvedTools.selected].filter((name) => !omitSet.has(name)));
+  for (const name of overrides?.omitTools ?? []) excluded.add(name);
+  if (overrides?.managed) for (const name of COMMUNICATION_TOOLS) excluded.add(name);
+  for (const name of excluded) {
+    active.delete(name);
+    selected.delete(name);
+  }
   const mcpTools = new Set<string>();
   let reachesOtherTools = false;
   for (const tool of allTools) {
@@ -232,9 +196,11 @@ export function environment(
         `Tool ${tool.name} has no reloadable extension path (${path}). Inline/SDK tools cannot be copied into a child process.`,
       );
   }
-  for (const extraTool of includeSet) {
-    selected.add(extraTool);
-    if (!activeTools.includes(extraTool)) activeTools.push(extraTool);
+  const included = overrides?.includeTools ?? [];
+  for (const name of included) {
+    selected.add(name);
+    active.add(name);
+    excluded.delete(name);
   }
 
   const allPendingNamespaces = pi.getPendingNamespaces();
@@ -242,58 +208,28 @@ export function environment(
     namespace.name.startsWith("mcp__"),
   );
   const requiredTools = [...selected].filter((name) => !mcpTools.has(name));
-  const extraExcludes: string[] = [];
+  const excludeTools = new Set(options.excludeTools);
   let allowedTools: string[] | undefined;
-  let mcpDisabledBySelection = false;
-
-  if (resolvedTools.mode === "replace") {
+  if (replace) {
     allowedTools = [...selected];
-    if (mcpTools.size === 0) {
-      mcpDisabledBySelection = true;
-    } else if (![...mcpTools].some((name) => name.startsWith("mcp__"))) {
-      extraExcludes.push(
-        "mcp__*",
-        ...[...MCP_RESOURCE_TOOLS].filter((name) => !mcpTools.has(name)),
-      );
+    if (mcpTools.size && ![...mcpTools].some((name) => name.startsWith("mcp__"))) {
+      excludeTools.add("mcp__*");
+      for (const name of MCP_RESOURCE_TOOLS) if (!mcpTools.has(name)) excludeTools.add(name);
     }
   } else {
-    const roleExcluded = resolvedTools.excluded.filter((name) => !includeSet.has(name));
-    const unselectedParentTools = allTools
-      .filter((tool) => !selected.has(tool.name) && !includeSet.has(tool.name))
-      .map((tool) => tool.name);
-    extraExcludes.push(
-      ...MANAGEMENT_TOOLS,
-      ...[...omitSet].filter((name) => !includeSet.has(name)),
-      ...roleExcluded,
-      ...unselectedParentTools,
-    );
-
-    const parentAllowed = options.allowedTools;
-    if (parentAllowed === undefined) {
-      allowedTools = selected.size === 0 && allPendingNamespaces.length === 0 ? [] : undefined;
-    } else {
-      const includeAllowed = [...includeSet].filter(
-        (name) => !options.excludeTools.some((pattern) => matchesToolPattern(pattern, name)),
-      );
-      allowedTools = [...new Set([...parentAllowed, ...includeAllowed])];
-    }
-
-    const excludedSet = new Set([...options.excludeTools, ...extraExcludes]);
-    const parentFiltersMcp =
-      parentAllowed !== undefined &&
-      (parentAllowed.length === 0 || parentAllowed.some((entry) => entry.startsWith("mcp__")));
-    const parentBlocksAllMcp =
-      parentFiltersMcp &&
-      !parentAllowed.some(
-        (entry) =>
-          !excludedSet.has(entry) &&
-          (entry.includes("*") || entry.startsWith("mcp__") || MCP_RESOURCE_TOOLS.has(entry)),
-      );
-    mcpDisabledBySelection = parentBlocksAllMcp || (mcpTools.size === 0 && !reachesOtherTools);
+    for (const name of MANAGEMENT_TOOLS) excludeTools.add(name);
+    for (const name of excluded) excludeTools.add(name);
+    for (const { name } of allTools) if (!selected.has(name)) excludeTools.add(name);
+    if (options.allowedTools) allowedTools = [...new Set([...options.allowedTools, ...included])];
+    else if (!selected.size && !allPendingNamespaces.length) allowedTools = [];
   }
 
-  const excludeTools = [...new Set([...options.excludeTools, ...extraExcludes])];
-  const disableMcp = !options.noMcp && mcpDisabledBySelection;
+  const disableMcp =
+    !options.noMcp &&
+    (replace
+      ? !mcpTools.size
+      : (!mcpTools.size && !reachesOtherTools) ||
+        excludesAllMcp(options.allowedTools, excludeTools));
   if (disableMcp || options.noMcp) {
     extensions.delete("builtin:mcp");
   } else if (
@@ -307,7 +243,7 @@ export function environment(
 
   const cliFlags = [
     ...options.flags,
-    ...(excludeTools.length > 0 ? ["--exclude-tools", excludeTools.join(",")] : []),
+    ...(excludeTools.size ? ["--exclude-tools", [...excludeTools].join(",")] : []),
     ...(disableMcp ? ["--no-mcp"] : []),
   ];
 
@@ -321,7 +257,7 @@ export function environment(
     ...(thinking !== undefined ? { thinking } : {}),
     trusted: ctx.isProjectTrusted(),
     extensions: [...extensions],
-    activeTools,
+    activeTools: [...active],
     requiredTools,
     ...(allowedTools !== undefined ? { allowedTools } : {}),
     cliFlags,
@@ -480,6 +416,30 @@ export default function subagents(pi: ExtensionAPI) {
     return tasks;
   }
 
+  async function prepareLaunch(
+    ctx: ExtensionToolContext,
+    task: string,
+    rawRole: string | undefined,
+    signal: AbortSignal | undefined,
+    managed?: ManagedSpawnRequest,
+  ) {
+    assertPersistentHostMode(ctx);
+    if (process.platform === "win32") {
+      throw new Error("Subagent process-tree cleanup currently requires Linux or macOS.");
+    }
+    if (signal?.aborted) throw new Error("Subagent startup cancelled.");
+    const config = await loadConfig();
+    const taskTable = ensureTasks();
+    const role = resolveRole(config, rawRole);
+    const launch: Launch = {
+      ...environment(pi, ctx, task, role, managed && { ...managed, managed: true }),
+      maxRequests: role?.config.maxRequests ?? config.maxRequests,
+      deadlineMs: Math.round((role?.config.deadlineSeconds ?? config.deadlineSeconds) * 1000),
+      ...(managed?.env ? { env: managed.env } : {}),
+    };
+    return { launch, taskTable, maxConcurrent: config.maxConcurrent };
+  }
+
   const hostBridge = {
     getRolesPrompt,
     async spawn(
@@ -487,35 +447,17 @@ export default function subagents(pi: ExtensionAPI) {
       ctx: ExtensionToolContext,
       signal?: AbortSignal,
     ): Promise<ManagedChildHandle> {
-      assertPersistentHostMode(ctx);
-      if (process.platform === "win32") {
-        throw new Error("Subagent process-tree cleanup currently requires Linux or macOS.");
-      }
-      if (signal?.aborted) throw new Error("Subagent startup cancelled.");
-
-      const config = await loadConfig();
-      const taskTable = ensureTasks();
-      const role = resolveRole(config, req.role);
-      const launch: Launch = {
-        ...environment(pi, ctx, req.task, role, {
-          managed: true,
-          ...(req.extraExtensions ? { extraExtensions: req.extraExtensions } : {}),
-          ...(req.includeTools ? { includeTools: req.includeTools } : {}),
-          ...(req.omitTools ? { omitTools: req.omitTools } : {}),
-        }),
-        maxRequests: role?.config.maxRequests ?? config.maxRequests,
-        deadlineMs: Math.round((role?.config.deadlineSeconds ?? config.deadlineSeconds) * 1000),
-        ...(req.env ? { env: req.env } : {}),
-      };
-
+      const { launch, taskTable, maxConcurrent } = await prepareLaunch(
+        ctx,
+        req.task,
+        req.role,
+        signal,
+        req,
+      );
       return taskTable.spawnManaged(launch, {
-        maxConcurrent: config.maxConcurrent,
+        ...req,
+        maxConcurrent,
         ...(signal ? { signal } : {}),
-        ...(req.usageKind ? { usageKind: req.usageKind } : {}),
-        ...(req.usageNote ? { usageNote: req.usageNote } : {}),
-        ...(req.onIdle ? { onIdle: req.onIdle } : {}),
-        ...(req.onExit ? { onExit: req.onExit } : {}),
-        ...(req.onExtensionCall ? { onExtensionCall: req.onExtensionCall } : {}),
       });
     },
   };
@@ -560,7 +502,7 @@ export default function subagents(pi: ExtensionAPI) {
           const header = child.role
             ? `${child.id}  ${child.role}  running  ${formatDuration(now - child.startedAt)}`
             : `${child.id}  running  ${formatDuration(now - child.startedAt)}`;
-          const body = sanitizeDisplayText(bounded(child.task.trim(), 512))
+          const body = sanitizeDisplayText(boundedUtf8(child.task.trim(), 512))
             .split("\n")
             .map((line) => `  ${line}`)
             .join("\n");
@@ -635,24 +577,12 @@ export default function subagents(pi: ExtensionAPI) {
     renderCall: renderSubagentCall,
     renderResult: renderSubagentResult,
     async execute(_id, { task, role: rawRole }, signal, _update, ctx) {
-      assertPersistentHostMode(ctx);
-      if (process.platform === "win32")
-        throw new Error("Subagent process-tree cleanup currently requires Linux or macOS.");
-      const config = await loadConfig();
-      const taskTable = ensureTasks();
-      const role = resolveRole(config, rawRole);
-      const maxRequests = role?.config.maxRequests ?? config.maxRequests;
-      const deadlineSeconds = role?.config.deadlineSeconds ?? config.deadlineSeconds;
-      const launch: Launch = {
-        ...environment(pi, ctx, task, role),
-        maxRequests,
-        deadlineMs: Math.round(deadlineSeconds * 1000),
-      };
-      const id = await taskTable.launch(launch, signal, config.maxConcurrent);
-      const started = role
-        ? `Started subagent ${id} (role: ${role.name}).`
+      const { launch, taskTable, maxConcurrent } = await prepareLaunch(ctx, task, rawRole, signal);
+      const id = await taskTable.launch(launch, signal, maxConcurrent);
+      const started = launch.role
+        ? `Started subagent ${id} (role: ${launch.role}).`
         : `Started subagent ${id}.`;
-      const structured = role ? { id, role: role.name } : { id };
+      const structured = launch.role ? { id, role: launch.role } : { id };
       return {
         content: [{ type: "text", text: started }],
         details: { ...structured, task },
@@ -684,13 +614,7 @@ export default function subagents(pi: ExtensionAPI) {
           },
         ],
         details: cancelled,
-        structuredContent: {
-          id: cancelled.id,
-          status: cancelled.status,
-          report: cancelled.report,
-          requests: cancelled.requests,
-          tokens: cancelled.tokens,
-        },
+        structuredContent: { ...cancelled },
       };
     },
   });
@@ -711,14 +635,7 @@ export default function subagents(pi: ExtensionAPI) {
       return {
         content: [{ type: "text", text: formatAgentList(agents) }],
         details: { agents },
-        structuredContent: {
-          agents: agents.map(({ id, role, elapsedMs, task }) => ({
-            id,
-            ...(role !== undefined ? { role } : {}),
-            elapsedMs,
-            task,
-          })),
-        },
+        structuredContent: { agents },
       };
     },
   });

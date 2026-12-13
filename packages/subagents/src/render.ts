@@ -21,7 +21,32 @@ import {
 
 export type WaitDetails = WaitOutcome & { ids?: string[] };
 
-type RenderContext = Parameters<NonNullable<ToolDefinition["renderResult"]>>[3];
+type RenderContext = Pick<
+  Parameters<NonNullable<ToolDefinition["renderResult"]>>[3],
+  "durationMs" | "isError" | "keyHint"
+>;
+
+function markdownResult(
+  summary: string,
+  body: string | undefined,
+  expanded: boolean,
+  theme: Theme,
+  context: RenderContext,
+) {
+  const metadata = [
+    sanitizeDisplayText(summary),
+    ...durationPart(context.durationMs),
+    context.keyHint("app.tools.expand", expanded ? "to collapse" : "to expand"),
+  ];
+  const view = new Container();
+  view.addChild(new Text(theme.fg("dim", metadata.join(" · ")), 0, 0));
+  const text = expanded && body && sanitizeDisplayText(body).trim();
+  if (text) {
+    view.addChild(new Spacer(1));
+    view.addChild(new Markdown(text, 0, 0, getMarkdownTheme()));
+  }
+  return view;
+}
 
 export function renderSubagentCall(
   args: Partial<{ task: string; role: string }> | undefined,
@@ -44,19 +69,13 @@ export function renderSubagentResult(
 ) {
   if (context.isError) return errorText(result, theme);
   const { id, task } = result.details;
-  const taskText = task ? sanitizeDisplayText(task).trim() : "";
-  const metadata = [
-    expanded ? `Started ${id}` : `Started ${id.slice(0, 8)}`,
-    ...durationPart(context.durationMs),
-    context.keyHint("app.tools.expand", expanded ? "to collapse" : "to expand"),
-  ];
-  const view = new Container();
-  view.addChild(new Text(theme.fg("dim", metadata.join(" · ")), 0, 0));
-  if (expanded && taskText) {
-    view.addChild(new Spacer(1));
-    view.addChild(new Markdown(taskText, 0, 0, getMarkdownTheme()));
-  }
-  return view;
+  return markdownResult(
+    `Started ${expanded ? id : id.slice(0, 8)}`,
+    task,
+    expanded,
+    theme,
+    context,
+  );
 }
 
 export function renderCancelCall(args: Partial<{ id: string }> | undefined, theme: Theme) {
@@ -76,23 +95,14 @@ export function renderCancelResult(
 ) {
   if (context.isError) return errorText(result, theme);
   const { details } = result;
-  const report = sanitizeDisplayText(details.report).trim();
   const requestLabel = details.requests === 1 ? "1 request" : `${details.requests} requests`;
-  const metadata = [
+  const summary = [
     ...(expanded ? [details.id] : []),
     statusPhrase(details.status),
     requestLabel,
     `${details.tokens} tokens`,
-    ...durationPart(context.durationMs),
-    context.keyHint("app.tools.expand", expanded ? "to collapse" : "to expand"),
-  ];
-  const view = new Container();
-  view.addChild(new Text(theme.fg("dim", metadata.join(" · ")), 0, 0));
-  if (expanded && report) {
-    view.addChild(new Spacer(1));
-    view.addChild(new Markdown(report, 0, 0, getMarkdownTheme()));
-  }
-  return view;
+  ].join(" · ");
+  return markdownResult(summary, details.report, expanded, theme, context);
 }
 
 export function renderListCall(_args: unknown, theme: Theme) {
@@ -148,19 +158,8 @@ export function renderSendResult(
 ) {
   if (context.isError) return errorText(result, theme);
   const { to, message } = result.details;
-  const messageText = message ? sanitizeDisplayText(message).trim() : "";
-  const metadata = [
-    expanded ? `${MAIN_AGENT_ID} → ${to} · queued` : `Queued for ${to.slice(0, 8)}`,
-    ...durationPart(context.durationMs),
-    context.keyHint("app.tools.expand", expanded ? "to collapse" : "to expand"),
-  ];
-  const view = new Container();
-  view.addChild(new Text(theme.fg("dim", metadata.join(" · ")), 0, 0));
-  if (expanded && messageText) {
-    view.addChild(new Spacer(1));
-    view.addChild(new Markdown(messageText, 0, 0, getMarkdownTheme()));
-  }
-  return view;
+  const summary = expanded ? `${MAIN_AGENT_ID} → ${to} · queued` : `Queued for ${to.slice(0, 8)}`;
+  return markdownResult(summary, message, expanded, theme, context);
 }
 
 export function renderWaitCall(

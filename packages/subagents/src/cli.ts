@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { parseArgs } from "@earendil-works/pi-coding-agent";
+import { isToolModifier } from "./config.ts";
 
 export const MCP_RESOURCE_TOOLS = new Set([
   "list_mcp_resources",
@@ -8,20 +9,18 @@ export const MCP_RESOURCE_TOOLS = new Set([
   "read_mcp_resource",
 ]);
 
-function isToolModifierEntry(entry: string): boolean {
-  return entry.startsWith("+") || entry.startsWith("-");
-}
-
-function applyToolModifiers(base: readonly string[], entries: readonly string[]): string[] {
-  const tools = [...base];
-  for (const entry of entries) {
-    if (!isToolModifierEntry(entry)) continue;
+// Pi's plain --tools bounds registration. Modifiers affect only the initial
+// selection, except with --no-tools where registration starts empty too.
+function registrationAllowlist(tools: string[] | undefined, noTools = false) {
+  if (!tools?.some(isToolModifier)) return tools ?? (noTools ? [] : undefined);
+  if (!noTools) return undefined;
+  const allowed = new Set<string>();
+  for (const entry of tools) {
     const name = entry.slice(1);
-    const index = tools.indexOf(name);
-    if (entry.startsWith("+") && index === -1 && name) tools.push(name);
-    else if (entry.startsWith("-") && index !== -1) tools.splice(index, 1);
+    if (entry.startsWith("+") && name) allowed.add(name);
+    else if (entry.startsWith("-")) allowed.delete(name);
   }
-  return tools;
+  return [...allowed];
 }
 
 function stripAgentDirArgs(argv: readonly string[]): string[] {
@@ -71,19 +70,7 @@ export function parentOptions(argv: string[], cwd: string) {
     flags.push("--system-prompt", promptInput(args.systemPrompt));
   for (const value of args.appendSystemPrompt ?? [])
     flags.push("--append-system-prompt", promptInput(value));
-  // Mirror Pi's `sdk.js` registration allowlist derivation: plain `--tools` or `--no-tools`
-  // bounds registration (`allowedToolNames`), whereas `+name`/`-name` without `--no-tools`
-  // only adjusts initial active tools.
-  const toolModifiers = args.tools?.some(isToolModifierEntry) ? args.tools : undefined;
-  const allowedTools = toolModifiers
-    ? args.noTools
-      ? applyToolModifiers([], toolModifiers)
-      : undefined
-    : args.tools
-      ? [...args.tools]
-      : args.noTools
-        ? []
-        : undefined;
+  const allowedTools = registrationAllowlist(args.tools, args.noTools);
   // Let Pi interpret ALL extension source formats. Resolving arbitrary tokens as
   // filesystem paths corrupts npm:, Git URLs, and shorthand package sources.
   return {

@@ -13,6 +13,12 @@ import {
 } from "./nightly-pack.ts";
 
 const sha = "0123456789abcdef0123456789abcdef01234567";
+const packEntry = (paths: string[], filename = "fixture.tgz") => ({
+  filename,
+  files: paths.map((path) => ({ path })),
+});
+const packJson = (paths: string[], filename?: string) =>
+  JSON.stringify([packEntry(paths, filename)]);
 
 async function fixture(t: TestContext, files = ["index.ts", "src", "README.md"]) {
   const root = await mkdtemp(join(tmpdir(), "pi-nightly-test-"));
@@ -25,12 +31,8 @@ async function fixture(t: TestContext, files = ["index.ts", "src", "README.md"])
     private: true,
     type: "module",
     files,
-    dependencies: {
-      "@rchardx/pi-example": "0.1.0",
-      "external-dep": "1.2.3",
-    },
+    dependencies: { "@rchardx/pi-example": "0.1.0", "external-dep": "1.2.3" },
     pi: { extensions: ["./index.ts"] },
-    // npm pack must not run package lifecycle scripts.
     scripts: { prepack: "node -e 'process.exit(99)'" },
   };
   const original = `${JSON.stringify(manifest, null, 2)}\n`;
@@ -62,84 +64,73 @@ test("asset filenames stay fixed across versions and reject unexpected package n
   assert.throws(() => assetName("@other/pi-ask"), /Unexpected workspace/u);
 });
 
-test("pack inspection rejects missing runtime files and accidental private files", () => {
-  const files = ["index.ts", "src/runtime.ts", "package.json", "README.md", "LICENSE"];
-  const output = (paths: string[], filename = "fixture.tgz") =>
-    JSON.stringify([{ filename, files: paths.map((path) => ({ path })) }]);
-  const keyedOutput = (paths: string[], filename = "fixture.tgz") =>
+const extFiles = ["index.ts", "src/runtime.ts", "package.json", "README.md", "LICENSE"];
+const skillFiles = ["skills/review-and-resolve/SKILL.md", "package.json", "README.md", "LICENSE"];
+const skillManifest = { pi: { skills: ["./skills"] } };
+
+test("pack inspection requires a single safe tarball in either npm format", () => {
+  const keyed = { "@rchardx/pi-example": packEntry(extFiles) };
+  assert.equal(inspectPack(JSON.stringify(keyed)), "fixture.tgz");
+  assert.throws(() => inspectPack(packJson(extFiles, "../escape.tgz")), /filename/u);
+  for (const bad of [
+    "[]",
+    "{}",
     JSON.stringify({
-      "@rchardx/pi-example": { filename, files: paths.map((path) => ({ path })) },
-    });
-  assert.equal(inspectPack(output(files)), "fixture.tgz");
-  assert.equal(inspectPack(keyedOutput(files)), "fixture.tgz");
-  for (const extra of [
-    ".env",
-    "test/a.test.ts",
-    "src/.secret.ts",
-    "src/../config.ts",
-    "src/key.json",
+      "@rchardx/pi-a": { filename: "a.tgz", files: [] },
+      "@rchardx/pi-b": { filename: "b.tgz", files: [] },
+    }),
   ]) {
-    assert.throws(() => inspectPack(output([...files, extra])), /Unexpected tarball file/u);
+    assert.throws(() => inspectPack(bad), /one npm tarball/u);
   }
-  for (const required of files) {
-    assert.throws(() => inspectPack(output(files.filter((file) => file !== required))), /missing/u);
-  }
-  assert.throws(() => inspectPack(output(files, "../escape.tgz")), /filename/u);
-  assert.throws(() => inspectPack("[]"), /one npm tarball/u);
-  assert.throws(() => inspectPack("{}"), /one npm tarball/u);
-  assert.throws(
-    () =>
-      inspectPack(
-        JSON.stringify({
-          "@rchardx/pi-a": { filename: "a.tgz", files: [] },
-          "@rchardx/pi-b": { filename: "b.tgz", files: [] },
-        }),
-      ),
-    /one npm tarball/u,
-  );
 });
 
-test("pack inspection accepts skill-only packages and rejects invalid skill paths or manifests", () => {
-  const skillManifest = { pi: { skills: ["./skills"] } };
-  const files = ["skills/review-and-resolve/SKILL.md", "package.json", "README.md", "LICENSE"];
-  const output = (paths: string[], filename = "skills.tgz") =>
-    JSON.stringify([{ filename, files: paths.map((path) => ({ path })) }]);
-  assert.equal(inspectPack(output(files), skillManifest), "skills.tgz");
+for (const { kind, files, manifest, forbidden } of [
+  {
+    kind: "extension",
+    files: extFiles,
+    manifest: undefined,
+    forbidden: ["src/.secret.ts", "src/../config.ts", "src/key.json"],
+  },
+  {
+    kind: "skill",
+    files: skillFiles,
+    manifest: skillManifest,
+    forbidden: ["skills/BadName/SKILL.md", "skills/review-and-resolve/extra.txt", "index.ts"],
+  },
+]) {
+  test(`pack inspection enforces the ${kind} file allowlist and required files`, () => {
+    const inspect = (paths: string[]) => inspectPack(packJson(paths), manifest);
+    assert.equal(inspect(files), "fixture.tgz");
+    for (const extra of [".env", "test/a.test.ts", ...forbidden]) {
+      assert.throws(() => inspect([...files, extra]), /Unexpected tarball file/u);
+    }
+    for (const required of files) {
+      assert.throws(() => inspect(files.filter((path) => path !== required)), /missing/u);
+    }
+  });
+}
+
+test("skill packs support multiple skills but never mixed extension manifests", () => {
   assert.equal(
-    inspectPack(output([...files, "skills/talk-through/SKILL.md"]), skillManifest),
-    "skills.tgz",
+    inspectPack(packJson([...skillFiles, "skills/talk-through/SKILL.md"]), skillManifest),
+    "fixture.tgz",
   );
-  for (const extra of [
-    ".env",
-    "test/skills.test.ts",
-    "skills/BadName/SKILL.md",
-    "skills/review-and-resolve/extra.txt",
-    "index.ts",
-  ]) {
-    assert.throws(
-      () => inspectPack(output([...files, extra]), skillManifest),
-      /Unexpected tarball file/u,
-    );
-  }
-  for (const required of files) {
-    assert.throws(
-      () => inspectPack(output(files.filter((file) => file !== required)), skillManifest),
-      /missing/u,
-    );
-  }
-  assert.throws(() => inspectPack(output(files), {}), /missing pi configuration/u);
+  assert.throws(() => inspectPack(packJson(skillFiles), {}), /missing pi configuration/u);
   assert.throws(
-    () => inspectPack(output(files), { pi: { extensions: ["./index.ts"], skills: ["./skills"] } }),
+    () =>
+      inspectPack(packJson(skillFiles), {
+        pi: { extensions: ["./index.ts"], skills: ["./skills"] },
+      }),
     /either pi\.extensions or pi\.skills/u,
   );
 });
 
-test("real npm pack changes only the staged version and retains private package metadata", async (t) => {
-  const { root, directory, original, destination } = await fixture(t);
-  await packNightly(root, destination, "42", sha);
-  assert.deepEqual(await readdir(destination), ["pi-example-nightly.tgz"]);
-  assert.equal(await readFile(join(directory, "package.json"), "utf8"), original);
-  const archive = join(destination, "pi-example-nightly.tgz");
+test("real npm pack changes only staged versions and retains private package metadata", async (t) => {
+  const ok = await fixture(t);
+  await packNightly(ok.root, ok.destination, "42", sha);
+  assert.deepEqual(await readdir(ok.destination), ["pi-example-nightly.tgz"]);
+  assert.equal(await readFile(join(ok.directory, "package.json"), "utf8"), ok.original);
+  const archive = join(ok.destination, "pi-example-nightly.tgz");
   const packed = JSON.parse(
     execFileSync("tar", ["-xOf", archive, "package/package.json"], { encoding: "utf8" }),
   );
@@ -156,28 +147,30 @@ test("real npm pack changes only the staged version and retains private package 
   );
 });
 
-test("invalid versions and nonempty destinations fail before packing", async (t) => {
-  const { root, destination } = await fixture(t);
-  await assert.rejects(packNightly(root, destination, "0", sha), /run number/u);
-  await assert.rejects(readdir(destination), { code: "ENOENT" });
-  await mkdir(destination);
-  await writeFile(join(destination, "keep.txt"), "existing archive");
-  await assert.rejects(packNightly(root, destination, "42", sha), /must be empty/u);
-  assert.equal(await readFile(join(destination, "keep.txt"), "utf8"), "existing archive");
+test("invalid inputs cannot create or overwrite a destination", async (t) => {
+  const guarded = await fixture(t);
+  await assert.rejects(packNightly(guarded.root, guarded.destination, "0", sha), /run number/u);
+  await assert.rejects(readdir(guarded.destination), { code: "ENOENT" });
+  await mkdir(guarded.destination);
+  await writeFile(join(guarded.destination, "keep.txt"), "existing archive");
+  await assert.rejects(packNightly(guarded.root, guarded.destination, "42", sha), /must be empty/u);
+  assert.equal(await readFile(join(guarded.destination, "keep.txt"), "utf8"), "existing archive");
 });
 
-test("pack rejects unexpected files without changing the source package", async (t) => {
-  const { root, directory, original, destination } = await fixture(t, ["*"]);
-  await writeFile(join(directory, "credentials.json"), "not-a-real-secret");
-  await assert.rejects(packNightly(root, destination, "42", sha), /Unexpected tarball file/u);
-  assert.equal(await readFile(join(directory, "package.json"), "utf8"), original);
+test("private files fail packaging without modifying sources", async (t) => {
+  const leaked = await fixture(t, ["*"]);
+  await writeFile(join(leaked.directory, "credentials.json"), "not-a-real-secret");
+  await assert.rejects(
+    packNightly(leaked.root, leaked.destination, "42", sha),
+    /Unexpected tarball file/u,
+  );
+  assert.equal(await readFile(join(leaked.directory, "package.json"), "utf8"), leaked.original);
 });
 
-test("workspace discovery requires private named packages", async (t) => {
+test("package discovery requires private workspaces", async (t) => {
   const { root, directory } = await fixture(t);
-  const packages = await loadPackages(root);
   assert.deepEqual(
-    packages.map((pkg) => pkg.name),
+    (await loadPackages(root)).map((pkg) => pkg.name),
     ["@rchardx/pi-example"],
   );
   await writeFile(

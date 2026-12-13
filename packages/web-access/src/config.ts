@@ -133,29 +133,33 @@ function parseDeepSeekEntry(capability: Capability, value: unknown): DeepSeekCon
   return {};
 }
 
-function parseExaSearchEntry(value: unknown): ExaSearchConfig {
+function parseSearchProviderEntry<M extends string>(
+  provider: "exa" | "parallel",
+  modes: readonly M[],
+  value: unknown,
+): { readonly mode?: M; readonly maxAgeHours?: number } {
   if (!isPlainObject(value)) {
-    throw new Error("search.providers.exa must be a JSON object.");
+    throw new Error(`search.providers.${provider} must be a JSON object.`);
   }
   for (const key of Object.keys(value)) {
     if (!SEARCH_PROVIDER_FIELDS.has(key)) {
       throw new Error(
-        "Unknown field in search.providers.exa: only mode and maxAgeHours are supported.",
+        `Unknown field in search.providers.${provider}: only mode and maxAgeHours are supported.`,
       );
     }
   }
-  let mode: ExaSearchMode | undefined;
+  let mode: M | undefined;
   if ("mode" in value) {
-    mode = supportedExaMode(value.mode);
+    mode = modes.find((candidate) => candidate === value.mode);
     if (!mode) {
-      throw new Error(`search.providers.exa.mode must be one of ${EXA_SEARCH_MODES.join(", ")}.`);
+      throw new Error(`search.providers.${provider}.mode must be one of ${modes.join(", ")}.`);
     }
   }
-  let maxAgeHours: number | undefined;
-  if ("maxAgeHours" in value) {
-    maxAgeHours = parseMaxAgeHours("search.providers.exa.maxAgeHours", value.maxAgeHours);
-  }
-  if (mode === "lite" && maxAgeHours !== undefined) {
+  const maxAgeHours =
+    "maxAgeHours" in value
+      ? parseMaxAgeHours(`search.providers.${provider}.maxAgeHours`, value.maxAgeHours)
+      : undefined;
+  if (provider === "exa" && mode === "lite" && maxAgeHours !== undefined) {
     throw new Error(
       'search.providers.exa cannot combine mode "lite" with maxAgeHours; "lite" uses cached content only.',
     );
@@ -166,63 +170,27 @@ function parseExaSearchEntry(value: unknown): ExaSearchConfig {
   };
 }
 
-function parseExaFetchEntry(value: unknown): ExaFetchConfig {
+function parseFetchProviderEntry(
+  provider: "exa" | "parallel",
+  value: unknown,
+): { readonly maxAgeHours?: number } {
   if (!isPlainObject(value)) {
-    throw new Error("fetch.providers.exa must be a JSON object.");
+    throw new Error(`fetch.providers.${provider} must be a JSON object.`);
   }
   for (const key of Object.keys(value)) {
     if (!FETCH_PROVIDER_FIELDS.has(key)) {
-      throw new Error("Unknown field in fetch.providers.exa: only maxAgeHours is supported.");
+      throw new Error(
+        `Unknown field in fetch.providers.${provider}: only maxAgeHours is supported.`,
+      );
     }
   }
   if (!("maxAgeHours" in value)) return {};
   return {
-    maxAgeHours: parseMaxAgeHours("fetch.providers.exa.maxAgeHours", value.maxAgeHours),
-  };
-}
-
-function parseParallelSearchEntry(value: unknown): ParallelSearchConfig {
-  if (!isPlainObject(value)) {
-    throw new Error("search.providers.parallel must be a JSON object.");
-  }
-  for (const key of Object.keys(value)) {
-    if (!SEARCH_PROVIDER_FIELDS.has(key)) {
-      throw new Error(
-        "Unknown field in search.providers.parallel: only mode and maxAgeHours are supported.",
-      );
-    }
-  }
-  let mode: ParallelSearchMode | undefined;
-  if ("mode" in value) {
-    mode = supportedParallelMode(value.mode);
-    if (!mode) {
-      throw new Error(
-        `search.providers.parallel.mode must be one of ${PARALLEL_SEARCH_MODES.join(", ")}.`,
-      );
-    }
-  }
-  let maxAgeHours: number | undefined;
-  if ("maxAgeHours" in value) {
-    maxAgeHours = parseMaxAgeHours("search.providers.parallel.maxAgeHours", value.maxAgeHours);
-  }
-  return {
-    ...(mode !== undefined ? { mode } : {}),
-    ...(maxAgeHours !== undefined ? { maxAgeHours } : {}),
-  };
-}
-
-function parseParallelFetchEntry(value: unknown): ParallelFetchConfig {
-  if (!isPlainObject(value)) {
-    throw new Error("fetch.providers.parallel must be a JSON object.");
-  }
-  for (const key of Object.keys(value)) {
-    if (!FETCH_PROVIDER_FIELDS.has(key)) {
-      throw new Error("Unknown field in fetch.providers.parallel: only maxAgeHours is supported.");
-    }
-  }
-  if (!("maxAgeHours" in value)) return {};
-  return {
-    maxAgeHours: parseMaxAgeHours("fetch.providers.parallel.maxAgeHours", value.maxAgeHours, 0),
+    maxAgeHours: parseMaxAgeHours(
+      `fetch.providers.${provider}.maxAgeHours`,
+      value.maxAgeHours,
+      provider === "parallel" ? 0 : MIN_MAX_AGE_HOURS,
+    ),
   };
 }
 
@@ -303,9 +271,9 @@ function parseSearchCapability(value: unknown): SearchCapabilityConfig {
     if (provider === "deepseek") {
       providers.deepseek = parseDeepSeekEntry("search", entry);
     } else if (provider === "exa") {
-      providers.exa = parseExaSearchEntry(entry);
+      providers.exa = parseSearchProviderEntry(provider, EXA_SEARCH_MODES, entry);
     } else {
-      providers.parallel = parseParallelSearchEntry(entry);
+      providers.parallel = parseSearchProviderEntry(provider, PARALLEL_SEARCH_MODES, entry);
     }
   }
   const defaultProvider = parseDefaultProvider(
@@ -329,10 +297,8 @@ function parseFetchCapability(value: unknown): FetchCapabilityConfig {
     }
     if (provider === "deepseek") {
       providers.deepseek = parseDeepSeekEntry("fetch", entry);
-    } else if (provider === "exa") {
-      providers.exa = parseExaFetchEntry(entry);
     } else {
-      providers.parallel = parseParallelFetchEntry(entry);
+      providers[provider] = parseFetchProviderEntry(provider, entry);
     }
   }
   const defaultProvider = parseDefaultProvider(

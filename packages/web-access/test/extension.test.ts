@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { createServer, type RequestListener } from "node:http";
+import { createServer, type RequestListener, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
@@ -12,7 +12,6 @@ import {
   createCodemodeExtension,
   type ExtensionContext,
   type ExtensionFactory,
-  type ExtensionToolContext,
   ModelRuntime,
   SessionManager,
   SettingsManager,
@@ -46,14 +45,23 @@ async function startHttpFixture(t: TestContext, handler: RequestListener) {
   return address.port;
 }
 
-function toToolContext(ctx: ExtensionContext): ExtensionToolContext {
-  return {
-    ...ctx,
-    tools: [],
-    executeTool: async () => {
-      throw new Error("Nested tool execution unused in direct tool harness");
-    },
-  };
+function writeSseTurn(
+  reply: ServerResponse,
+  id: string,
+  delta: Record<string, unknown>,
+  finishReason: "tool_calls" | "stop",
+) {
+  reply.writeHead(200, { "content-type": "text/event-stream" });
+  reply.end(
+    `data: ${JSON.stringify({ id, object: "chat.completion.chunk", choices: [{ index: 0, delta, finish_reason: null }] })}\n\n` +
+      `data: ${JSON.stringify({
+        id,
+        object: "chat.completion.chunk",
+        choices: [{ index: 0, delta: {}, finish_reason: finishReason }],
+        usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
+      })}\n\n` +
+      "data: [DONE]\n\n",
+  );
 }
 
 async function loadSession(
@@ -65,13 +73,10 @@ async function loadSession(
     tools?: string[];
   } = {},
 ) {
-  const previous = new Map<string, string | undefined>(
-    ENV_KEYS.map((key) => [key, process.env[key]]),
-  );
+  const previous = new Map(ENV_KEYS.map((key) => [key, process.env[key]]));
   delete process.env.DEEPSEEK_API_KEY;
   delete process.env.EXA_API_KEY;
   delete process.env.PARALLEL_API_KEY;
-
   t.mock.method(globalThis, "fetch", async () => {
     throw new Error("Unexpected network call");
   });
@@ -82,9 +87,8 @@ async function loadSession(
   process.env.PI_OFFLINE = "1";
   process.env.PI_CODING_AGENT_DIR = directory;
 
-  if (options.config !== undefined) {
+  if (options.config !== undefined)
     await writeFile(join(directory, "web-access.json"), options.config);
-  }
   const modelsPath = options.modelsConfig ? join(directory, "models.json") : null;
   if (modelsPath) await writeFile(modelsPath, JSON.stringify(options.modelsConfig));
 
@@ -129,11 +133,7 @@ async function loadSession(
       });
       return { ...created, services, diagnostics: services.diagnostics };
     },
-    {
-      cwd: directory,
-      agentDir: directory,
-      sessionManager: SessionManager.inMemory(directory),
-    },
+    { cwd: directory, agentDir: directory, sessionManager: SessionManager.inMemory(directory) },
   );
   t.after(async () => {
     await runtime.dispose();
@@ -157,19 +157,17 @@ async function loadSession(
     args: Record<string, unknown>,
   ) => {
     const definition = session.getToolDefinition(name);
-    assert.ok(definition, `Expected ${name} tool definition`);
-    assert.ok(boundCtx, "Expected bound ExtensionContext");
-    return definition.execute(id, args as never, undefined, undefined, toToolContext(boundCtx));
+    assert.ok(definition && boundCtx);
+    return definition.execute(id, args as never, undefined, undefined, {
+      ...boundCtx,
+      tools: [],
+      executeTool: async () => {
+        throw new Error("Nested tool execution unused");
+      },
+    });
   };
 
-  return {
-    runtime,
-    session,
-    directory,
-    modelRuntime: runtime.services.modelRuntime,
-    loader,
-    executeTool,
-  };
+  return { session, directory, modelRuntime: runtime.services.modelRuntime, loader, executeTool };
 }
 
 test("default visibility, independent search/fetch consent, live revocation, API key rotation, and malformed config reload", async (t) => {
@@ -178,7 +176,6 @@ test("default visibility, independent search/fetch consent, live revocation, API
   assert.equal(session.getActiveToolNames().includes("web_search"), false);
   assert.doesNotMatch(session.systemPrompt, /web_fetch|web_search|hosted provider/u);
 
-  // Malformed config blocks both tools from loading until fixed.
   await writeFile(join(directory, "web-access.json"), '{"search":false}');
   await session.reload();
   assert.equal(loader.getExtensions().errors.length, 1);
@@ -188,7 +185,6 @@ test("default visibility, independent search/fetch consent, live revocation, API
     false,
   );
 
-  // Enabling DeepSeek fetch activates only web_fetch and emits DeepSeek fetch guidelines.
   await writeFile(
     join(directory, "web-access.json"),
     JSON.stringify({ fetch: { providers: { deepseek: {} } } }),
@@ -201,7 +197,6 @@ test("default visibility, independent search/fetch consent, live revocation, API
     /Active fetch provider is DeepSeek \(omit objective and max_age_hours\)\./u,
   );
 
-  // Explicit tool selection cannot bypass missing capability consent, and live edits take effect per call.
   session.setActiveToolsByName(["web_fetch", "web_search"]);
 
   let expectedKey = "sdk-key-1";
@@ -246,19 +241,11 @@ test("DeepSeek, Exa, and Parallel expose active-provider prompt guidelines, igno
   const configFor = (defaultProvider: "deepseek" | "exa" | "parallel") =>
     JSON.stringify({
       search: {
-        providers: {
-          deepseek: {},
-          exa: { mode: "auto", maxAgeHours: 24 },
-          parallel: {},
-        },
+        providers: { deepseek: {}, exa: { mode: "auto", maxAgeHours: 24 }, parallel: {} },
         defaultProvider,
       },
       fetch: {
-        providers: {
-          deepseek: {},
-          exa: { maxAgeHours: 12 },
-          parallel: { maxAgeHours: 6 },
-        },
+        providers: { deepseek: {}, exa: { maxAgeHours: 12 }, parallel: { maxAgeHours: 6 } },
         defaultProvider,
       },
     });
@@ -281,14 +268,6 @@ test("DeepSeek, Exa, and Parallel expose active-provider prompt guidelines, igno
     prompt: async () => "stored-login-key-must-be-ignored",
     notify: () => {},
   });
-
-  const getSchemas = () => {
-    const tools = session.getAllTools();
-    const searchSchema = tools.find((tool) => tool.name === "web_search")?.outputSchema;
-    const fetchSchema = tools.find((tool) => tool.name === "web_fetch")?.outputSchema;
-    assert.ok(searchSchema && fetchSchema);
-    return { searchSchema, fetchSchema };
-  };
 
   const seenUrls: string[] = [];
   let failProvider: "deepseek" | "exa" | "parallel" | undefined;
@@ -391,14 +370,17 @@ test("DeepSeek, Exa, and Parallel expose active-provider prompt guidelines, igno
 
     await writeFile(join(directory, "web-access.json"), configFor(spec.provider));
     await session.reload();
-    if (spec.provider !== "deepseek") {
+    if (spec.provider !== "deepseek")
       assert.equal(modelRuntime.getProvider(spec.provider), undefined);
-    }
     assert.match(session.systemPrompt, spec.searchGuideline);
     assert.match(session.systemPrompt, spec.fetchGuideline);
     assert.doesNotMatch(session.systemPrompt, /web-access\.json/u);
 
-    const { searchSchema, fetchSchema } = getSchemas();
+    const tools = session.getAllTools();
+    const searchSchema = tools.find((tool) => tool.name === "web_search")?.outputSchema;
+    const fetchSchema = tools.find((tool) => tool.name === "web_fetch")?.outputSchema;
+    assert.ok(searchSchema && fetchSchema);
+
     seenUrls.length = 0;
     await assert.rejects(
       executeTool("web_search", `${spec.provider}-missing`, { query: "Node.js" }),
@@ -428,71 +410,40 @@ test("DeepSeek, Exa, and Parallel expose active-provider prompt guidelines, igno
 
 test("web_search and web_fetch expose structuredContent matching outputSchema to codemode scripts", async (t) => {
   let mockTurn = 0;
+  const code = `
+    const [searched, page] = await Promise.all([
+      tools.web_search({ query: "Node 26", need_content: true }),
+      tools.web_fetch({ url: "https://nodejs.org/en/blog" }),
+    ]);
+    return {
+      provider: searched.provider,
+      firstUrl: searched.results[0].url,
+      omitted: searched.omittedInvalidUrls,
+      pageTitle: page.title,
+      rawBody: page.content,
+    };
+  `;
   const llmPort = await startHttpFixture(t, (_req, reply) => {
-    const step = mockTurn++;
-    reply.writeHead(200, { "content-type": "text/event-stream" });
-    if (step === 0) {
-      const code = `
-        const [searched, page] = await Promise.all([
-          tools.web_search({ query: "Node 26", need_content: true }),
-          tools.web_fetch({ url: "https://nodejs.org/en/blog" }),
-        ]);
-        return {
-          provider: searched.provider,
-          firstUrl: searched.results[0].url,
-          omitted: searched.omittedInvalidUrls,
-          pageTitle: page.title,
-          rawBody: page.content,
-        };
-      `;
-      reply.end(
-        `data: ${JSON.stringify({
-          id: "cmpl_1",
-          object: "chat.completion.chunk",
-          choices: [
+    if (mockTurn++ === 0) {
+      writeSseTurn(
+        reply,
+        "cmpl_1",
+        {
+          role: "assistant",
+          tool_calls: [
             {
               index: 0,
-              delta: {
-                role: "assistant",
-                tool_calls: [
-                  {
-                    index: 0,
-                    id: "call_cm",
-                    type: "function",
-                    function: { name: "codemode", arguments: JSON.stringify({ code }) },
-                  },
-                ],
-              },
-              finish_reason: null,
+              id: "call_cm",
+              type: "function",
+              function: { name: "codemode", arguments: JSON.stringify({ code }) },
             },
           ],
-        })}\n\n` +
-          `data: ${JSON.stringify({
-            id: "cmpl_1",
-            object: "chat.completion.chunk",
-            choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }],
-            usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
-          })}\n\n` +
-          "data: [DONE]\n\n",
+        },
+        "tool_calls",
       );
       return;
     }
-    reply.end(
-      `data: ${JSON.stringify({
-        id: "cmpl_2",
-        object: "chat.completion.chunk",
-        choices: [
-          { index: 0, delta: { role: "assistant", content: "Done." }, finish_reason: null },
-        ],
-      })}\n\n` +
-        `data: ${JSON.stringify({
-          id: "cmpl_2",
-          object: "chat.completion.chunk",
-          choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
-          usage: { prompt_tokens: 10, completion_tokens: 2, total_tokens: 12 },
-        })}\n\n` +
-        "data: [DONE]\n\n",
-    );
+    writeSseTurn(reply, "cmpl_2", { role: "assistant", content: "Done." }, "stop");
   });
 
   const { session, modelRuntime } = await loadSession(t, {
@@ -526,9 +477,8 @@ test("web_search and web_fetch expose structuredContent matching outputSchema to
 
   process.env.DEEPSEEK_API_KEY = "cm-deepseek-key";
   t.mock.method(globalThis, "fetch", async (url: unknown, init?: RequestInit) => {
-    if (String(url).startsWith(`http://127.0.0.1:${llmPort}/`)) {
+    if (String(url).startsWith(`http://127.0.0.1:${llmPort}/`))
       return nativeFetch(String(url), init);
-    }
     if (url === "https://api.deepseek.com/v1/tools/search") {
       return Response.json({
         results: [

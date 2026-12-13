@@ -5,7 +5,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { getPackageDir } from "@earendil-works/pi-coding-agent";
 import {
-  bounded,
+  boundedUtf8,
   CHILD_ENV,
   type ChildConfig,
   DEADLINE_MS,
@@ -274,7 +274,7 @@ export function startChild(launch: Launch, options: RunnerOptions = {}): Executi
       case "startup_error":
         stop(
           "failed",
-          bounded(typeof message.error === "string" ? message.error : "Child startup failed."),
+          boundedUtf8(typeof message.error === "string" ? message.error : "Child startup failed."),
         );
         break;
       case "delivery_ack":
@@ -315,11 +315,11 @@ export function startChild(launch: Launch, options: RunnerOptions = {}): Executi
   // Drain JSON progress without storing transcripts. Reports use the IPC channel.
   child.stdout?.resume();
   child.stderr?.on("data", (chunk: Buffer) => {
-    stderr = bounded(stderr + chunk.toString("utf8"), 4096);
+    stderr = boundedUtf8(stderr + chunk.toString("utf8"), 4096);
   });
   child.stdin?.on("error", () => stop("failed", "Child input pipe closed."));
   child.on("error", (error) => {
-    reason ??= { status: "failed", report: bounded(error.message) };
+    reason ??= { status: "failed", report: boundedUtf8(error.message) };
   });
   child.on("exit", () => {
     exited = true;
@@ -337,7 +337,7 @@ export function startChild(launch: Launch, options: RunnerOptions = {}): Executi
     readyReject(
       new Error(
         reason?.report ??
-          bounded(
+          boundedUtf8(
             detail
               ? `Child exited before startup (exit ${code}).\n${detail}`
               : `Child exited before startup (exit ${code}).`,

@@ -55,16 +55,6 @@ export const THINKING_LEVELS = [
   "xhigh",
   "max",
 ] as const satisfies readonly ThinkingLevel[];
-const THINKING_LEVEL_CHECK: Record<ThinkingLevel, true> = {
-  off: true,
-  minimal: true,
-  low: true,
-  medium: true,
-  high: true,
-  xhigh: true,
-  max: true,
-};
-void THINKING_LEVEL_CHECK;
 
 export const STATUSES = ["completed", "failed", "cancelled", "timed_out", "limit_reached"] as const;
 export type Status = (typeof STATUSES)[number];
@@ -146,12 +136,12 @@ export interface MessageEnvelope {
   message: string;
 }
 
-export interface RunningAgent {
+export type RunningAgent = {
   id: string;
   role?: string;
   elapsedMs: number;
   task: string;
-}
+};
 
 export type DeliveryAck =
   | { accepted: true }
@@ -221,21 +211,6 @@ export function isProgress(value: unknown): value is Progress {
       (typeof value.partial === "string" &&
         value.partial.trim().length > 0 &&
         Buffer.byteLength(value.partial) <= MAX_PROGRESS_BYTES))
-  );
-}
-
-export function isMessageEnvelope(value: unknown): value is MessageEnvelope {
-  return (
-    record(value) &&
-    typeof value.id === "string" &&
-    value.id.length > 0 &&
-    typeof value.from === "string" &&
-    value.from.length > 0 &&
-    typeof value.to === "string" &&
-    value.to.length > 0 &&
-    typeof value.message === "string" &&
-    value.message.trim().length > 0 &&
-    Buffer.byteLength(value.message) <= MAX_MESSAGE_BYTES
   );
 }
 
@@ -315,18 +290,10 @@ export function boundedUtf8(
   return buffer.subarray(0, end).toString("utf8") + suffix;
 }
 
-export const bounded = boundedUtf8;
-
 export interface RootSessionUpdate {
   customType: string;
   content: string;
   details: unknown;
-}
-
-export interface RootDeliveryController {
-  wakeIdle(): void;
-  takeForRunStart(): (RootSessionUpdate & { display: true }) | undefined;
-  close(): void;
 }
 
 /**
@@ -343,7 +310,7 @@ export function installRootDelivery(
     takeRunStartUpdate?: () => RootSessionUpdate | undefined;
     drainBoundaryUpdates: () => readonly RootSessionUpdate[];
   },
-): RootDeliveryController {
+) {
   let closed = false;
   let wakeRequested = false;
 
@@ -362,11 +329,7 @@ export function installRootDelivery(
     return {
       entries: [
         ...event.entries,
-        ...updates.map((update) => ({
-          type: "custom_message" as const,
-          ...update,
-          display: true,
-        })),
+        ...updates.map((update) => ({ type: "custom_message" as const, ...update, display: true })),
       ],
       continue: true,
     };
@@ -391,7 +354,7 @@ export function installRootDelivery(
       wakeRequested = false;
       if (closed) return undefined;
       const update = (options.takeRunStartUpdate ?? options.takeWakeUpdate)();
-      return update ? { ...update, display: true } : undefined;
+      return update ? { ...update, display: true as const } : undefined;
     },
     close() {
       closed = true;
@@ -401,8 +364,8 @@ export function installRootDelivery(
 
 /** With progress, each part has its own allowance, so a long error cannot crowd it out. */
 export function formatIncompleteReport(headline: string, partial?: string): string {
-  if (!partial) return bounded(headline);
-  return `${bounded(headline, MAX_HEADLINE_BYTES)}\n\n${bounded(partial, MAX_PROGRESS_BYTES)}`;
+  if (!partial) return boundedUtf8(headline);
+  return `${boundedUtf8(headline, MAX_HEADLINE_BYTES)}\n\n${boundedUtf8(partial, MAX_PROGRESS_BYTES)}`;
 }
 
 export const CHILD_INSTRUCTIONS = `You are a child agent executing a delegated task with fresh conversation context.

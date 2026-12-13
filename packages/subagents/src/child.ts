@@ -14,7 +14,7 @@ import {
   type ToolActivityState,
 } from "./notify.ts";
 import {
-  bounded,
+  boundedUtf8,
   CHILD_ENV,
   type ChildConfig,
   childInstructions,
@@ -434,10 +434,10 @@ export default async function child(pi: ExtensionAPI) {
       .join("\n");
     const trimmedText = text.trim();
     if (trimmedText && (message.stopReason !== "aborted" || lastAssistantText === undefined)) {
-      lastAssistantText = bounded(trimmedText, MAX_PARTIAL_TEXT_BYTES);
+      lastAssistantText = boundedUtf8(trimmedText, MAX_PARTIAL_TEXT_BYTES);
     }
     if (message.stopReason === "stop" && trimmedText.length > 0) {
-      lastOutcome = { status: "completed", report: bounded(text) };
+      lastOutcome = { status: "completed", report: boundedUtf8(text) };
     } else if (message.stopReason === "length") {
       lastOutcome = {
         status: "limit_reached",

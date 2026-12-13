@@ -35,47 +35,22 @@ export interface CancelDetails {
   tail: string;
 }
 
-const OUTCOMES = new Set<NotificationDetails["outcome"]>([
-  "completed",
-  "failed",
-  "aborted",
-  "timeout",
-  "error",
-]);
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
 export function isStartDetails(value: unknown): value is StartDetails {
-  return isRecord(value) && typeof value.jobId === "string" && value.jobId.length > 0;
-}
-
-export function isCancelDetails(value: unknown): value is CancelDetails {
   return (
-    isRecord(value) &&
+    value !== null &&
+    typeof value === "object" &&
+    "jobId" in value &&
     typeof value.jobId === "string" &&
-    value.jobId.length > 0 &&
-    typeof value.command === "string" &&
-    typeof value.tail === "string"
+    value.jobId.length > 0
   );
 }
 
-export function isNotificationDetails(value: unknown): value is NotificationDetails {
+// Tool and message history can predate the current details shape.
+function hasJobSummary(details: CancelDetails | undefined): details is CancelDetails {
   return (
-    isRecord(value) &&
-    typeof value.jobId === "string" &&
-    value.jobId.length > 0 &&
-    typeof value.command === "string" &&
-    typeof value.outcome === "string" &&
-    OUTCOMES.has(value.outcome as NotificationDetails["outcome"]) &&
-    (value.exitCode === undefined ||
-      (typeof value.exitCode === "number" && Number.isFinite(value.exitCode))) &&
-    typeof value.durationMs === "number" &&
-    Number.isFinite(value.durationMs) &&
-    value.durationMs >= 0 &&
-    typeof value.tail === "string" &&
-    (value.error === undefined || typeof value.error === "string")
+    isStartDetails(details) &&
+    typeof details.command === "string" &&
+    typeof details.tail === "string"
   );
 }
 
@@ -104,19 +79,6 @@ export function tailText(text: string, maxLines = TAIL_LINES, maxChars = TAIL_CH
   return chars.length > maxChars ? chars.slice(chars.length - maxChars).join("") : boundedLines;
 }
 
-function outcomeOf(outcome: JobOutcome): NotificationDetails["outcome"] {
-  switch (outcome.kind) {
-    case "exit":
-      return outcome.exitCode === 0 ? "completed" : "failed";
-    case "aborted":
-      return "aborted";
-    case "timeout":
-      return "timeout";
-    case "error":
-      return "error";
-  }
-}
-
 export function buildNotification(
   job: JobRecord,
   outcome: JobOutcome,
@@ -125,30 +87,26 @@ export function buildNotification(
   const duration = formatDuration(durationMs);
   const command = oneLine(job.command);
   const tail = tailText(job.tail.text());
-  const status = outcomeOf(outcome);
   const error = outcome.kind === "error" ? sanitizeDisplay(outcome.message) : undefined;
 
+  let status: NotificationDetails["outcome"];
   let headline: string;
   switch (outcome.kind) {
     case "exit":
+      status = outcome.exitCode === 0 ? "completed" : "failed";
       headline = `Background job ${job.id} ${status} (exit ${outcome.exitCode}, ${duration}): ${command}`;
       break;
-    case "aborted":
-      headline = `Background job ${job.id} aborted (${duration}): ${command}`;
-      break;
     case "timeout":
+      status = "timeout";
       headline = `Background job ${job.id} timed out after ${outcome.seconds}s (${duration}): ${command}`;
       break;
     case "error":
+      status = "error";
       headline = `Background job ${job.id} failed (${duration}): ${command}\nError: ${error}`;
       break;
   }
 
-  const lines = [headline];
-  if (tail) {
-    lines.push("", "Last output:", tail);
-  }
-
+  const lines = tail ? [headline, "", "Last output:", tail] : [headline];
   return {
     content: lines.join("\n"),
     details: {
@@ -198,7 +156,7 @@ export function renderCancelResult(
     keyHint: KeybindingHints["keyHint"];
   },
 ) {
-  if (context.isError || !isCancelDetails(result.details)) {
+  if (context.isError || !hasJobSummary(result.details)) {
     const text = result.content
       .filter((part): part is { type: "text"; text: string } => part.type === "text")
       .map((part) => sanitizeDisplay(part.text))
@@ -227,40 +185,38 @@ export function renderCancelResult(
 }
 
 export function renderNotification(
-  message: { details?: unknown },
+  message: { details?: NotificationDetails },
   { expanded, outputPad = 1 }: { expanded: boolean; outputPad?: number },
   theme: Pick<Theme, "bg" | "fg" | "bold">,
 ): Box | undefined {
-  const details = message.details;
-  if (!isNotificationDetails(details)) return undefined;
+  const { details } = message;
+  if (!hasJobSummary(details) || !Number.isFinite(details.durationMs)) return undefined;
 
-  const ok = details.outcome === "completed";
+  const { outcome, exitCode } = details;
+  const ok = outcome === "completed";
+  let statusText: string;
+  if (ok || outcome === "failed") {
+    statusText = `exit ${Number.isInteger(exitCode) ? exitCode : "?"}`;
+  } else if (outcome === "aborted" || outcome === "timeout" || outcome === "error") {
+    statusText = outcome;
+  } else {
+    return undefined;
+  }
   const icon = ok ? theme.fg("success", "✓") : theme.fg("error", "✗");
-  const statusText =
-    details.outcome === "completed" || details.outcome === "failed"
-      ? `exit ${details.exitCode ?? "?"}`
-      : details.outcome;
-  const status = ok ? theme.fg("muted", statusText) : theme.fg("error", statusText);
-  const jobId = sanitizeDisplay(details.jobId);
-  const command = sanitizeDisplay(details.command);
-
+  const status = theme.fg(ok ? "muted" : "error", statusText);
   const summary =
-    `${icon} ${theme.fg("accent", theme.bold(jobId))} ` +
+    `${icon} ${theme.fg("accent", theme.bold(sanitizeDisplay(details.jobId)))} ` +
     `${theme.fg("dim", "·")} ${status} ` +
     `${theme.fg("dim", `· ${formatDuration(details.durationMs)} ·`)} ` +
-    `${theme.fg("muted", command)}`;
+    `${theme.fg("muted", sanitizeDisplay(details.command))}`;
 
   const box = new Box(outputPad, 1, (text) => theme.bg("customMessageBg", text));
   box.addChild(expanded ? new Text(summary, 0, 0) : new TruncatedText(summary, 0, 0));
   if (expanded) {
-    const error = details.error ? sanitizeDisplay(details.error).trim() : "";
-    if (error) {
-      box.addChild(new Text(theme.fg("error", `Error: ${error}`), 0, 0));
-    }
+    const error = typeof details.error === "string" ? sanitizeDisplay(details.error).trim() : "";
+    if (error) box.addChild(new Text(theme.fg("error", `Error: ${error}`), 0, 0));
     const tail = sanitizeDisplay(details.tail).trim();
-    if (tail) {
-      box.addChild(new Text(theme.fg("toolOutput", tail), 0, 0));
-    }
+    if (tail) box.addChild(new Text(theme.fg("toolOutput", tail), 0, 0));
   }
   return box;
 }
