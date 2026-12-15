@@ -112,7 +112,10 @@ Before publishing, both the minimum and development Node runtimes run checks,
 tests, nightly tarball packing (`<base>-nightly.<run_number>.g<full SHA>`,
 rewriting sibling `@rchardx/*` dependency versions while leaving source files
 unchanged and `private: true`), and isolated installed-tarball smoke tests
-against the pinned Pi SDK in the root `package.json`.
+against the pinned Pi SDK in the root `package.json`. The smoke checks cover
+print-mode restrictions and an RPC swarm round trip. A real child Pi process
+loads the installed worker extension and posts to the coordinator using a
+loopback model with isolated settings and no provider credentials.
 
 Only the `publish` job requests `contents: write` (via `GITHUB_TOKEN`). It
 re-checks `main` before staging and cutover, skipping without modifying the live

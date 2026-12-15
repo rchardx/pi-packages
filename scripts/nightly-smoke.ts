@@ -4,15 +4,19 @@ import { mkdir, mkdtemp, realpath, rm, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { ExtensionContext, ExtensionToolContext } from "@earendil-works/pi-coding-agent";
+import { startMockModel, waitFor } from "./mock-model.ts";
 import { assetName, loadPackages } from "./nightly-pack.ts";
 
+const workerReport = "Installed worker ready";
 const scriptPath = fileURLToPath(import.meta.url);
 const repoRoot = fileURLToPath(new URL("../", import.meta.url));
 
 // Run the installed code in a separate, bounded process: neither inherited Pi
 // settings nor API-key environment variables may affect the smoke results.
-async function verifyInstalled(root: string): Promise<void> {
+async function verifyInstalled(
+  root: string,
+  mock: Awaited<ReturnType<typeof startMockModel>>,
+): Promise<void> {
   const cwd = join(root, "work");
   const agentDir = join(root, "agent");
   const packages = await loadPackages(repoRoot);
@@ -25,10 +29,16 @@ async function verifyInstalled(root: string): Promise<void> {
         "extensions" in pkg.manifest.pi,
     )
     .map((pkg) => join(root, "node_modules", ...pkg.name.split("/")));
-  let networkAttempts = 0;
-  globalThis.fetch = async () => {
-    networkAttempts++;
-    throw new Error("Nightly smoke must not make network requests");
+  const fetch = globalThis.fetch;
+  let blocked = 0;
+  let allowMock = false;
+  globalThis.fetch = async (input, init) => {
+    const url = input instanceof Request ? input.url : String(input);
+    if (allowMock && url === `${mock.baseUrl}/chat/completions`) {
+      return fetch(input, { ...init, redirect: "error" });
+    }
+    blocked++;
+    throw new Error("Only the loopback model is available in nightly smoke");
   };
 
   const {
@@ -41,7 +51,7 @@ async function verifyInstalled(root: string): Promise<void> {
     VERSION,
   } = await import("@earendil-works/pi-coding-agent");
   await writeFile(join(agentDir, "settings.json"), JSON.stringify({ packages: sources }));
-  let boundCtx: ExtensionContext | undefined;
+  await writeFile(join(agentDir, "models.json"), mock.modelsJson);
   const runtime = await createAgentSessionRuntime(
     async ({ cwd: targetCwd, agentDir: targetAgentDir, sessionManager }) => {
       const settingsManager = SettingsManager.create(targetCwd, targetAgentDir);
@@ -52,25 +62,20 @@ async function verifyInstalled(root: string): Promise<void> {
         refreshOnCreate: false,
         allowModelNetwork: false,
       });
+      const model = modelRuntime.getModel("mock", "test-model");
+      assert.ok(model);
       const services = await createAgentSessionServices({
         cwd: targetCwd,
         agentDir: targetAgentDir,
         settingsManager,
         modelRuntime,
         resourceLoaderOptions: {
-          extensionFactories: [
-            (pi) => {
-              pi.on("session_start", (_event, ctx) => {
-                boundCtx = ctx;
-              });
-            },
-          ],
           noPromptTemplates: true,
           noThemes: true,
           noContextFiles: true,
         },
       });
-      const created = await createAgentSessionFromServices({ services, sessionManager });
+      const created = await createAgentSessionFromServices({ services, sessionManager, model });
       return { ...created, services, diagnostics: services.diagnostics };
     },
     { cwd, agentDir, sessionManager: SessionManager.inMemory(cwd) },
@@ -108,15 +113,8 @@ async function verifyInstalled(root: string): Promise<void> {
     }
 
     const { session } = runtime;
-    await session.bindExtensions({ mode: "print", onError: (error) => runtimeErrors.push(error) });
-    assert.ok(boundCtx, "Expected session_start to bind ExtensionContext");
-    const toolCtx: ExtensionToolContext = {
-      ...boundCtx,
-      tools: [],
-      executeTool: async () => {
-        throw new Error("Nested tool execution unused in nightly smoke");
-      },
-    };
+    const onError = (error: unknown) => runtimeErrors.push(error);
+    await session.bindExtensions({ mode: "print", onError });
     for (const [name, owner] of [
       ["ask", "ask"],
       ["bash", "background"],
@@ -140,9 +138,12 @@ async function verifyInstalled(root: string): Promise<void> {
     session.setActiveToolsByName([...session.getActiveToolNames(), ...gatedTools]);
 
     const execute = (name: string, args: Record<string, unknown>) => {
-      const tool = session.getToolDefinition(name);
+      const tool = runtime.session.getToolDefinition(name);
       assert.ok(tool, `Missing executable tool: ${name}`);
-      return tool.execute(`nightly-${name}`, args, AbortSignal.timeout(10_000), undefined, toolCtx);
+      const id = `nightly-${name}`;
+      const signal = AbortSignal.timeout(10_000);
+      const ctx = runtime.session.extensionRunner.createToolContext(id, signal);
+      return tool.execute(id, args, signal, undefined, ctx);
     };
     const bash = await execute("bash", {
       command: "printf 'nightly-installed-bash\\n'",
@@ -186,15 +187,30 @@ async function verifyInstalled(root: string): Promise<void> {
     ] as const) {
       await assert.rejects(execute(name, args), pattern);
     }
+
+    // A worker loads the child entrypoint only when delegation starts.
+    await runtime.newSession();
+    const rpc = runtime.session;
+    await rpc.bindExtensions({ mode: "rpc", onError });
+    rpc.setActiveToolsByName([...rpc.getActiveToolNames(), "swarm"]);
+    allowMock = true;
+    await execute("swarm", { action: "add", name: "probe", brief: "Check the installed suite." });
+    await waitFor(() => rpc.isIdle && !!rpc.getLastAssistantText(), "swarm coordinator reply");
+    const update = rpc.sessionManager
+      .getEntries()
+      .find((entry) => entry.type === "custom_message" && entry.customType === "swarm:board");
+    assert.ok(update?.type === "custom_message" && typeof update.content === "string");
+    assert.ok(update.content.includes(workerReport), update.content);
+    await execute("swarm", { action: "kill", name: "probe" });
   } finally {
     await runtime.dispose();
   }
   assert.deepEqual(runtimeErrors, [], "Installed extension lifecycle handlers must not fail");
-  assert.equal(networkAttempts, 0, "No model/provider requests are allowed");
+  assert.equal(blocked, 0, "Unexpected network requests");
   console.log(
     `Installed smoke passed with Pi ${VERSION} on Node ${process.version}: ${extensionSources.length} package extensions and ${skillCount} skill(s) discovered/loaded; ` +
       "foreground bash; ask/background/subagent/swarm mode guards; empty subagent cancellation; " +
-      "web search/fetch consent guards. Statusline loading only; no model or child-agent execution.",
+      "web search/fetch consent guards; RPC swarm worker and board delivery with a loopback model. Statusline loading only.",
   );
 }
 
@@ -278,7 +294,17 @@ async function main(args: string[]): Promise<void> {
 const args = process.argv.slice(2);
 try {
   if (args[0] === "--installed" && args.length === 2 && args[1]) {
-    await verifyInstalled(args[1]);
+    const mock = await startMockModel(({ tools, results }) => {
+      if (tools.includes("swarm_post") && results.length === 0) {
+        return [{ name: "swarm_post", args: { to: ["coordinator"], message: workerReport } }];
+      }
+      return "Done";
+    });
+    try {
+      await verifyInstalled(args[1], mock);
+    } finally {
+      await mock.close();
+    }
   } else {
     await main(args);
   }
