@@ -1,11 +1,9 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
-import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import {
   type AgentSession,
@@ -18,18 +16,11 @@ import {
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 import { CHILD_ENV, record } from "@rchardx/pi-subagents/protocol";
+import { type Reply, startMockModel, type Turn, waitFor } from "../../../scripts/mock-model.ts";
 import { SWARM_NOTIFICATION_TYPE, SWARM_WORKER_ENV, type SwarmInput } from "../src/protocol.ts";
 
 const swarmPath = fileURLToPath(new URL("../", import.meta.url));
 const subagentsPath = fileURLToPath(new URL("./", import.meta.resolve("@rchardx/pi-subagents")));
-
-async function waitFor(condition: () => boolean, description: string) {
-  const deadline = Date.now() + 25_000;
-  while (!condition()) {
-    assert.ok(Date.now() < deadline, `Timed out waiting for ${description}`);
-    await delay(25);
-  }
-}
 
 function isPidAlive(pid: number): boolean {
   try {
@@ -39,14 +30,6 @@ function isPidAlive(pid: number): boolean {
     return !(record(error) && error.code === "ESRCH");
   }
 }
-
-interface Turn {
-  text: string;
-  tools: string[];
-  results: string[];
-}
-
-type Reply = string | { name: string; args: Record<string, unknown> }[];
 
 function swarm(args: SwarmInput) {
   return { name: "swarm", args };
@@ -67,73 +50,9 @@ async function setup(t: TestContext, respond: (turn: Turn) => Reply) {
     await rm(dir, { recursive: true, force: true });
   });
 
-  let callId = 0;
-  const server = createServer(async (req, res) => {
-    let body = "";
-    for await (const chunk of req) body += chunk;
-    const {
-      messages,
-      tools = [],
-    }: {
-      messages: { role: string; content: string | { text: string }[] | null }[];
-      tools?: { function: { name: string } }[];
-    } = JSON.parse(body);
-    const texts = messages.map(({ content }) =>
-      Array.isArray(content) ? content.map((part) => part.text).join("\n") : (content ?? ""),
-    );
-    const reply = respond({
-      text: texts.join("\n"),
-      tools: tools.map((tool) => tool.function.name).sort(),
-      results: texts.filter((_, i) => messages[i]?.role === "tool"),
-    });
-    const delta =
-      typeof reply === "string"
-        ? { content: reply }
-        : {
-            tool_calls: reply.map(({ name, args }, index) => ({
-              index,
-              id: `call-${++callId}`,
-              type: "function",
-              function: { name, arguments: JSON.stringify(args) },
-            })),
-          };
-    const header = { id: "mock", object: "chat.completion.chunk", created: 1, model: "test-model" };
-    const first = {
-      ...header,
-      choices: [{ index: 0, delta: { role: "assistant", ...delta }, finish_reason: null }],
-    };
-    const last = {
-      ...header,
-      choices: [
-        { index: 0, delta: {}, finish_reason: typeof reply === "string" ? "stop" : "tool_calls" },
-      ],
-      usage: { prompt_tokens: 12, completion_tokens: 6, total_tokens: 18 },
-    };
-    res.writeHead(200, { "content-type": "text/event-stream" });
-    res.end(`data: ${JSON.stringify(first)}\n\ndata: ${JSON.stringify(last)}\n\ndata: [DONE]\n\n`);
-  });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  t.after(() => {
-    server.closeAllConnections();
-    return server[Symbol.asyncDispose]();
-  });
-  const address = server.address();
-  assert.ok(address && typeof address !== "string");
-  await writeFile(
-    join(dir, "models.json"),
-    JSON.stringify({
-      providers: {
-        mock: {
-          baseUrl: `http://127.0.0.1:${address.port}/v1`,
-          api: "openai-completions",
-          apiKey: "test-only",
-          models: [
-            { id: "test-model", cost: { input: 1000, output: 2000, cacheRead: 0, cacheWrite: 0 } },
-          ],
-        },
-      },
-    }),
-  );
+  const mock = await startMockModel(respond);
+  t.after(mock.close);
+  await writeFile(join(dir, "models.json"), mock.modelsJson);
 
   async function host(mode: "rpc" | "print" = "rpc", codemode = false) {
     const runtime = await createAgentSessionRuntime(
