@@ -229,30 +229,36 @@ test("named kills surface cancellation failures; bulk cleanup waits for every wo
   await assert.rejects(add("b"), /owning session has ended/u);
 });
 
-test("startup cancellation leaves replacements intact and failed starts roll back before quiescence", async () => {
+test("only successful starts publish briefs and unresolved starts prevent quiescence", async () => {
   const { board, add } = fixture();
   const held = gate();
   const first = add("a", { startup: held.ready, brief: "Cancelled" });
+  assert.deepEqual(board.recentPosts(Infinity), []);
   const killing = board.kill("a");
   const a = await add("a");
+  const replacement = board.recentPosts(Infinity);
+  assert.deepEqual(
+    replacement.map((post) => post.id),
+    [a.postId],
+  );
   held.release();
   await assert.rejects(first, /abort/iu);
   await killing;
   assert.deepEqual(board.liveWorkerNames(), ["a"]);
+  assert.deepEqual(board.recentPosts(Infinity), replacement);
 
   const b = await add("b");
   await a.post(["b"], "Final peer sync");
   await b.post(["a"], "Ack");
+  const committed = board.recentPosts(Infinity);
   const broken = add("broken", { startup: Promise.reject(new Error("Spawn failed")) });
+  assert.deepEqual(board.recentPosts(Infinity), committed);
   a.settle("A done");
   b.settle("B done");
   assert.equal(board.hasPendingCoordinatorUpdate(), false);
   await assert.rejects(broken, /Spawn failed/u);
   assert.equal(board.hasPendingCoordinatorUpdate(), true);
-  assert.deepEqual(
-    board.recentPosts().map((post) => post.message),
-    ["Task a", "Task b", "Final peer sync", "Ack"],
-  );
+  assert.deepEqual(board.recentPosts(Infinity), committed);
 });
 
 test("starting peers receive queued posts once and delayed acknowledgements hold off quiescence", async () => {
@@ -260,13 +266,13 @@ test("starting peers receive queued posts once and delayed acknowledgements hold
   const a = await add("a");
   const startup = gate();
   const pending = add("b", { startup: startup.ready });
-  await a.post(["b"], "Early message");
+  const early = await a.post(["b"], "Early message");
+  const historyIds = () => board.recentPosts(Infinity).map((post) => post.id);
+  assert.deepEqual(historyIds(), [a.postId, early.id]);
   startup.release();
   const b = await pending;
-  assert.deepEqual(
-    board.recentPosts().map((post) => post.message),
-    ["Task a", "Task b", "Early message"],
-  );
+  assert.ok(b.postId < early.id);
+  assert.deepEqual(historyIds(), [a.postId, b.postId, early.id]);
   assert.equal(b.deliveries.length, 1);
   assert.match(b.deliveries[0] ?? "", /Early message/u);
   a.settle("A done");
@@ -335,10 +341,6 @@ test("eviction keeps the recent window and expires the oldest pending report onl
       board.postFromCoordinator(["a"], reply);
       await setImmediate();
     }
-    await assert.rejects(
-      add("broken", { startup: Promise.reject(new Error("Spawn failed")) }),
-      /Spawn failed/u,
-    );
     assert.deepEqual(
       board.recentPosts(Infinity).map((post) => post.message),
       [...reports.slice(-capacity), ...replies.slice(-MAX_STATUS_POSTS)],
