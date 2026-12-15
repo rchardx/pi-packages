@@ -194,13 +194,15 @@ export class SwarmBoard {
       ? AbortSignal.any([signal, startupAbort.signal])
       : startupAbort.signal;
 
+    // Reserve the delivery cursor now, but only commit the brief after startup succeeds.
+    const briefPost = this.createPost("coordinator", [name], "brief", brief);
     const worker: WorkerRecord = {
       name,
       ...(roleHint ? { role: roleHint } : {}),
       briefSummary: singleLine(brief, 100),
       state: "starting",
       cycleStartedAt: Date.now(),
-      lastDeliveredPostId: 0,
+      lastDeliveredPostId: briefPost.id,
       postedInCycle: false,
       flushing: false,
       pendingWake: false,
@@ -209,9 +211,7 @@ export class SwarmBoard {
     };
     this.workers.set(name, worker);
 
-    const briefPost = this.appendPost("coordinator", [name], "brief", brief);
     const initialTask = this.buildInitialWorkerTask(name, briefPost);
-    worker.lastDeliveredPostId = briefPost.id;
     this.resumeCoordinatorBudget();
     this.options.onUpdate();
 
@@ -244,6 +244,7 @@ export class SwarmBoard {
             : `Worker "${name}" was killed during startup.`,
         );
       }
+      this.retainPost(briefPost);
       worker.handle = handle;
       if (handle.role) worker.role = handle.role;
       worker.state = "working";
@@ -262,8 +263,6 @@ export class SwarmBoard {
       if (this.workers.get(name) === worker) {
         this.workers.delete(name);
       }
-      const postIdx = this.posts.indexOf(briefPost);
-      if (postIdx !== -1) this.posts.splice(postIdx, 1);
       this.checkQuiescence();
       this.options.onUpdate();
       throw error;
@@ -429,13 +428,21 @@ export class SwarmBoard {
     return message;
   }
 
-  private appendPost(
+  private hasPendingTarget(post: BoardPost): boolean {
+    return post.to.some((name) => {
+      if (name === "coordinator") return post.id > this.coordinatorLastSeenId;
+      const worker = this.workers.get(name);
+      return worker !== undefined && post.id > worker.lastDeliveredPostId;
+    });
+  }
+
+  private createPost(
     from: string,
     to: string[],
     kind: BoardPost["kind"],
     message: string,
   ): BoardPost {
-    const post: BoardPost = {
+    return {
       id: this.nextPostId++,
       from,
       to,
@@ -443,20 +450,35 @@ export class SwarmBoard {
       message,
       timestamp: Date.now(),
     };
-    this.posts.push(post);
-    if (this.posts.length > MAX_BOARD_POSTS) {
-      this.posts.shift();
-    }
-    if (from === "coordinator" && this.coordinatorLastSeenId === post.id - 1) {
-      this.coordinatorLastSeenId = post.id;
-    }
+  }
+
+  private appendPost(
+    from: string,
+    to: string[],
+    kind: "post" | "notice",
+    message: string,
+  ): BoardPost {
+    const post = this.createPost(from, to, kind, message);
+    this.retainPost(post);
     return post;
+  }
+
+  private retainPost(post: BoardPost): void {
+    // A brief can precede posts published while its worker was starting.
+    const position = this.posts.findLastIndex((p) => p.id < post.id) + 1;
+    this.posts.splice(position, 0, post);
+    if (this.posts.length > MAX_BOARD_POSTS) {
+      // Keep the recent status window intact. If every older post is pending, expire the oldest.
+      const recentStart = this.posts.length - MAX_STATUS_POSTS;
+      const index = this.posts.findIndex((p, i) => i < recentStart && !this.hasPendingTarget(p));
+      this.posts.splice(Math.max(0, index), 1);
+    }
   }
 
   private buildInitialWorkerTask(workerName: string, briefPost: BoardPost): string {
     const header = `Swarm board assignment for @${workerName}:`;
     const ownBlock = formatPostBlock(briefPost);
-    const prior = this.posts.filter((p) => p.id < briefPost.id);
+    const prior = this.posts;
     if (prior.length === 0) {
       return `${header}\n\n${ownBlock}`;
     }
