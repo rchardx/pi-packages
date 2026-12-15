@@ -263,6 +263,10 @@ test("starting peers receive queued posts once and delayed acknowledgements hold
   await a.post(["b"], "Early message");
   startup.release();
   const b = await pending;
+  assert.deepEqual(
+    board.recentPosts().map((post) => post.message),
+    ["Task a", "Task b", "Early message"],
+  );
   assert.equal(b.deliveries.length, 1);
   assert.match(b.deliveries[0] ?? "", /Early message/u);
   a.settle("A done");
@@ -331,6 +335,10 @@ test("eviction keeps the recent window and expires the oldest pending report onl
       board.postFromCoordinator(["a"], reply);
       await setImmediate();
     }
+    await assert.rejects(
+      add("broken", { startup: Promise.reject(new Error("Spawn failed")) }),
+      /Spawn failed/u,
+    );
     assert.deepEqual(
       board.recentPosts(Infinity).map((post) => post.message),
       [...reports.slice(-capacity), ...replies.slice(-MAX_STATUS_POSTS)],

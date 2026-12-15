@@ -148,7 +148,9 @@ declarations and direct tool or command execution fails closed.
 | Retained board history in memory | `200` posts |
 | Autonomous worker-to-worker post budget without coordinator input | `16` posts (pauses peer wakeups on the `17`th) |
 
-The board keeps the latest 16 posts for status reports. At capacity, it removes
+A worker's brief enters board history only after startup succeeds, in its
+original post order. The board keeps the latest 16 posts for status reports.
+At capacity, it removes
 the oldest earlier post whose named recipients have all accepted it or left.
 If every earlier post still has a pending recipient, the oldest expires.
 A successful post confirms that the board accepted it. Workers acknowledge
