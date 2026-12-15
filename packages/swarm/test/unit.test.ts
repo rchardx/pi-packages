@@ -12,6 +12,7 @@ import type {
 import { formatRosterSection, formatStatusReport, SwarmBoard } from "../src/board.ts";
 import {
   MAX_AUTONOMOUS_POSTS,
+  MAX_BOARD_POSTS,
   MAX_BRIEF_INPUT_BYTES,
   MAX_POST_INPUT_BYTES,
   MAX_STATUS_POSTS,
@@ -296,21 +297,49 @@ test("only peer posts count toward the hop cap; coordinator input resumes all pa
   for (let i = 1; i <= MAX_AUTONOMOUS_POSTS; i++) await b.post(["a"], `Hop ${i}`);
   assert.ok(a.deliveries.at(-1)?.includes(`Hop ${MAX_AUTONOMOUS_POSTS}`));
   const atCap = a.deliveries.length;
-  await b.post(["a"], "Held hop");
+  await b.post(["coordinator", "a"], "Held hop");
   assert.match(
     board.takePendingCoordinatorUpdate()?.content ?? "",
     /autonomous board posts without coordinator input/u,
   );
   a.settle("A idle while paused");
   board.takePendingCoordinatorUpdate();
-  await b.post(["coordinator"], "Still paused");
-  assert.match(board.takePendingCoordinatorUpdate()?.content ?? "", /Still paused/u);
+  // The coordinator has read every update, but the paused peer still needs its post.
+  for (let i = 0; i < MAX_BOARD_POSTS; i++) {
+    await b.post(["coordinator"], "Still paused");
+    assert.match(board.takePendingCoordinatorUpdate()?.content ?? "", /Still paused/u);
+  }
   assert.equal(a.deliveries.length, atCap);
   board.postFromCoordinator(["b"], "Review");
   await setImmediate();
-  assert.match(a.deliveries.at(-1) ?? "", /Held hop/u);
+  assert.deepEqual(a.deliveries.join("").match(/Held hop/gu), ["Held hop"]);
   assert.equal(b.deliveries.length, 1);
   assert.deepEqual(board.counts(), { working: 2, waiting: 0 });
+  await b.post(["coordinator"], "Resumed");
+  assert.ok(!board.recentPosts(Infinity).some((post) => post.message === "Held hop"));
+});
+
+test("eviction keeps the recent window and expires the oldest pending report only when necessary", async () => {
+  const capacity = MAX_BOARD_POSTS - MAX_STATUS_POSTS;
+  for (const count of [capacity, capacity + 1]) {
+    const { board, add } = fixture();
+    const a = await add("a");
+    const reports = Array.from({ length: count }, (_, i) => `Report ${i}`);
+    const replies = Array.from({ length: MAX_BOARD_POSTS + 1 - count }, (_, i) => `Reply ${i}`);
+    for (const report of reports) await a.post(["coordinator"], report);
+    for (const reply of replies) {
+      board.postFromCoordinator(["a"], reply);
+      await setImmediate();
+    }
+    assert.deepEqual(
+      board.recentPosts(Infinity).map((post) => post.message),
+      [...reports.slice(-capacity), ...replies.slice(-MAX_STATUS_POSTS)],
+    );
+    assert.deepEqual(
+      board.takePendingCoordinatorUpdate()?.details.posts.map((post) => post.message),
+      reports.slice(-capacity),
+    );
+  }
 });
 
 test("turn start and status consume one shared cursor, but read-only inspection does not", async () => {

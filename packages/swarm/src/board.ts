@@ -194,13 +194,14 @@ export class SwarmBoard {
       ? AbortSignal.any([signal, startupAbort.signal])
       : startupAbort.signal;
 
+    const briefPost = this.appendPost("coordinator", [name], "brief", brief);
     const worker: WorkerRecord = {
       name,
       ...(roleHint ? { role: roleHint } : {}),
       briefSummary: singleLine(brief, 100),
       state: "starting",
       cycleStartedAt: Date.now(),
-      lastDeliveredPostId: 0,
+      lastDeliveredPostId: briefPost.id,
       postedInCycle: false,
       flushing: false,
       pendingWake: false,
@@ -209,9 +210,7 @@ export class SwarmBoard {
     };
     this.workers.set(name, worker);
 
-    const briefPost = this.appendPost("coordinator", [name], "brief", brief);
     const initialTask = this.buildInitialWorkerTask(name, briefPost);
-    worker.lastDeliveredPostId = briefPost.id;
     this.resumeCoordinatorBudget();
     this.options.onUpdate();
 
@@ -429,6 +428,14 @@ export class SwarmBoard {
     return message;
   }
 
+  private hasPendingTarget(post: BoardPost): boolean {
+    return post.to.some((name) => {
+      if (name === "coordinator") return post.id > this.coordinatorLastSeenId;
+      const worker = this.workers.get(name);
+      return worker !== undefined && post.id > worker.lastDeliveredPostId;
+    });
+  }
+
   private appendPost(
     from: string,
     to: string[],
@@ -445,7 +452,10 @@ export class SwarmBoard {
     };
     this.posts.push(post);
     if (this.posts.length > MAX_BOARD_POSTS) {
-      this.posts.shift();
+      // Keep the recent status window intact. If every older post is pending, expire the oldest.
+      const recentStart = this.posts.length - MAX_STATUS_POSTS;
+      const index = this.posts.findIndex((p, i) => i < recentStart && !this.hasPendingTarget(p));
+      this.posts.splice(Math.max(0, index), 1);
     }
     if (from === "coordinator" && this.coordinatorLastSeenId === post.id - 1) {
       this.coordinatorLastSeenId = post.id;
