@@ -14,6 +14,7 @@ import {
   MAX_AUTONOMOUS_POSTS,
   MAX_BRIEF_INPUT_BYTES,
   MAX_POST_INPUT_BYTES,
+  MAX_STATUS_POSTS,
   SWARM_WORKER_ENV,
   type SwarmInput,
   type SwarmPostOutput,
@@ -322,15 +323,28 @@ test("turn start and status consume one shared cursor, but read-only inspection 
     board.takePendingCoordinatorUpdate({ requireWake: false })?.content ?? "",
     /Peer detail/u,
   );
-  await b.post(["a"], "Peer report");
+  await b.post(["a"], "Peer report\nDetails");
   assert.match(formatStatusReport(board.snapshots(), board.recentPosts()), /Peer report/u);
   assert.equal(board.hasPendingCoordinatorUpdate({ requireWake: false }), true);
-  const unseen = board.consumeStatus().text.split("Unseen board posts:")[1];
-  assert.match(unseen ?? "", /Peer report/u);
+  const status = board.consumeStatus();
+  assert.deepEqual(status.posts, board.recentPosts());
+  const [recent, unseen] = status.text.split("Unseen board posts:");
+  assert.match(recent ?? "", /Peer detail/u);
+  assert.doesNotMatch(recent ?? "", /Peer report/u);
+  assert.match(unseen ?? "", /Peer report\nDetails/u);
   assert.doesNotMatch(unseen ?? "", /Peer detail/u);
+  assert.equal(board.hasPendingCoordinatorUpdate({ requireWake: false }), false);
+
+  const updates = Array.from({ length: MAX_STATUS_POSTS + 1 }, (_, i) => `Update ${i}`);
+  for (const message of updates) await b.post(["coordinator"], message);
+  const backlog = board.consumeStatus();
+  assert.equal(backlog.posts.length, MAX_STATUS_POSTS);
+  assert.deepEqual(backlog.text.match(/Update \d+/gu), updates);
+  assert.doesNotMatch(backlog.text, /Recent board posts/u);
   a.settle("A done");
   b.settle("B done");
   assert.equal(board.takePendingCoordinatorUpdate(), undefined);
+  assert.doesNotMatch(board.consumeStatus().text, /Unseen board posts/u);
 });
 
 const theme = {
