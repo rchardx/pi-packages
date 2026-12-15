@@ -390,7 +390,8 @@ export class SwarmBoard {
     const workers = this.snapshots(now);
     const posts = this.recentPosts();
     const unseen = this.closed ? [] : this.consumeUnseenForCoordinator();
-    const base = formatStatusReport(workers, posts);
+    const previews = posts.filter((post) => !unseen.includes(post));
+    const base = formatStatusReport(workers, previews);
     const text =
       unseen.length === 0
         ? base
