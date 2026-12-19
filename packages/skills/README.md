@@ -14,7 +14,7 @@ checkout and nightly snapshot setup.
 | --- | --- | --- |
 | [deep-research](skills/deep-research/SKILL.md) | `deep-research` / `/skill:deep-research` (model-invocable) | Read-only, evidence-backed technical research across local code and external primary sources, composing `subagents`, `ask`, and opt-in `web-access` when active in the session |
 | [talk-through](skills/talk-through/SKILL.md) | `/skill:talk-through` (`disable-model-invocation: true`) | Interactive pre-implementation design discussion that surfaces meaningful unsettled details, confirms trade-offs via `ask`, and delivers a concise settled brief without modifying files |
-| [review-and-resolve](skills/review-and-resolve/SKILL.md) | `/skill:review-and-resolve` (`disable-model-invocation: true`) | Multi-round blind pull or merge request (PR/MR) review through `subagents` and `ask`, resolving findings via fixes, PR updates, or code-backed rebuttals until `CLEAR` |
+| [review-and-resolve](skills/review-and-resolve/SKILL.md) | `/skill:review-and-resolve` (`disable-model-invocation: true`) | Multi-round blind pull or merge request (PR/MR) review through `subagents` and `ask`, resolving findings via root-cause fixes, PR updates, or source-backed rebuttals until no verified defects remain |
 
 ## Runtime modes and configuration
 
