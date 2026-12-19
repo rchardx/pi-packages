@@ -220,7 +220,7 @@ export default async function child(pi: ExtensionAPI) {
           content: [
             {
               type: "text",
-              text: `Queued message for ${MAIN_AGENT_ID} (accepted into recipient queue; not yet processed).`,
+              text: `Queued message for ${MAIN_AGENT_ID}'s next turn.`,
             },
           ],
           details: { to: MAIN_AGENT_ID },
@@ -234,8 +234,8 @@ export default async function child(pi: ExtensionAPI) {
       label: "subagent_wait",
       exposure: "model-only",
       description:
-        "Wait without polling for a message from the parent session. " +
-        "Call this when you need a reply before completing your task; ending your turn without waiting completes and closes your agent.",
+        "Wait for a message from the parent session. " +
+        "Call this when you need a reply before finishing; ending a turn without waiting finishes your task permanently.",
       parameters: Type.Object({ timeoutSeconds: waitTimeoutParameter(MAX_WAIT_SECONDS) }),
       async execute(_callId, { timeoutSeconds }, signal, _onUpdate, ctx) {
         const outcome = await inbox.wait(
