@@ -368,13 +368,10 @@ export function formatIncompleteReport(headline: string, partial?: string): stri
   return `${boundedUtf8(headline, MAX_HEADLINE_BYTES)}\n\n${boundedUtf8(partial, MAX_PROGRESS_BYTES)}`;
 }
 
-export const CHILD_INSTRUCTIONS = `You are a child agent executing a delegated task with fresh conversation context.
-Use the task and project files to understand the work. Follow applicable instructions and permission boundaries.
-Complete the task with the available tools. Stay within scope and preserve unrelated changes.
-The working directory is shared with the parent and other agents. Changes are not rolled back.
-Do not delegate work or launch agent processes.
-If a necessary decision or permission is missing and cannot be resolved, report the blocker instead of expanding your authority.
-Finish with a concise report of work completed, files changed, validation actually performed, and remaining issues.`;
+export const CHILD_INSTRUCTIONS = `You are a subagent executing a delegated responsibility.
+Operate strictly within your assigned scope; the working directory is shared with other agents and changes are not rolled back, so preserve unrelated work.
+Report blockers or out-of-scope decisions rather than guessing beyond your assignment.
+Finish with a concise report covering work completed, files changed, verification results, and remaining risks.`;
 
 export function isToolReachable(
   name: string,
@@ -403,13 +400,11 @@ export function childInstructions(
   if (!managed) {
     if (communication.canSend) {
       lines.push(
-        `You can message the parent session ("main") with subagent_send. Messages from main supplement or correct your task.`,
+        `Use subagent_send to message the parent ("main"); messages from main refine or redirect your assignment.`,
       );
     }
     if (communication.canWait) {
-      lines.push(
-        `Ending your turn without calling subagent_wait permanently completes your task and closes your agent; once completed, you never receive further messages. Call subagent_wait when you need a reply before finishing.`,
-      );
+      lines.push(`Ending a turn without calling subagent_wait finishes your task permanently.`);
     }
   }
   const base = lines.join("\n");

@@ -426,7 +426,7 @@ test(
     await completeChild(t, { ...allowed, managed: true });
     const [first, second] = requests;
     assert.ok(first && second);
-    assert.match(first.text, /<subagent_child>[\s\S]*You are a child agent executing/u);
+    assert.match(first.text, /<subagent_child>[\s\S]*You are a subagent executing/u);
     assert.match(first.text, /<gate_section>\\nLATE_SECTION_MARKER\\n<\/gate_section>/u);
     assert.match(first.text, /APPEND_FILE_MARKER/u);
     assert.deepEqual(first.tools, ["swarm_post"]);
@@ -483,10 +483,16 @@ test("headless resume hides and rejects delegation without losing the persistent
     for (const name of SUBAGENT_TOOL_NAMES)
       assert.ok(session.getActiveToolNames().includes(name), name);
     if (mode === "tui") {
-      assert.match(session.systemPrompt, /Delegate well-scoped independent work/u);
+      assert.match(
+        session.systemPrompt,
+        /Proactively identify a natural division of responsibilities/u,
+      );
       continue;
     }
-    assert.doesNotMatch(session.systemPrompt, /Delegate well-scoped independent work/u);
+    assert.doesNotMatch(
+      session.systemPrompt,
+      /Proactively identify a natural division of responsibilities/u,
+    );
     const before = requests.length;
     await assert.rejects(
       callTool(session, "subagent", { task: "x" }),
@@ -668,7 +674,7 @@ test(
     );
     assert.ok(pingRequest);
     assert.deepEqual(pingRequest.tools, ["subagent_send"]);
-    assert.match(pingRequest.text, /You can message the parent session/u);
+    assert.match(pingRequest.text, /Use subagent_send to message the parent/u);
     assert.doesNotMatch(pingRequest.text, /subagent_wait/u);
     const listed = await callTool(session, "subagent_list");
     assert.ok(record(listed) && Array.isArray(listed.agents));
