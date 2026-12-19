@@ -69,18 +69,18 @@ export const SwarmParameters = Type.Object(
     role: Type.Optional(
       Type.String({
         description:
-          "Optional role name listed under Configured subagent roles in <swarm_roster>; omit unless a matching role is configured.",
+          "Configured role name listed in <swarm_roster>; omit for a general-purpose worker.",
       }),
     ),
     brief: Type.Optional(
       Type.String({
-        description: `Initial assignment for 'add' (at most ${MAX_BRIEF_INPUT_BYTES / 1024} KiB UTF-8): scope, relevant files/constraints, and expected deliverable. Posted on the shared board to @<name>.`,
+        description: `Initial assignment for 'add' (at most ${MAX_BRIEF_INPUT_BYTES / 1024} KiB UTF-8): responsibility, constraints, and expected deliverable for @<name>.`,
       }),
     ),
     to: Type.Optional(
       Type.Array(Type.String(), {
         description:
-          "Target worker names for 'post' (e.g. ['validator'] or ['all']; leading '@' is accepted). Required for 'post'.",
+          "Target worker names for 'post' (e.g. ['validator'] or ['all']; leading '@' is accepted). Only addressed targets receive the post.",
       }),
     ),
     message: Type.Optional(
@@ -98,7 +98,7 @@ export const SwarmPostParameters = Type.Object(
   {
     to: Type.Array(Type.String(), {
       description:
-        "Target board member names to notify/wake (e.g. ['coordinator'], ['validator'], or ['all']; leading '@' is accepted).",
+        "Target board members to address (e.g. ['coordinator'], ['validator'], or ['all']; leading '@' is accepted). Only addressed workers receive the post; @coordinator reviews board activity once active workers settle.",
     }),
     message: Type.String({
       description: `Message to post on the shared swarm board (at most ${MAX_POST_INPUT_BYTES / 1024} KiB UTF-8).`,

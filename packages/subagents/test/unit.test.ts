@@ -313,7 +313,10 @@ test("child instructions respect direct, indirect and hidden communication tools
     "Stay scoped.",
     true,
   );
-  assert.doesNotMatch(managed, /Your agent ID|subagent_send|subagent_wait/u);
+  assert.doesNotMatch(
+    managed,
+    /You are a subagent|Finish with a concise report|Your agent ID|subagent_send|subagent_wait/u,
+  );
   assert.match(managed, /Role instructions \(worker\):\nStay scoped\./u);
 });
 

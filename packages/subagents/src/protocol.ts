@@ -368,10 +368,16 @@ export function formatIncompleteReport(headline: string, partial?: string): stri
   return `${boundedUtf8(headline, MAX_HEADLINE_BYTES)}\n\n${boundedUtf8(partial, MAX_PROGRESS_BYTES)}`;
 }
 
-export const CHILD_INSTRUCTIONS = `You are a subagent executing a delegated responsibility.
-Operate strictly within your assigned scope; the working directory is shared with other agents and changes are not rolled back, so preserve unrelated work.
-Report blockers or out-of-scope decisions rather than guessing beyond your assignment.
-Finish with a concise report covering work completed, files changed, verification results, and remaining risks.`;
+const SHARED_CHILD_INSTRUCTIONS = [
+  "Operate strictly within your assigned scope; the working directory is shared with other agents and changes are not rolled back, so preserve unrelated work.",
+  "Report blockers or out-of-scope decisions rather than guessing beyond your assignment.",
+];
+
+export const CHILD_INSTRUCTIONS = [
+  "You are a subagent executing a delegated responsibility.",
+  ...SHARED_CHILD_INSTRUCTIONS,
+  "Finish with a concise report covering work completed, files changed, verification results, and remaining risks.",
+].join("\n");
 
 export function isToolReachable(
   name: string,
@@ -394,7 +400,7 @@ export function childInstructions(
   roleInstructions?: string,
   managed = false,
 ): string {
-  const lines = [CHILD_INSTRUCTIONS];
+  const lines = managed ? [...SHARED_CHILD_INSTRUCTIONS] : [CHILD_INSTRUCTIONS];
   if (!managed) lines.push(`Your agent ID is ${id}.`);
   if (role) lines.push(`Your assigned role is ${role}.`);
   if (!managed) {
