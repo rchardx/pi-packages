@@ -426,7 +426,8 @@ test(
     await completeChild(t, { ...allowed, managed: true });
     const [first, second] = requests;
     assert.ok(first && second);
-    assert.match(first.text, /<subagent_child>[\s\S]*You are a subagent executing/u);
+    assert.match(first.text, /<subagent_child>[\s\S]*Operate strictly within your assigned scope/u);
+    assert.doesNotMatch(first.text, /You are a subagent executing/u);
     assert.match(first.text, /<gate_section>\\nLATE_SECTION_MARKER\\n<\/gate_section>/u);
     assert.match(first.text, /APPEND_FILE_MARKER/u);
     assert.deepEqual(first.tools, ["swarm_post"]);

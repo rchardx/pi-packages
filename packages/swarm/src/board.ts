@@ -13,7 +13,6 @@ import {
   type BoardUpdateDetails,
   MAX_AUTONOMOUS_POSTS,
   MAX_BOARD_POSTS,
-  MAX_BRIEF_BYTES,
   MAX_BRIEF_INPUT_BYTES,
   MAX_CONCURRENT_WORKERS,
   MAX_POST_INPUT_BYTES,
@@ -68,7 +67,6 @@ export class SwarmBoard {
   private readonly maxConcurrent: number;
   private nextPostId = 1;
   private coordinatorLastSeenId = 0;
-  private coordinatorWakePending = false;
   private autonomousPosts = 0;
   private peerWakePaused = false;
   private closed = false;
@@ -333,29 +331,24 @@ export class SwarmBoard {
 
   async closeAll(): Promise<void> {
     this.closed = true;
-    this.coordinatorWakePending = false;
     await this.stopAll();
     this.options.onUpdate();
   }
 
-  hasPendingCoordinatorUpdate(options?: { requireWake?: boolean }): boolean {
+  hasPendingCoordinatorUpdate(options?: { requireQuiescence?: boolean }): boolean {
     if (this.closed) return false;
-    if ((options?.requireWake ?? true) && !this.coordinatorWakePending) return false;
+    if ((options?.requireQuiescence ?? true) && this.isAnyWorkerBusy()) return false;
     return this.hasUnseenForCoordinator();
   }
 
-  takePendingCoordinatorUpdate(options?: { requireWake?: boolean }):
+  takePendingCoordinatorUpdate(options?: { requireQuiescence?: boolean }):
     | {
         customType: string;
         content: string;
         details: BoardUpdateDetails;
       }
     | undefined {
-    const requireWake = options?.requireWake ?? true;
-    if (!this.hasPendingCoordinatorUpdate({ requireWake })) {
-      if (!this.hasUnseenForCoordinator()) {
-        this.coordinatorWakePending = false;
-      }
+    if (!this.hasPendingCoordinatorUpdate(options)) {
       return undefined;
     }
     const unseen = this.consumeUnseenForCoordinator();
@@ -404,7 +397,6 @@ export class SwarmBoard {
     );
     const latestId = this.posts.at(-1)?.id ?? this.coordinatorLastSeenId;
     this.coordinatorLastSeenId = Math.max(this.coordinatorLastSeenId, latestId);
-    this.coordinatorWakePending = false;
     return unseen;
   }
 
@@ -476,26 +468,7 @@ export class SwarmBoard {
   }
 
   private buildInitialWorkerTask(workerName: string, briefPost: BoardPost): string {
-    const header = `Swarm board assignment for @${workerName}:`;
-    const ownBlock = formatPostBlock(briefPost);
-    const prior = this.posts;
-    if (prior.length === 0) {
-      return `${header}\n\n${ownBlock}`;
-    }
-
-    const baseBytes = Buffer.byteLength(`${header}\n\n${ownBlock}`, "utf8") + 64;
-    let remaining = Math.max(0, MAX_BRIEF_BYTES - baseBytes);
-    const selectedPrior: string[] = [];
-    for (let i = prior.length - 1; i >= 0; i--) {
-      const candidate = prior[i];
-      if (!candidate) continue;
-      const block = formatPostBlock(candidate);
-      const cost = Buffer.byteLength(block, "utf8") + 2;
-      if (cost > remaining) break;
-      selectedPrior.unshift(block);
-      remaining -= cost;
-    }
-    return [header, ...selectedPrior, ownBlock].join("\n\n");
+    return `Swarm board assignment for @${workerName}:\n\n${formatPostBlock(briefPost)}`;
   }
 
   private handleWorkerCall(worker: WorkerRecord, payload: unknown): SwarmPostOutput {
@@ -523,10 +496,6 @@ export class SwarmBoard {
     }
 
     const post = this.appendPost(worker.name, to, "post", message);
-    // Do not echo a worker's own post back to it when all prior posts were already delivered.
-    if (worker.lastDeliveredPostId === post.id - 1) {
-      worker.lastDeliveredPostId = post.id;
-    }
 
     if (!this.peerWakePaused && this.autonomousPosts > MAX_AUTONOMOUS_POSTS) {
       this.peerWakePaused = true;
@@ -536,10 +505,8 @@ export class SwarmBoard {
         "notice",
         `Workers exchanged ${MAX_AUTONOMOUS_POSTS} autonomous board posts without coordinator input; pausing automatic worker-to-worker wakeups for coordinator review.`,
       );
-      this.markCoordinatorWake();
-    } else {
-      if (!this.peerWakePaused) this.wakeTargets(to);
-      if (to.includes("coordinator")) this.markCoordinatorWake();
+    } else if (!this.peerWakePaused) {
+      this.wakeTargets(to);
     }
     this.options.onUpdate();
     return { id: post.id, to, activeTargets };
@@ -555,11 +522,7 @@ export class SwarmBoard {
         result.report.trim() || "(Completed turn without text output.)",
         MAX_POST_INPUT_BYTES,
       );
-      const autoPost = this.appendPost(worker.name, ["coordinator"], "post", autoBody);
-      if (worker.lastDeliveredPostId === autoPost.id - 1) {
-        worker.lastDeliveredPostId = autoPost.id;
-      }
-      this.markCoordinatorWake();
+      this.appendPost(worker.name, ["coordinator"], "post", autoBody);
     }
 
     if (!this.peerWakePaused && (worker.pendingWake || this.hasUnseenTargetedPosts(worker))) {
@@ -587,17 +550,20 @@ export class SwarmBoard {
       "notice",
       `Worker "${worker.name}" exited (${result.status}):\n${summary}`,
     );
-    this.markCoordinatorWake();
+    this.checkQuiescence();
     this.options.onUpdate();
   }
 
-  private hasUnseenTargetedPosts(worker: WorkerRecord): boolean {
-    return this.posts.some(
-      (post) =>
-        post.id > worker.lastDeliveredPostId &&
-        post.from !== worker.name &&
-        post.to.includes(worker.name),
+  private isUnreadForWorker(worker: WorkerRecord, post: BoardPost): boolean {
+    return (
+      post.id > worker.lastDeliveredPostId &&
+      post.from !== worker.name &&
+      post.to.includes(worker.name)
     );
+  }
+
+  private hasUnseenTargetedPosts(worker: WorkerRecord): boolean {
+    return this.posts.some((post) => this.isUnreadForWorker(worker, post));
   }
 
   private hasUnseenForCoordinator(): boolean {
@@ -606,18 +572,19 @@ export class SwarmBoard {
     );
   }
 
-  private checkQuiescence(): void {
-    const anyBusy = [...this.workers.values()].some(
-      (worker) => worker.state === "starting" || worker.state === "working" || worker.flushing,
-    );
-    if (!anyBusy && this.hasUnseenForCoordinator()) {
-      this.markCoordinatorWake();
+  private isAnyWorkerBusy(): boolean {
+    for (const worker of this.workers.values()) {
+      if (worker.state === "starting" || worker.state === "working" || worker.flushing) {
+        return true;
+      }
     }
+    return false;
   }
 
-  private markCoordinatorWake(): void {
-    this.coordinatorWakePending = true;
-    this.options.onCoordinatorWake();
+  private checkQuiescence(): void {
+    if (!this.closed && !this.isAnyWorkerBusy() && this.hasUnseenForCoordinator()) {
+      this.options.onCoordinatorWake();
+    }
   }
 
   private async flushToWorker(worker: WorkerRecord): Promise<void> {
@@ -634,9 +601,7 @@ export class SwarmBoard {
     try {
       while (!this.closed && isLiveWorker(worker) && worker.handle && !this.peerWakePaused) {
         worker.pendingWake = false;
-        const unseen = this.posts.filter(
-          (post) => post.id > worker.lastDeliveredPostId && post.from !== worker.name,
-        );
+        const unseen = this.posts.filter((post) => this.isUnreadForWorker(worker, post));
         if (unseen.length === 0) {
           const tailId = this.posts.at(-1)?.id;
           if (tailId !== undefined) {
@@ -717,27 +682,19 @@ export function formatRosterSection(
   snapshots: readonly Pick<WorkerSnapshot, "name" | "role" | "state">[],
   rolesPrompt?: string,
 ): string {
-  const guidance = [
-    "You are coordinating a worker swarm over a shared message board:",
-    '- Do lightweight read-only orientation first when needed to split clean, non-overlapping scopes, then spawn workers with `swarm({ action: "add", name, role?, brief })`.',
-    '- Reuse \'waiting\' workers or coordinate \'working\' workers by posting on the shared board with `swarm({ action: "post", to: ["<worker>"], message })` (or `to: ["all"]`) instead of spawning duplicates.',
-    "- Workers can collaborate directly with one another and with `@coordinator` on the board via `swarm_post`. Do not poll `status` in a loop; board updates wake you automatically when `@coordinator` is addressed or all workers settle into `waiting`.",
-    '- Stop unneeded workers with `swarm({ action: "kill", name })` (or `name: "all"`).',
-  ];
   const rosterBlock =
     snapshots.length === 0
-      ? "Active workers: none."
-      : `Active workers:\n${snapshots
+      ? "Active swarm workers: none."
+      : `Active swarm workers:\n${snapshots
           .map(({ name, role, state }) => `- ${name}${role ? ` (${role})` : ""} [${state}]`)
           .join("\n")}`;
-  return [guidance.join("\n"), rosterBlock, ...(rolesPrompt ? [rolesPrompt] : [])].join("\n\n");
+  return [rosterBlock, ...(rolesPrompt ? [rolesPrompt] : [])].join("\n\n");
 }
 
 export function formatWorkerSection(workerName: string): string {
   return [
-    `You are swarm worker "@${workerName}" collaborating on a shared message board.`,
-    '- Call `swarm_post({ to: ["..."], message })` to share findings, ask questions, or coordinate interface changes with `@coordinator`, peer workers named on the board, or `"all"`. `swarm_post` validates recipients against the live roster and reports currently active targets.',
-    "- Stay within your assigned scope and avoid overlapping file edits with peer workers.",
-    `- When your current step is complete or you need a reply, post with \`swarm_post\` and end your turn; your session stays warm in \`waiting\` and wakes automatically when \`@${workerName}\` is addressed.`,
+    `You are swarm worker "@${workerName}" collaborating with @coordinator and peer workers on a shared board.`,
+    "Coordinate shared contracts directly with relevant peers on the board via swarm_post.",
+    "Post your findings or questions with swarm_post and end your turn without repeating the report in assistant text; your session stays in waiting until addressed again.",
   ].join("\n");
 }

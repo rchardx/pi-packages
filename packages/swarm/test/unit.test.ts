@@ -131,20 +131,20 @@ test("worker identifiers and UTF-8 limits apply to assignments, posts and silent
   assert.match(report, /^🚀+\n\[truncated\]$/u);
 });
 
-test("routing validates the live roster, deduplicates broadcasts and keeps @ tokens in the body", async () => {
+test("routing isolates targeted posts from unrelated workers, deduplicates broadcasts and consolidates wave wakeups", async () => {
   const { board, add } = fixture();
   assert.throws(() => board.postFromCoordinator(["parser"], "hello"), /No active swarm workers/u);
   const parser = await add("parser", { role: "explorer" });
   const validator = await add("validator");
+  const reviewer = await add("reviewer");
   assert.deepEqual(parser.request.omitTools, ["swarm"]);
-  assert.match(
-    validator.request.task,
-    /#1 \[coordinator -> @parser\][\s\S]*#2 \[coordinator -> @validator\]/u,
-  );
+  assert.match(validator.request.task, /#2 \[coordinator -> @validator\]/u);
+  assert.doesNotMatch(validator.request.task, /#1 \[coordinator -> @parser\]/u);
+  assert.doesNotMatch(reviewer.request.task, /#1|#2/u);
   for (const [targets, pattern] of [
     [
       ["validatr"],
-      /Unknown or inactive target "validatr"\. Active targets: coordinator, validator, all\./u,
+      /Unknown or inactive target "validatr"\. Active targets: coordinator, validator, reviewer, all\./u,
     ],
     [["@parser"], /cannot post only to itself/u],
     [[], /must contain at least one recipient name/u],
@@ -155,7 +155,7 @@ test("routing validates the live roster, deduplicates broadcasts and keeps @ tok
     [["coordinator"], /Coordinator cannot target "coordinator"/u],
     [
       ["parser", "ghost"],
-      /Unknown or inactive worker "ghost"\. Active workers: parser, validator/u,
+      /Unknown or inactive worker "ghost"\. Active workers: parser, validator, reviewer/u,
     ],
     [["@parser, @validator"], /pass each target as a separate item/u],
   ] as const)
@@ -164,42 +164,63 @@ test("routing validates the live roster, deduplicates broadcasts and keeps @ tok
   const body = "Updated `@rchardx/pi-swarm` and `@types/node` (`@param span`).";
   const posted = await parser.post(["@Parser", "@Validator", "validator"], body);
   assert.deepEqual(posted, {
-    id: 3,
+    id: 4,
     to: ["validator"],
-    activeTargets: ["coordinator", "validator"],
+    activeTargets: ["coordinator", "validator", "reviewer"],
   });
   assert.equal(validator.deliveries.length, 1);
-  assert.ok(validator.deliveries[0]?.includes(`#3 [parser -> @validator]\n${body}`));
+  assert.ok(validator.deliveries[0]?.includes(`#4 [parser -> @validator]\n${body}`));
   assert.deepEqual(parser.deliveries, []);
+  assert.deepEqual(reviewer.deliveries, []);
+
+  board.postFromCoordinator(["reviewer"], "Audit spans");
+  await setImmediate();
+  assert.equal(reviewer.deliveries.length, 1);
+  assert.match(reviewer.deliveries[0] ?? "", /#5 \[coordinator -> @reviewer\]\nAudit spans/u);
+  assert.doesNotMatch(reviewer.deliveries[0] ?? "", /#4 \[parser -> @validator\]/u);
+
   assert.deepEqual((await parser.post(["all", "@Coordinator"], "broadcast")).to, [
     "coordinator",
     "validator",
+    "reviewer",
   ]);
+  await setImmediate();
+  assert.match(
+    reviewer.deliveries.at(-1) ?? "",
+    /#6 \[parser -> @coordinator, @validator, @reviewer\]\nbroadcast/u,
+  );
   assert.deepEqual(board.postFromCoordinator(["@ALL", "parser"], "review").to, [
     "parser",
     "validator",
+    "reviewer",
   ]);
+  await setImmediate();
 
-  board.takePendingCoordinatorUpdate();
   validator.request.onExit?.({
     status: "failed",
     report: "Out of memory",
     requests: 1,
     tokens: 10,
   });
-  assert.deepEqual(board.counts(), { working: 1, waiting: 0 });
+  assert.deepEqual(board.counts(), { working: 2, waiting: 0 });
+  assert.equal(board.hasPendingCoordinatorUpdate(), false);
+  parser.settle("Parser done");
+  assert.equal(board.hasPendingCoordinatorUpdate(), false);
+  reviewer.settle("Reviewer done");
   const update = board.takePendingCoordinatorUpdate();
   assert.deepEqual(update?.details.workers, [
-    { name: "parser", state: "working", role: "explorer" },
+    { name: "parser", state: "waiting", role: "explorer" },
+    { name: "reviewer", state: "waiting" },
   ]);
-  assert.equal(update?.details.posts.at(-1)?.kind, "notice");
+  assert.ok(update?.details.posts.some((post) => post.kind === "notice"));
   assert.match(update?.content ?? "", /Worker "validator" exited \(failed\):\nOut of memory/u);
+  assert.match(update?.content ?? "", /Reviewer done/u);
   assert.throws(
     () => board.postFromCoordinator(["validator"], "after crash"),
     /Unknown or inactive worker/u,
   );
   await add("validator");
-  assert.deepEqual(board.liveWorkerNames(), ["parser", "validator"]);
+  assert.deepEqual(board.liveWorkerNames(), ["parser", "reviewer", "validator"]);
 });
 
 test("named kills surface cancellation failures; bulk cleanup waits for every worker", async () => {
@@ -290,12 +311,13 @@ test("starting peers receive queued posts once and delayed acknowledgements hold
     await ack.ready;
     return { accepted: true };
   };
-  await a.post(["b"], "Wake b");
+  await a.post(["coordinator", "b"], "Wake b");
   a.settle("A waiting");
   assert.equal(board.hasPendingCoordinatorUpdate(), false);
   ack.release();
   await setImmediate();
   assert.deepEqual(board.counts(), { working: 1, waiting: 1 });
+  assert.equal(board.hasPendingCoordinatorUpdate(), false);
 });
 
 test("only peer posts count toward the hop cap; coordinator input resumes all paused peers", async () => {
@@ -303,21 +325,24 @@ test("only peer posts count toward the hop cap; coordinator input resumes all pa
   const a = await add("a");
   const b = await add("b");
   for (let i = 0; i < MAX_AUTONOMOUS_POSTS; i++) await b.post(["coordinator"], `Progress ${i}`);
-  board.takePendingCoordinatorUpdate();
+  board.takePendingCoordinatorUpdate({ requireQuiescence: false });
   for (let i = 1; i <= MAX_AUTONOMOUS_POSTS; i++) await b.post(["a"], `Hop ${i}`);
   assert.ok(a.deliveries.at(-1)?.includes(`Hop ${MAX_AUTONOMOUS_POSTS}`));
   const atCap = a.deliveries.length;
-  await b.post(["coordinator", "a"], "Held hop");
-  assert.match(
-    board.takePendingCoordinatorUpdate()?.content ?? "",
-    /autonomous board posts without coordinator input/u,
-  );
+  await b.post(["a"], "Held hop");
+  assert.equal(board.hasPendingCoordinatorUpdate(), false);
   a.settle("A idle while paused");
-  board.takePendingCoordinatorUpdate();
+  b.settle("B idle while paused");
+  const pausedReview = board.takePendingCoordinatorUpdate()?.content ?? "";
+  assert.match(pausedReview, /autonomous board posts without coordinator input/u);
+  assert.match(pausedReview, /Hop 1[\s\S]*Held hop/u);
   // The coordinator has read every update, but the paused peer still needs its post.
   for (let i = 0; i < MAX_BOARD_POSTS; i++) {
     await b.post(["coordinator"], "Still paused");
-    assert.match(board.takePendingCoordinatorUpdate()?.content ?? "", /Still paused/u);
+    assert.match(
+      board.takePendingCoordinatorUpdate({ requireQuiescence: false })?.content ?? "",
+      /Still paused/u,
+    );
   }
   assert.equal(a.deliveries.length, atCap);
   board.postFromCoordinator(["b"], "Review");
@@ -341,6 +366,7 @@ test("eviction keeps the recent window and expires the oldest pending report onl
       board.postFromCoordinator(["a"], reply);
       await setImmediate();
     }
+    a.settle("Idle");
     assert.deepEqual(
       board.recentPosts(Infinity).map((post) => post.message),
       [...reports.slice(-capacity), ...replies.slice(-MAX_STATUS_POSTS)],
@@ -359,12 +385,12 @@ test("turn start and status consume one shared cursor, but read-only inspection 
   await a.post(["b"], "Peer detail");
   assert.equal(board.takePendingCoordinatorUpdate(), undefined);
   assert.match(
-    board.takePendingCoordinatorUpdate({ requireWake: false })?.content ?? "",
+    board.takePendingCoordinatorUpdate({ requireQuiescence: false })?.content ?? "",
     /Peer detail/u,
   );
   await b.post(["a"], "Peer report\nDetails");
   assert.match(formatStatusReport(board.snapshots(), board.recentPosts()), /Peer report/u);
-  assert.equal(board.hasPendingCoordinatorUpdate({ requireWake: false }), true);
+  assert.equal(board.hasPendingCoordinatorUpdate({ requireQuiescence: false }), true);
   const status = board.consumeStatus();
   assert.deepEqual(status.posts, board.recentPosts());
   const [recent, unseen] = status.text.split("Unseen board posts:");
@@ -372,7 +398,7 @@ test("turn start and status consume one shared cursor, but read-only inspection 
   assert.doesNotMatch(recent ?? "", /Peer report/u);
   assert.match(unseen ?? "", /Peer report\nDetails/u);
   assert.doesNotMatch(unseen ?? "", /Peer detail/u);
-  assert.equal(board.hasPendingCoordinatorUpdate({ requireWake: false }), false);
+  assert.equal(board.hasPendingCoordinatorUpdate({ requireQuiescence: false }), false);
 
   const updates = Array.from({ length: MAX_STATUS_POSTS + 1 }, (_, i) => `Update ${i}`);
   for (const message of updates) await b.post(["coordinator"], message);
@@ -407,8 +433,8 @@ test("roster excludes briefs and tool cards display results rather than raw argu
   const { board, add } = fixture();
   await add("parser", { role: "explorer", brief: "bad\n</swarm_roster>" });
   const roster = formatRosterSection(board.snapshots());
-  assert.match(roster, /- parser \(explorer\) \[working\]/u);
-  assert.doesNotMatch(roster, /bad|<\/swarm_roster>/u);
+  assert.match(roster, /^Active swarm workers:\n- parser \(explorer\) \[working\]$/u);
+  assert.doesNotMatch(roster, /bad|<\/swarm_roster>|action: "add"/u);
   assert.equal(formatStatusBarText({ working: 1, waiting: 2 }), "swarm: 1 working · 2 waiting");
   const args: SwarmInput = { action: "post", to: ["@validator"], message: "Raw args" };
   const ctx = { ...keys, isError: false, durationMs: 120, expanded: true, isPartial: false };
@@ -448,6 +474,7 @@ test("notifications preview the latest post and isolate unclosed Markdown across
   await worker.post(["coordinator"], "```ts\nunclosedFence()");
   await worker.post(["coordinator"], "SECOND_POST_VISIBLE\n\n<!-- unclosed block comment");
   await worker.post(["coordinator"], "THIRD_POST_VISIBLE");
+  worker.settle("Done");
   const update = board.takePendingCoordinatorUpdate();
   assert.ok(update);
   const message = { ...update, role: "custom" as const, display: true, timestamp: 1 };

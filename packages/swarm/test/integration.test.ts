@@ -202,6 +202,8 @@ test("coordinator and warm role workers exchange board posts and attribute child
   assert.match(coordinator.text, /pass `role` to `swarm` `add`/u);
   assert.doesNotMatch(coordinator.text, /<subagent_roles>/u);
   assert.deepEqual(parser.tools, ["read", "swarm_post"]);
+  assert.match(parser.text, /<subagent_child>[\s\S]*Operate strictly within your assigned scope/u);
+  assert.doesNotMatch(parser.text, /You are a subagent executing|Finish with a concise report/u);
   assert.ok(validator.tools.includes("swarm_post"));
   assert.ok(!validator.tools.includes("write"));
   assert.equal(statuses.get("subagents"), undefined);
