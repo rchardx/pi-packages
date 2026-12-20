@@ -139,6 +139,7 @@ test("AskParameters, normalizeQuestions, and formatAskOutput enforce schema and 
     assert.equal(Value.Check(AskParameters, candidate), expected);
   }
 
+  const emojiId = `${"a".repeat(23)}🚀extra`;
   assert.deepEqual(
     normalizeQuestions([
       {
@@ -149,6 +150,11 @@ test("AskParameters, normalizeQuestions, and formatAskOutput enforce schema and 
           { label: "Localhost", description: "   " },
         ],
       },
+      {
+        id: emojiId,
+        question: "Emoji header boundary?",
+        options: [{ label: "Yes" }, { label: "No" }],
+      },
     ]),
     [
       {
@@ -156,6 +162,13 @@ test("AskParameters, normalizeQuestions, and formatAskOutput enforce schema and 
         header: "auth",
         question: "Which flow?\nChoose carefully.",
         options: [{ label: "Device code", description: "Works over SSH" }, { label: "Localhost" }],
+        multiSelect: false,
+      },
+      {
+        id: emojiId,
+        header: `${"a".repeat(23)}🚀`,
+        question: "Emoji header boundary?",
+        options: [{ label: "Yes" }, { label: "No" }],
         multiSelect: false,
       },
     ],
@@ -173,10 +186,12 @@ test("AskParameters, normalizeQuestions, and formatAskOutput enforce schema and 
       [{ id: "q1", question: "Q1?", options: [{ label: "Same" }, { label: "Same" }] }],
       /duplicate option label "Same"/u,
     ],
-    ...["Other", "other", OTHER_OPTION_LABEL].map((bad): [RawAskQuestion[], RegExp] => [
-      [{ id: "q1", question: "Q1?", options: [{ label: "A" }, { label: bad }] }],
-      /duplicates the built-in "Other…"/u,
-    ]),
+    ...["Other", "other", "Other...", "other…", OTHER_OPTION_LABEL].map(
+      (bad): [RawAskQuestion[], RegExp] => [
+        [{ id: "q1", question: "Q1?", options: [{ label: "A" }, { label: bad }] }],
+        /duplicates the built-in "Other…"/u,
+      ],
+    ),
     [
       [{ id: "   ", question: "Q1?", options: [{ label: "A" }, { label: "B" }] }],
       /id must not be blank/u,
@@ -199,7 +214,7 @@ test("AskParameters, normalizeQuestions, and formatAskOutput enforce schema and 
   assert.equal(formatAnswerChoice({ selected: ["A", "B"], customText: "C" }), "A, B, Other: C");
   assert.equal(
     formatAskOutput({ cancelled: true, answers: [] }),
-    "User cancelled the clarification prompt.",
+    "User cancelled the clarification prompt; no answers were submitted. Do not assume a choice.",
   );
   assert.equal(
     formatAskOutput({
