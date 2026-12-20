@@ -29,6 +29,13 @@ import {
   renderSwarmResult,
 } from "../src/render.ts";
 
+import {
+  ansiKeyHint,
+  ansiTheme,
+  assertCardLines,
+  assertClippedTitle,
+} from "../../../scripts/card-assertions.ts";
+
 function gate() {
   let release!: () => void;
   const ready = new Promise<void>((resolve) => {
@@ -564,6 +571,41 @@ test("roster, status bar, stop completions, and tool cards derive from live stat
     ),
   );
   assert.equal(kill.trim(), "Killed @parser · 0.1s");
+
+  const call = renderSwarmCall(
+    { action: "add", name: "parser", brief: "Inspect ".repeat(20) },
+    ansiTheme,
+  );
+  assertClippedTitle(call);
+  assertCardLines(call.render(36), 36);
+  const statusExpanded = renderSwarmResult(
+    {
+      content: [],
+      details: {
+        action: "status",
+        workers: [
+          {
+            name: "parser",
+            role: "explorer",
+            state: "working",
+            elapsedMs: 4000,
+            briefSummary: "Inspect parser spans and end_marker_token",
+          },
+        ],
+        posts: [],
+      },
+    },
+    ctx,
+    ansiTheme,
+    { ...ctx, keyHint: ansiKeyHint },
+  );
+  const header = statusExpanded.render(100)[0];
+  assert.ok(header?.includes(ansiTheme.fg("dim", " · ") + ansiKeyHint("", "to collapse")));
+  assert.ok(
+    stripVTControlCharacters(statusExpanded.render(40).join(""))
+      .replaceAll(/\s+/gu, " ")
+      .includes("end_marker_token"),
+  );
 });
 
 test("notifications preview the latest post and isolate unclosed Markdown across board posts", async () => {
@@ -601,4 +643,8 @@ test("notifications preview the latest post and isolate unclosed Markdown across
     cursor = lines.indexOf(expected, cursor + 1);
     assert.notEqual(cursor, -1, `Missing or out of order: ${expected}`);
   }
+
+  const collapsed = renderBoardNotification(message, options, ansiTheme);
+  assert.ok(collapsed);
+  assertCardLines(collapsed.render(36), 36);
 });

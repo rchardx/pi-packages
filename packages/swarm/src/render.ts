@@ -6,11 +6,13 @@ import {
   type ToolDefinition,
   type ToolRenderResultOptions,
 } from "@earendil-works/pi-coding-agent";
-import { Box, Container, Markdown, Spacer, Text, TruncatedText } from "@earendil-works/pi-tui";
+import { Box, Container, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
 import {
   durationPart,
   errorText,
   formatDuration,
+  joinMetadata,
+  oneLineText,
   sanitizeDisplayText,
   singleLine,
 } from "@rchardx/pi-subagents/protocol";
@@ -58,9 +60,9 @@ export function renderSwarmCall(args: Partial<SwarmInput> | undefined, theme: Th
   const head =
     theme.fg("toolTitle", theme.bold("swarm")) +
     (action ? ` ${theme.fg("accent", action)}` : "") +
-    (target ? ` ${theme.bold(target)}` : "") +
+    (target ? ` ${theme.fg("toolTitle", theme.bold(target))}` : "") +
     roleTag;
-  return new TruncatedText(head + (preview ? `  ${theme.fg("muted", preview)}` : ""), 0, 0);
+  return oneLineText(head + (preview ? `  ${theme.fg("muted", preview)}` : ""), theme);
 }
 
 export function renderSwarmResult(
@@ -79,13 +81,16 @@ export function renderSwarmResult(
     if (workers.length === 0 && posts.length === 0) {
       return new Text(theme.fg("dim", "No swarm workers active"), 0, 0);
     }
-    const meta = [
-      `${workers.length} worker${workers.length === 1 ? "" : "s"}`,
-      `${posts.length} recent post${posts.length === 1 ? "" : "s"}`,
-      ...durationPart(context.durationMs),
+    const headerLine = joinMetadata(
+      [
+        `${workers.length} worker${workers.length === 1 ? "" : "s"}`,
+        `${posts.length} recent post${posts.length === 1 ? "" : "s"}`,
+        ...durationPart(context.durationMs),
+      ],
+      theme,
       context.keyHint("app.tools.expand", expanded ? "to collapse" : "to expand"),
-    ];
-    view.addChild(new Text(theme.fg("dim", meta.join(" · ")), 0, 0));
+    );
+    view.addChild(new Text(headerLine, 0, 0));
     if (expanded) {
       if (workers.length > 0) {
         view.addChild(new Spacer(1));
@@ -97,16 +102,14 @@ export function renderSwarmResult(
             formatDuration(worker.elapsedMs),
             worker.briefSummary,
           ];
-          view.addChild(
-            new TruncatedText(theme.fg("muted", sanitizeDisplayText(parts.join(" · "))), 0, 0),
-          );
+          view.addChild(new Text(theme.fg("muted", sanitizeDisplayText(parts.join(" · "))), 0, 0));
         }
       }
       if (posts.length > 0) {
         view.addChild(new Spacer(1));
         for (const post of posts) {
           const line = `#${post.id} [${post.from} -> ${post.to.map((t) => `@${t}`).join(", ")}] ${singleLine(post.message, 96)}`;
-          view.addChild(new TruncatedText(theme.fg("muted", sanitizeDisplayText(line)), 0, 0));
+          view.addChild(new Text(theme.fg("muted", sanitizeDisplayText(line)), 0, 0));
         }
       }
     }
@@ -122,12 +125,12 @@ export function renderSwarmResult(
           : "No active workers to kill"
         : `Posted #${details.postId ?? 1} to ${(details.to ?? []).map((n) => `@${n}`).join(", ")}`;
   const body = details.body ? sanitizeDisplayText(details.body).trim() : "";
-  const meta = [
-    sanitizeDisplayText(summary),
-    ...durationPart(context.durationMs),
-    ...(body ? [context.keyHint("app.tools.expand", expanded ? "to collapse" : "to expand")] : []),
-  ];
-  view.addChild(new Text(theme.fg("dim", meta.join(" · ")), 0, 0));
+  const headerLine = joinMetadata(
+    [sanitizeDisplayText(summary), ...durationPart(context.durationMs)],
+    theme,
+    body ? context.keyHint("app.tools.expand", expanded ? "to collapse" : "to expand") : undefined,
+  );
+  view.addChild(new Text(headerLine, 0, 0));
   if (expanded && body) {
     view.addChild(new Spacer(1));
     view.addChild(new Markdown(body, 0, 0, getMarkdownTheme()));
@@ -150,11 +153,15 @@ export const renderBoardNotification: MessageRenderer<BoardUpdateDetails> = (
     posts.length === 1
       ? `#${latest.id} ${latest.from} -> ${latest.to.map((t) => `@${t}`).join(", ")}`
       : `${posts.length} board posts`;
+  const sep = theme.fg("dim", " · ");
   const preview = singleLine(latest.message, 72);
-  const headline = `${icon} ${theme.bold("swarm board")} · ${sanitizeDisplayText(countLabel)}${preview ? ` · ${preview}` : ""}`;
+  const headline =
+    `${icon} ${theme.fg("customMessageText", theme.bold("swarm board"))}` +
+    `${sep}${theme.fg("muted", sanitizeDisplayText(countLabel))}` +
+    (preview ? `${sep}${theme.fg("muted", preview)}` : "");
 
   const box = new Box(options.outputPad, 1, (text) => theme.bg("customMessageBg", text));
-  box.addChild(options.expanded ? new Text(headline, 0, 0) : new TruncatedText(headline, 0, 0));
+  box.addChild(options.expanded ? new Text(headline, 0, 0) : oneLineText(headline, theme));
   if (options.expanded) {
     for (const post of posts) {
       const targets = post.to.map((name) => `@${singleLine(name, 32)}`).join(", ");

@@ -131,6 +131,18 @@ function pushPrefixedWrapped(
   }
 }
 
+function pushChipRows(lines: string[], chips: readonly string[], width: number): void {
+  let row = "";
+  for (const chip of chips) {
+    if (row && visibleWidth(row) + 1 + visibleWidth(chip) > width) {
+      lines.push(row);
+      row = "";
+    }
+    row += visibleWidth(chip) >= width ? truncateToWidth(chip, width) : ` ${chip}`;
+  }
+  if (row) lines.push(row);
+}
+
 export function createAskComponent(
   questions: readonly AskQuestion[],
   tui: TUI,
@@ -410,7 +422,7 @@ export function createAskComponent(
           ? theme.bg("selectedBg", theme.fg("text", submitLabel))
           : theme.fg(ready ? "success" : "dim", submitLabel),
       );
-      pushPrefixedWrapped(lines, " ", chips.join(" "), safeWidth);
+      pushChipRows(lines, chips, safeWidth);
       lines.push("");
     }
 

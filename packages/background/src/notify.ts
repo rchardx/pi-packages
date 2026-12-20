@@ -4,7 +4,15 @@ import type {
   Theme,
   ToolRenderResultOptions,
 } from "@earendil-works/pi-coding-agent";
-import { Box, Container, Spacer, Text, TruncatedText } from "@earendil-works/pi-tui";
+import {
+  Box,
+  type Component,
+  Container,
+  Spacer,
+  sliceByColumn,
+  Text,
+  visibleWidth,
+} from "@earendil-works/pi-tui";
 import { type JobOutcome, type JobRecord, sanitizeDisplay } from "./jobs.ts";
 
 export { sanitizeDisplay } from "./jobs.ts";
@@ -121,6 +129,30 @@ export function buildNotification(
   };
 }
 
+const INLINE_SGR_RESET = "\u001b[22;23;24;25;27;28;29;39m";
+
+function oneLineText(text: string, theme: Pick<Theme, "fg">, prefix = "", suffix = ""): Component {
+  const body = (text.split("\n", 1)[0] ?? "").replaceAll("\t", "   ");
+  const line = prefix + body + suffix;
+  const ellipsis = theme.fg("dim", "…");
+  const ending = INLINE_SGR_RESET + ellipsis;
+  return {
+    invalidate() {},
+    render(width: number): string[] {
+      if (width <= 0) return [""];
+      if (visibleWidth(line) <= width) return [line];
+      const budget = width - visibleWidth(ellipsis);
+      if (budget <= 0) return [ellipsis];
+      if (suffix) {
+        const available = budget - visibleWidth(prefix) - visibleWidth(suffix);
+        const preview = sliceByColumn(body, 0, available, true);
+        if (visibleWidth(preview) > 0) return [prefix + preview + ending + suffix];
+      }
+      return [sliceByColumn(line, 0, budget, true) + ending];
+    },
+  };
+}
+
 function formatSeconds(ms: number | undefined): string | undefined {
   return ms !== undefined ? `${(ms / 1000).toFixed(1)}s` : undefined;
 }
@@ -140,10 +172,10 @@ export function renderStartResult(
 export function renderCancelCall(
   args: { job_id?: string } | undefined,
   theme: Pick<Theme, "fg" | "bold">,
-): TruncatedText {
+): Component {
   const title = theme.fg("toolTitle", theme.bold("bash_cancel"));
   const raw = typeof args?.job_id === "string" ? oneLine(args.job_id, 64) : "";
-  return new TruncatedText(raw ? `${title}  ${theme.fg("accent", raw)}` : title, 0, 0);
+  return oneLineText(raw ? `${title}  ${theme.fg("accent", raw)}` : title, theme);
 }
 
 export function renderCancelResult(
@@ -166,16 +198,20 @@ export function renderCancelResult(
   }
   const { details } = result;
   const tail = sanitizeDisplay(details.tail).trim();
-  const parts = [`Cancelled ${sanitizeDisplay(details.jobId)}`, sanitizeDisplay(details.command)];
+  const sep = theme.fg("dim", " · ");
+  const prefix = `${theme.fg("dim", `Cancelled ${sanitizeDisplay(details.jobId)}`)}${sep}`;
+  const command = theme.fg("muted", sanitizeDisplay(details.command));
+  const tailParts: string[] = [];
   const duration = formatSeconds(context.durationMs);
-  if (duration) parts.push(duration);
+  if (duration) tailParts.push(theme.fg("dim", duration));
   if (tail) {
-    parts.push(context.keyHint("app.tools.expand", options.expanded ? "to collapse" : "to expand"));
+    tailParts.push(
+      context.keyHint("app.tools.expand", options.expanded ? "to collapse" : "to expand"),
+    );
   }
-  if (!options.expanded) {
-    return new TruncatedText(theme.fg("dim", parts.join(" · ")), 0, 0);
-  }
-  const header = new Text(theme.fg("dim", parts.join(" · ")), 0, 0);
+  const suffix = tailParts.length > 0 ? `${sep}${tailParts.join(sep)}` : "";
+  if (!options.expanded) return oneLineText(command, theme, prefix, suffix);
+  const header = new Text(prefix + command + suffix, 0, 0);
   if (!tail) return header;
   const container = new Container();
   container.addChild(header);
@@ -211,11 +247,12 @@ export function renderNotification(
     `${theme.fg("muted", sanitizeDisplay(details.command))}`;
 
   const box = new Box(outputPad, 1, (text) => theme.bg("customMessageBg", text));
-  box.addChild(expanded ? new Text(summary, 0, 0) : new TruncatedText(summary, 0, 0));
+  box.addChild(expanded ? new Text(summary, 0, 0) : oneLineText(summary, theme));
   if (expanded) {
     const error = typeof details.error === "string" ? sanitizeDisplay(details.error).trim() : "";
-    if (error) box.addChild(new Text(theme.fg("error", `Error: ${error}`), 0, 0));
     const tail = sanitizeDisplay(details.tail).trim();
+    if (error || tail) box.addChild(new Spacer(1));
+    if (error) box.addChild(new Text(theme.fg("error", `Error: ${error}`), 0, 0));
     if (tail) box.addChild(new Text(theme.fg("toolOutput", tail), 0, 0));
   }
   return box;

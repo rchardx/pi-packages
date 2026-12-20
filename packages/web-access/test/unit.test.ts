@@ -12,6 +12,7 @@ import { gzipSync } from "node:zlib";
 import {
   DefaultResourceLoader,
   initTheme,
+  keyHint,
   SettingsManager,
   ToolExecutionComponent,
   type ToolRenderers,
@@ -23,9 +24,13 @@ import {
   type Terminal,
   TUI_KEYBINDINGS,
   TuiMainScreen,
-  visibleWidth,
 } from "@earendil-works/pi-tui";
 import { Check } from "typebox/value";
+import {
+  ansiTheme,
+  assertCardLines,
+  assertClippedTitle,
+} from "../../../scripts/card-assertions.ts";
 import {
   DEEPSEEK_API_ORIGIN,
   EXA_API_ORIGIN,
@@ -39,7 +44,7 @@ import { fetchParameters, MAX_FETCH_OBJECTIVE_CHARACTERS } from "../src/fetch.ts
 import { fetchDeepSeek, searchDeepSeek } from "../src/providers/deepseek.ts";
 import { searchExa } from "../src/providers/exa.ts";
 import { fetchParallel, searchParallel } from "../src/providers/parallel.ts";
-import { displayText } from "../src/render.ts";
+import { displayText, renderWebCall } from "../src/render.ts";
 import {
   FETCH_TIMEOUT_MS,
   MAX_RESPONSE_BYTES,
@@ -737,7 +742,7 @@ test("TUI call/result cards render normalized fetch URLs, wrap expanded headings
   setKeybindings(
     new KeybindingsManager(
       { ...TUI_KEYBINDINGS, "app.tools.expand": { defaultKeys: "ctrl+o" } },
-      { "app.tools.expand": "alt+o" },
+      { "app.tools.expand": "ctrl+g" },
     ),
   );
 
@@ -781,6 +786,7 @@ test("TUI call/result cards render normalized fetch URLs, wrap expanded headings
     "error: missing file | ok | img | done",
   );
 
+  assertClippedTitle(renderWebCall("fetch", {}, ansiTheme));
   const fetchCard = card("fetch", {});
   assert.match(text(fetchCard), /^web_fetch/u);
   fetchCard.updateArgs({ url: `${url}#ignored-fragment` });
@@ -809,8 +815,11 @@ test("TUI call/result cards render normalized fetch URLs, wrap expanded headings
   assert.deepEqual(lines(fetchCard), [
     `web_fetch  ${url}#ignored-fragment`,
     longTitle,
-    "DeepSeek · 2.4s · alt+o to expand",
+    "DeepSeek · 2.4s · ctrl+g to expand",
   ]);
+  const hint = keyHint("app.tools.expand", "to expand");
+  const metadata = fetchCard.render(100).join("");
+  assert.ok(["39", "22;39"].some((sgr) => metadata.includes(` · ${ESC}[${sgr}m${hint}`)));
   // Narrow collapsed truncates title; narrow expanded wraps full title AND reveals normalized requested URL!
   assert.doesNotMatch(text(fetchCard, false, 42), /Storage Engines/u);
   const narrowExpandedFetch = lines(fetchCard, true, 42).join(" ");
@@ -819,7 +828,7 @@ test("TUI call/result cards render normalized fetch URLs, wrap expanded headings
   assert.deepEqual(wideExpandedFetch.slice(0, 4), [
     `web_fetch  ${url}#ignored-fragment`,
     longTitle,
-    "DeepSeek · 2.4s · alt+o to collapse",
+    "DeepSeek · 2.4s · ctrl+g to collapse",
     url,
   ]);
   assert.match(wideExpandedFetch.join("\n"), /Body heading[\s\S]*A bold paragraph\./u);
@@ -840,14 +849,14 @@ test("TUI call/result cards render normalized fetch URLs, wrap expanded headings
   assert.match(stripVTControlCharacters(rawRendered), /safetext/u);
   assert.equal(unsafeFetched.content[0]?.text.includes(unsafePayload), true);
 
-  // Theme invalidation and strict width bounds across narrow Unicode layouts.
+  // Theme invalidation, background-preserving truncation, and strict width bounds across narrow Unicode layouts.
   for (const themeName of ["dark", "light"] as const) {
     initTheme(themeName);
     fetchCard.invalidate();
     for (const expanded of [false, true]) {
       fetchCard.setExpanded(expanded);
       for (const width of [20, 40, 80]) {
-        assert.ok(fetchCard.render(width).every((line) => visibleWidth(line) <= width));
+        assertCardLines(fetchCard.render(width), width);
       }
     }
   }
@@ -878,7 +887,7 @@ test("TUI call/result cards render normalized fetch URLs, wrap expanded headings
   assert.deepEqual(lines(focusedCard), [
     `web_fetch  ${url}  authentication headers`,
     "Parallel auth",
-    "Parallel · excerpts · 0.4s · alt+o to expand",
+    "Parallel · excerpts · 0.4s · ctrl+g to expand",
   ]);
   assert.match(
     text(focusedCard, true),
@@ -917,7 +926,7 @@ test("TUI call/result cards render normalized fetch URLs, wrap expanded headings
   searchCard.updateResult({ ...exaSearched, isError: false, durationMs: 1400 });
   assert.deepEqual(lines(searchCard), [
     "web_search  release notes  nodejs.org, github.com +1 · -nodejs.org/dist · ≥2025-01-01",
-    "Exa · deep-lite · 1 result · 1.4s · alt+o to expand",
+    "Exa · deep-lite · 1 result · 1.4s · ctrl+g to expand",
   ]);
   assert.match(
     text(searchCard, true),
@@ -1047,7 +1056,7 @@ test("TUI call/result cards render normalized fetch URLs, wrap expanded headings
     content: [{ type: "text", text: `${"Legacy\n".repeat(12)}Last line` }],
     isError: false,
   });
-  assert.match(text(legacyCard, false), /alt\+o to expand/u);
+  assert.match(text(legacyCard, false), /ctrl\+g to expand/u);
   assert.doesNotMatch(text(legacyCard, false), /Last line/u);
   assert.match(text(legacyCard, true), /Last line/u);
 });

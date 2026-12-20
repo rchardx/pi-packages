@@ -1,10 +1,11 @@
 import { getMarkdownTheme, type MessageRenderer } from "@earendil-works/pi-coding-agent";
-import { Box, Markdown, Spacer, Text, TruncatedText } from "@earendil-works/pi-tui";
+import { Box, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
 import {
   boundedUtf8,
   formatDuration,
   MAIN_AGENT_ID,
   type MessageEnvelope,
+  oneLineText,
   type Result,
   record,
   type Status,
@@ -118,11 +119,18 @@ export const renderNotification: MessageRenderer<ResultDetails> = (message, opti
   const label = details.role
     ? `subagent ${details.id.slice(0, 8)} (${details.role})`
     : `subagent ${details.id.slice(0, 8)}`;
-  const summary = `${sanitizeDisplayText(statusPhrase(details.status))} · ${formatDuration(details.durationMs)}`;
-  const task = sanitizeDisplayText(details.task).replaceAll("\n", " ");
-  const headline = `${icon} ${theme.bold(sanitizeDisplayText(label))} · ${summary} · ${task}`;
+  const sep = theme.fg("dim", " · ");
+  const status = theme.fg(
+    succeeded ? "muted" : "error",
+    sanitizeDisplayText(statusPhrase(details.status)),
+  );
+  const duration = theme.fg("dim", formatDuration(details.durationMs));
+  const task = theme.fg("muted", sanitizeDisplayText(details.task).replaceAll("\n", " "));
+  const headline =
+    `${icon} ${theme.fg("customMessageText", theme.bold(sanitizeDisplayText(label)))}` +
+    `${sep}${status}${sep}${duration}${sep}${task}`;
   const box = new Box(options.outputPad, 1, (text) => theme.bg("customMessageBg", text));
-  box.addChild(options.expanded ? new Text(headline, 0, 0) : new TruncatedText(headline, 0, 0));
+  box.addChild(options.expanded ? new Text(headline, 0, 0) : oneLineText(headline, theme));
   if (options.expanded) {
     const requestLabel = details.requests === 1 ? "1 request" : `${details.requests} requests`;
     box.addChild(
@@ -154,10 +162,12 @@ export const renderMessageNotification: MessageRenderer<MessageEnvelope> = (
   if (!details) return undefined;
   const senderLabel =
     details.from === MAIN_AGENT_ID ? MAIN_AGENT_ID : `subagent ${details.from.slice(0, 8)}`;
-  const sender = `${theme.fg("accent", "✉")} ${theme.bold(sanitizeDisplayText(senderLabel))}`;
-  const headline = options.expanded ? sender : `${sender} · ${singleLine(details.message)}`;
+  const sender = `${theme.fg("accent", "✉")} ${theme.fg("customMessageText", theme.bold(sanitizeDisplayText(senderLabel)))}`;
+  const headline = options.expanded
+    ? sender
+    : `${sender}${theme.fg("dim", " · ")}${theme.fg("muted", singleLine(details.message))}`;
   const box = new Box(options.outputPad, 1, (text) => theme.bg("customMessageBg", text));
-  box.addChild(options.expanded ? new Text(headline, 0, 0) : new TruncatedText(headline, 0, 0));
+  box.addChild(options.expanded ? new Text(headline, 0, 0) : oneLineText(headline, theme));
   if (options.expanded) {
     box.addChild(
       new Text(theme.fg("dim", sanitizeDisplayText(`${details.from} → ${details.to}`)), 0, 0),

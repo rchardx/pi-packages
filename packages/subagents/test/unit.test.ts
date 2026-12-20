@@ -7,6 +7,12 @@ import { setImmediate, setTimeout as sleep } from "node:timers/promises";
 import { stripVTControlCharacters } from "node:util";
 import { initTheme, type MessageRenderer, type Theme } from "@earendil-works/pi-coding-agent";
 import { type Component, visibleWidth } from "@earendil-works/pi-tui";
+import {
+  ansiKeyHint,
+  ansiTheme,
+  assertCardLines,
+  assertClippedTitle,
+} from "../../../scripts/card-assertions.ts";
 import { completeSubagentArgs } from "../index.ts";
 import { parentOptions } from "../src/cli.ts";
 import {
@@ -426,6 +432,14 @@ test("notification cards wrap summaries and expand into Markdown with full IDs",
     stripVTControlCharacters(msgExpanded?.render(100).join("\n") ?? ""),
     new RegExp(`${CHILD_ID} → main`, "u"),
   );
+
+  for (const card of [
+    renderNotification(customMsg(NOTIFICATION_TYPE, built.details), msgOptions(false), ansiTheme),
+    renderMessageNotification(customMsg(MESSAGE_TYPE, envelope), msgOptions(false), ansiTheme),
+  ]) {
+    assert.ok(card);
+    assertCardLines(card.render(40), 40);
+  }
 });
 
 test("tool renderers derive solely from details, wrap expanded UUIDs, and distinguish active state", () => {
@@ -436,6 +450,7 @@ test("tool renderers derive solely from details, wrap expanded UUIDs, and distin
     renderLines(renderSubagentCall({ task: "Inspect", role: "explorer" }, plainTheme)),
     ["subagent (explorer)  Inspect"],
   );
+  assertClippedTitle(renderSubagentCall({}, ansiTheme));
   const started = result({ id: CHILD_ID, task: "## Real task\n\nCheck **pricing.py**." });
   assert.deepEqual(
     renderLines(renderSubagentResult(started, expanded, plainTheme, resultContext(300))),
@@ -456,6 +471,11 @@ test("tool renderers derive solely from details, wrap expanded UUIDs, and distin
   const list = result({
     agents: [{ id: CHILD_ID, role: "explorer", elapsedMs: 12_000, task: "Inspect repository" }],
   });
+  const header = renderListResult(list, expanded, ansiTheme, {
+    ...resultContext(),
+    keyHint: ansiKeyHint,
+  }).render(100)[0];
+  assert.ok(header?.includes(ansiTheme.fg("dim", " · ") + ansiKeyHint("", "to collapse")));
   const narrow = renderLines(renderListResult(list, expanded, plainTheme, resultContext()), 24);
   assert.ok(
     narrow

@@ -3,6 +3,7 @@ import { before, test } from "node:test";
 import { stripVTControlCharacters } from "node:util";
 import {
   initTheme,
+  keyHint,
   type Theme,
   ToolExecutionComponent,
   type ToolRenderers,
@@ -18,6 +19,11 @@ import {
   visibleWidth,
 } from "@earendil-works/pi-tui";
 import { Value } from "typebox/value";
+import {
+  ansiTheme,
+  assertCardLines,
+  assertClippedTitle,
+} from "../../../scripts/card-assertions.ts";
 import { renderAskCall, renderAskResult } from "../src/render.ts";
 import { runRpcAsk } from "../src/rpc.ts";
 import {
@@ -212,6 +218,10 @@ test("AskParameters, normalizeQuestions, and formatAskOutput enforce schema and 
   assert.equal(sanitizeDisplayText(`a${ESC}[2Jb\u0000\u0007c`), "abc");
   assert.equal(singleLine("hello\n  world\t!"), "hello world !");
   assert.equal(formatAnswerChoice({ selected: ["A", "B"], customText: "C" }), "A, B, Other: C");
+  assert.equal(
+    formatAnswerChoice({ selected: [], customText: "Custom only" }),
+    "Other: Custom only",
+  );
   assert.equal(
     formatAskOutput({ cancelled: true, answers: [] }),
     "User cancelled the clarification prompt; no answers were submitted. Do not assume a choice.",
@@ -522,11 +532,12 @@ test("TUI component honors width bounds and remapped, conflicting, or disabled k
   });
   comp.focused = true;
 
-  for (const width of [20, 40, 80]) {
+  for (const width of [20, 30, 40, 80]) {
     assert.ok(
       comp.render(width).every((line) => visibleWidth(line.replaceAll(CURSOR_MARKER, "")) <= width),
     );
   }
+  assert.ok(plainText(comp.render(30)).includes("✓ Submit"));
   assert.match(
     plainText(comp.render(100)),
     /Tab\/Shift\+Tab\/← switch · k\/j move · right select · ctrl\+q cancel/u,
@@ -576,7 +587,7 @@ test("TUI component honors width bounds and remapped, conflicting, or disabled k
 test("renderAskCall and renderAskResult format headers, summaries, expand hints, and sanitized errors", (t) => {
   const customExpand = new KeybindingsManager(
     { ...TUI_KEYBINDINGS, "app.tools.expand": { defaultKeys: "ctrl+o" } },
-    { "app.tools.expand": "alt+o" },
+    { "app.tools.expand": "ctrl+g" },
   );
   setKeybindings(customExpand);
   t.after(() => setKeybindings(defaultBindings));
@@ -606,6 +617,7 @@ test("renderAskCall and renderAskResult format headers, summaries, expand hints,
       .slice(2, -1);
   };
 
+  assertClippedTitle(renderAskCall({}, ansiTheme));
   const single = makeCard({});
   assert.deepEqual(cardLines(single), ["ask"]);
   single.updateArgs({ questions: [{ id: "auth", question: "Which\nauth flow?" }] });
@@ -625,15 +637,48 @@ test("renderAskCall and renderAskResult format headers, summaries, expand hints,
   });
   assert.deepEqual(cardLines(single), [
     "ask  Which auth flow?",
-    "Answered: Device code · 1.8s · alt+o to expand",
+    "Answered: Device code · 1.8s · ctrl+g to expand",
   ]);
   assert.deepEqual(cardLines(single, true), [
     "ask  Which auth flow?",
-    "Answered 1 question · 1.8s · alt+o to collapse",
+    "Answered 1 question · 1.8s · ctrl+g to collapse",
     "",
     "Auth — Which auth flow?",
     "  → Device code",
   ]);
+
+  const customAnswer = "你的按需生成 modelOverride 方案很好，按这个方向继续推进";
+  single.updateResult({
+    content: [{ type: "text", text: `Answer (auth): Other: ${customAnswer}` }],
+    details: {
+      cancelled: false,
+      answers: [
+        {
+          id: "auth",
+          header: "Auth",
+          question: "Which auth flow?",
+          selected: [],
+          customText: customAnswer,
+        },
+      ],
+    },
+    isError: false,
+    durationMs: 33400,
+  });
+  assert.deepEqual(cardLines(single, false, 120), [
+    "ask  Which auth flow?",
+    `Answered: ${customAnswer} · 33.4s · ctrl+g to expand`,
+  ]);
+  const clippedLine = cardLines(single, false, 60)[1] ?? "";
+  assert.match(clippedLine, /^Answered: 你的按需生成.*… · 33\.4s · ctrl\+g to expand$/u);
+  const hint = keyHint("app.tools.expand", "to expand");
+  const styled = single.render(60).join("");
+  assert.ok(styled.includes(activeTheme.fg("dim", " · ") + hint));
+  // Keep metadata only if the first wide character fits.
+  const shortest = "Answered: 你… · 33.4s · ctrl+g to expand";
+  const width = visibleWidth(shortest);
+  assert.match(cardLines(single, false, width - 1)[1] ?? "", /^Answered: 你的.*…$/u);
+  assert.equal(cardLines(single, false, width)[1], shortest);
 
   const multi = makeCard({
     questions: [
@@ -661,7 +706,7 @@ test("renderAskCall and renderAskResult format headers, summaries, expand hints,
   });
   assert.deepEqual(cardLines(multi), [
     "ask (2 questions)  Auth · scopes",
-    "Answered 2 questions · 3.2s · alt+o to expand",
+    "Answered 2 questions · 3.2s · ctrl+g to expand",
   ]);
 
   const payload = "check\x1b[2J\x1b]52;c;YQ==\x07\x00\x07中文问题";
@@ -674,13 +719,16 @@ test("renderAskCall and renderAskResult format headers, summaries, expand hints,
     },
     isError: false,
   });
-  for (const width of [20, 40, 80]) {
-    dirty.setExpanded(true);
-    const rendered = dirty.render(width);
-    assert.ok(rendered.every((line) => visibleWidth(line) <= width));
-    const joined = rendered.join("\n");
-    for (const control of ["\x1b[2J", "\x1b]52;", "\x00", "\x07"]) {
-      assert.ok(!joined.includes(control));
+  for (const expanded of [false, true]) {
+    for (const width of [20, 40, 80]) {
+      for (const card of [single, multi, dirty]) {
+        card.setExpanded(expanded);
+        assertCardLines(card.render(width), width);
+      }
+      const joined = dirty.render(width).join("\n");
+      for (const control of ["\x1b[2J", "\x1b]52;", "\x00", "\x07"]) {
+        assert.ok(!joined.includes(control));
+      }
     }
   }
 

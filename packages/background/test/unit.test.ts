@@ -1,7 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setImmediate } from "node:timers/promises";
+import { stripVTControlCharacters } from "node:util";
 import { CURSOR_MARKER, visibleWidth } from "@earendil-works/pi-tui";
+import {
+  ansiKeyHint,
+  ansiTheme,
+  assertCardLines,
+  assertClippedTitle,
+} from "../../../scripts/card-assertions.ts";
 import { type JobRecord, MAX_JOBS, SessionJobs, TAIL_BYTES, TailBuffer } from "../src/jobs.ts";
 import {
   buildNotification,
@@ -268,4 +275,38 @@ test("VT500 sanitizers, tailText bounding, and TUI cards uphold display invarian
     assert.equal(wideExpanded.includes("ctrl+o to collapse"), Boolean(tail));
     assert.equal(wideExpanded.includes("ready on :3000"), Boolean(tail));
   }
+
+  assertClippedTitle(renderCancelCall({}, ansiTheme));
+  const ansiNote = renderNotification({ details: built.details }, { expanded: false }, ansiTheme);
+  assert.ok(ansiNote);
+  assertCardLines(ansiNote.render(36), 36);
+  const ansiCancel = renderCancelResult(
+    {
+      content: [{ type: "text", text: "Cancelled" }],
+      details: {
+        jobId: "bg_a1b2c3d4",
+        command: "测试\tdev --workspace important-service-with-very-long-arguments",
+        tail: "ready",
+      },
+    },
+    { expanded: false, isPartial: false },
+    ansiTheme,
+    {
+      isError: false,
+      durationMs: 200,
+      keyHint: ansiKeyHint,
+    },
+  );
+  const mediumCancel = ansiCancel.render(72)[0] ?? "";
+  assertCardLines([mediumCancel], 72);
+  assert.ok(mediumCancel.includes(ansiTheme.fg("dim", " · ") + ansiKeyHint("", "to expand")));
+  const prefix = "Cancelled bg_a1b2c3d4 · ";
+  const suffix = " · 0.2s · ctrl+o to expand";
+  const shortest = `${prefix}测…${suffix}`;
+  const width = visibleWidth(shortest);
+  const summary = (columns: number) =>
+    stripVTControlCharacters(ansiCancel.render(columns).join(""));
+  assert.equal(summary(width), shortest);
+  assert.ok(summary(width - 1).startsWith(`${prefix}测试   dev`));
+  assert.match(stripVTControlCharacters(mediumCancel), /… · 0\.2s · ctrl\+o to expand$/u);
 });

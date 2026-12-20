@@ -5,14 +5,16 @@ import {
   type ToolDefinition,
   type ToolRenderResultOptions,
 } from "@earendil-works/pi-coding-agent";
-import { Container, Markdown, Spacer, Text, TruncatedText } from "@earendil-works/pi-tui";
+import { Container, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
 import type { WaitOutcome } from "./inbox.ts";
 import { statusPhrase } from "./notify.ts";
 import {
   durationPart,
   errorText,
   formatDuration,
+  joinMetadata,
   MAIN_AGENT_ID,
+  oneLineText,
   type Result,
   type RunningAgent,
   sanitizeDisplayText,
@@ -33,13 +35,13 @@ function markdownResult(
   theme: Theme,
   context: RenderContext,
 ) {
-  const metadata = [
-    sanitizeDisplayText(summary),
-    ...durationPart(context.durationMs),
+  const headerLine = joinMetadata(
+    [sanitizeDisplayText(summary), ...durationPart(context.durationMs)],
+    theme,
     context.keyHint("app.tools.expand", expanded ? "to collapse" : "to expand"),
-  ];
+  );
   const view = new Container();
-  view.addChild(new Text(theme.fg("dim", metadata.join(" · ")), 0, 0));
+  view.addChild(new Text(headerLine, 0, 0));
   const text = expanded && body && sanitizeDisplayText(body).trim();
   if (text) {
     view.addChild(new Spacer(1));
@@ -58,7 +60,7 @@ export function renderSubagentCall(
   const title =
     theme.fg("toolTitle", theme.bold("subagent")) +
     (role ? ` ${theme.fg("accent", `(${role})`)}` : "");
-  return new TruncatedText(title + (task ? `  ${theme.fg("muted", task)}` : ""), 0, 0);
+  return oneLineText(title + (task ? `  ${theme.fg("muted", task)}` : ""), theme);
 }
 
 export function renderSubagentResult(
@@ -80,10 +82,9 @@ export function renderSubagentResult(
 
 export function renderCancelCall(args: Partial<{ id: string }> | undefined, theme: Theme) {
   const id = typeof args?.id === "string" ? singleLine(args.id, 64).slice(0, 8) : "";
-  return new TruncatedText(
+  return oneLineText(
     theme.fg("toolTitle", theme.bold("subagent_cancel")) + (id ? `  ${theme.fg("muted", id)}` : ""),
-    0,
-    0,
+    theme,
   );
 }
 
@@ -106,7 +107,7 @@ export function renderCancelResult(
 }
 
 export function renderListCall(_args: unknown, theme: Theme) {
-  return new TruncatedText(theme.fg("toolTitle", theme.bold("subagent_list")), 0, 0);
+  return oneLineText(theme.fg("toolTitle", theme.bold("subagent_list")), theme);
 }
 
 export function renderListResult(
@@ -118,13 +119,13 @@ export function renderListResult(
   if (context.isError) return errorText(result, theme);
   const { agents } = result.details;
   if (agents.length === 0) return new Text(theme.fg("dim", "No subagents running"), 0, 0);
-  const metadata = [
-    `${agents.length} running`,
-    ...durationPart(context.durationMs),
+  const headerLine = joinMetadata(
+    [`${agents.length} running`, ...durationPart(context.durationMs)],
+    theme,
     context.keyHint("app.tools.expand", expanded ? "to collapse" : "to expand"),
-  ];
+  );
   const view = new Container();
-  view.addChild(new Text(theme.fg("dim", metadata.join(" · ")), 0, 0));
+  view.addChild(new Text(headerLine, 0, 0));
   if (expanded) {
     view.addChild(new Spacer(1));
     for (const agent of agents) {
@@ -147,7 +148,7 @@ export function renderSendCall(
   const title =
     theme.fg("toolTitle", theme.bold("subagent_send")) +
     (target ? ` ${theme.fg("accent", `→ ${target}`)}` : "");
-  return new TruncatedText(title + (preview ? `  ${theme.fg("muted", preview)}` : ""), 0, 0);
+  return oneLineText(title + (preview ? `  ${theme.fg("muted", preview)}` : ""), theme);
 }
 
 export function renderSendResult(
@@ -177,11 +178,10 @@ export function renderWaitCall(
     ...(ids.length > 0 ? [ids.join(", ")] : []),
     ...(typeof args?.timeoutSeconds === "number" ? [`${args.timeoutSeconds}s`] : []),
   ].join(" · ");
-  return new TruncatedText(
+  return oneLineText(
     theme.fg("toolTitle", theme.bold("subagent_wait")) +
       (summary ? `  ${theme.fg("muted", summary)}` : ""),
-    0,
-    0,
+    theme,
   );
 }
 
@@ -212,12 +212,13 @@ export function renderWaitResult(
   if (!scoped) {
     return new Text(theme.fg("dim", phrase), 0, 0);
   }
-  const metadata = [
-    phrase,
+  const headerLine = joinMetadata(
+    [phrase],
+    theme,
     context.keyHint("app.tools.expand", expanded ? "to collapse" : "to expand"),
-  ];
+  );
   const view = new Container();
-  view.addChild(new Text(theme.fg("dim", metadata.join(" · ")), 0, 0));
+  view.addChild(new Text(headerLine, 0, 0));
   if (expanded) {
     view.addChild(new Spacer(1));
     for (const id of ids) {
