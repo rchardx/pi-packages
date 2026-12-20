@@ -473,6 +473,10 @@ test("resolveCompactToolRenderer preserves compact suite tools and collapses bui
   t.after(() => setKeybindings(defaultBindings));
 
   assert.equal(sanitizeToolText(`ok${ESC}[2J${CURSOR_MARKER}\u0000\u0007\r\nnext`), "ok\nnext");
+  assert.equal(
+    sanitizeToolText(`${ESC}[1Afirst line\nsecond message`),
+    "first line\nsecond message",
+  );
   assert.equal(singleLine("hello\n  world\t!", 10), "hello wor…");
   assert.deepEqual(countDiffLines("--- a\n+++ b\n-1 old\n+1 new\n+2 added"), {
     added: 2,
@@ -499,11 +503,12 @@ test("resolveCompactToolRenderer preserves compact suite tools and collapses bui
       renderer,
     );
   }
-  // Built-ins, codemode, MCP tools, and tools without custom renderers use compact renderers.
-  for (const name of ["edit", "write", "bash", "codemode", "mcp__docs__search", "unregistered"]) {
-    const resolved = resolveCompactToolRenderer(name, () =>
-      name === "unregistered" ? undefined : customRenderer,
-    );
+  assert.equal(
+    resolveCompactToolRenderer("unregistered", () => undefined),
+    undefined,
+  );
+  for (const name of ["edit", "write", "bash", "codemode", "mcp__docs__search"]) {
+    const resolved = resolveCompactToolRenderer(name, () => customRenderer);
     assert.ok(resolved && resolved !== customRenderer);
     assert.equal(resolved.renderShell, "default");
   }
@@ -537,7 +542,9 @@ test("resolveCompactToolRenderer preserves compact suite tools and collapses bui
       renderers.renderCall(
         { path: "src/app.ts", command: "npm test", code: "return 1;", pattern: "foo" },
         ansiTheme,
-        { cwd: "/home/dev/repo", expanded: false } as Parameters<typeof renderers.renderCall>[2],
+        { state: {}, cwd: "/home/dev/repo", expanded: false } as Parameters<
+          typeof renderers.renderCall
+        >[2],
       ),
     );
   }
@@ -553,6 +560,26 @@ test("resolveCompactToolRenderer preserves compact suite tools and collapses bui
     if (name === "grep" || name === "find") assert.ok(expanded.includes(pattern));
     if (name === "grep") assert.ok(expanded.includes(glob));
   }
+
+  // HTML export shares row state but never re-renders the call when expanding results.
+  const exported = createCompactToolRenderers("mcp__docs__search");
+  assert.ok(exported.renderCall && exported.renderResult);
+  const exportArgs = { query: `${"q".repeat(100)} end-of-query` };
+  const row = {
+    args: exportArgs,
+    state: {},
+    expanded: false,
+    keyHint: () => "",
+  } as unknown as Parameters<typeof exported.renderCall>[2];
+  const preview = exported.renderCall(exportArgs, ansiTheme, row);
+  assert.ok(!preview.render(80).join("").includes("end-of-query"));
+  const full = exported.renderResult(
+    { content: [], details: undefined },
+    { expanded: true, isPartial: false },
+    ansiTheme,
+    { ...row, expanded: true },
+  );
+  assert.ok(full.render(80).join("").includes("end-of-query"));
 
   // 1. edit: collapsed single-row header + diff stats; expanded renders full diff via renderDiff.
   const editCard = makeCard("edit", {

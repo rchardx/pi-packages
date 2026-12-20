@@ -26,8 +26,8 @@ collapsing built-in, `codemode`, and MCP tool rows into compact cards:
   and full command or MCP output.
 - **Suite passthrough:** compact renderers owned by sibling suite packages
   (`ask`, `bash_cancel`, `subagent*`, `swarm`, `web_fetch`, `web_search`) and
-  custom extension tools that supply their own `renderCall` or `renderResult`
-  pass through unchanged.
+  other custom tools pass through unchanged, including Pi's default rendering
+  for tools without dedicated handlers.
 
 ### Two-line inline statusline footer
 
@@ -72,7 +72,8 @@ left-click any completed tool card to toggle it individually.
   footer; RPC clients continue receiving raw `setStatus` updates through Pi's
   extension UI protocol, and `/export` HTML session exports inherit the compact
   collapsed/expanded views for non-template tools (`codemode`, `grep`, `find`,
-  `powershell`, `tool_search`, and MCP tools).
+  `powershell`, `tool_search`, and MCP tools). Since HTML toggles only results,
+  expanded results also include the full call for these tools.
 - **Single footer owner.** Pi allows one custom footer at a time
   (`ctx.ui.setFooter`). Do not combine this package with another extension that
   replaces the footer.

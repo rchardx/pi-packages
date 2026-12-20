@@ -1,3 +1,4 @@
+import { stripVTControlCharacters } from "node:util";
 import {
   type AgentToolResult,
   type CodemodeToolDetails,
@@ -25,7 +26,6 @@ import {
   imageFallback,
   Spacer,
   sliceByColumn,
-  stripTerminalSequences,
   Text,
   visibleWidth,
 } from "@earendil-works/pi-tui";
@@ -35,28 +35,13 @@ type RenderContext = Parameters<NonNullable<ToolDefinition["renderResult"]>>[3];
 const INLINE_SGR_RESET = "\u001b[22;23;24;25;27;28;29;39m";
 const CODEMODE_SCRIPT_HEADER = /^Script (?:completed|failed)\nWall time [\d.]+ seconds\nOutput:\n$/;
 
-/** Workspace suite tools that already render compact single-row collapsed cards. */
-const PASSTHROUGH_TOOLS = new Set([
-  "ask",
-  "bash_cancel",
-  "subagent",
-  "subagent_cancel",
-  "subagent_list",
-  "subagent_send",
-  "subagent_wait",
-  "swarm",
-  "web_fetch",
-  "web_search",
-]);
-
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 /** Strip terminal escape sequences, cursor markers, and control characters while keeping tabs and newlines. */
 export function sanitizeToolText(value: string): string {
-  return stripTerminalSequences(value)
-    .replaceAll(CURSOR_MARKER, "")
+  return stripVTControlCharacters(value.replaceAll(CURSOR_MARKER, ""))
     .replace(/\r\n?/gu, "\n")
     .replace(/[\p{Cc}]/gu, (ch) => (ch === "\n" || ch === "\t" ? ch : ""));
 }
@@ -840,6 +825,7 @@ export function createCompactToolRenderers(toolName: string, base?: ToolRenderer
   return {
     renderShell: "default",
     renderCall(args, theme, context) {
+      context.state.callExpanded = context.expanded;
       // Pi owns incremental write highlighting and script reuse. Only pass its own
       // previous component back to it, never the compact header on an expand toggle.
       if (
@@ -866,15 +852,21 @@ export function createCompactToolRenderers(toolName: string, base?: ToolRenderer
       return renderCompactCall(toolName, args, theme, context);
     },
     renderResult(result, options, theme, context) {
-      return renderCompactResult(toolName, result, options, theme, context);
+      const output = renderCompactResult(toolName, result, options, theme, context);
+      // HTML export renders the call once, collapsed, and toggles only the result.
+      if (options.expanded && context.state.callExpanded === false) {
+        const view = new Container();
+        view.addChild(renderCompactCall(toolName, context.args, theme, context));
+        view.addChild(output);
+        return view;
+      }
+      return output;
     },
   };
 }
 
 export const resolveCompactToolRenderer: ToolRendererResolver = (toolName, next) => {
   const base = next();
-  if (PASSTHROUGH_TOOLS.has(toolName)) return base;
-  // Preserve custom extension tool renderers except Pi's verbose built-ins, background's bash override, and MCP tools.
   const isBuiltInOrVerbose =
     toolName === "edit" ||
     toolName === "write" ||
@@ -890,8 +882,5 @@ export const resolveCompactToolRenderer: ToolRendererResolver = (toolName, next)
     toolName === "list_mcp_resource_templates" ||
     toolName === "read_mcp_resource" ||
     toolName.startsWith("mcp__");
-  if (!isBuiltInOrVerbose && (base?.renderCall || base?.renderResult)) {
-    return base;
-  }
-  return createCompactToolRenderers(toolName, base);
+  return isBuiltInOrVerbose ? createCompactToolRenderers(toolName, base) : base;
 };
