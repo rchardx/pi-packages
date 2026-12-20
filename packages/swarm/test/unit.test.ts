@@ -502,4 +502,43 @@ test("notifications preview the latest post and isolate unclosed Markdown across
     cursor = lines.indexOf(expected, cursor + 1);
     assert.notEqual(cursor, -1, `Missing or out of order: ${expected}`);
   }
+
+  const ansiTheme = {
+    bg: (_color: string, text: string) => `\u001b[48;5;236m${text}\u001b[49m`,
+    fg: (_color: string, text: string) => `\u001b[38;5;244m${text}\u001b[39m`,
+    bold: (text: string) => `\u001b[1m${text}\u001b[22m`,
+  } as unknown as Theme;
+  for (const card of [
+    renderBoardNotification(message, options, ansiTheme),
+    renderSwarmCall({ action: "add", name: "parser", brief: "Inspect ".repeat(20) }, ansiTheme),
+  ]) {
+    const rendered = card?.render(36) ?? [];
+    assert.ok(rendered.every((line) => !line.includes("\u001b[0m")));
+  }
+  const statusExpanded = renderSwarmResult(
+    {
+      content: [],
+      details: {
+        action: "status",
+        workers: [
+          {
+            name: "parser",
+            role: "explorer",
+            state: "working",
+            elapsedMs: 4000,
+            briefSummary: "Inspect parser spans and end_marker_token",
+          },
+        ],
+        posts: [],
+      },
+    },
+    { expanded: true, isPartial: false },
+    ansiTheme,
+    { ...keys, isError: false, durationMs: 50 },
+  );
+  assert.ok(
+    stripVTControlCharacters(statusExpanded.render(40).join(""))
+      .replaceAll(/\s+/gu, " ")
+      .includes("end_marker_token"),
+  );
 });

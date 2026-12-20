@@ -426,6 +426,20 @@ test("notification cards wrap summaries and expand into Markdown with full IDs",
     stripVTControlCharacters(msgExpanded?.render(100).join("\n") ?? ""),
     new RegExp(`${CHILD_ID} → main`, "u"),
   );
+
+  const ansiTheme = {
+    bg: (_token: string, text: string) => `\u001b[48;5;236m${text}\u001b[49m`,
+    fg: (_token: string, text: string) => `\u001b[38;5;244m${text}\u001b[39m`,
+    bold: (text: string) => `\u001b[1m${text}\u001b[22m`,
+  } as unknown as Theme;
+  for (const card of [
+    renderNotification(customMsg(NOTIFICATION_TYPE, built.details), msgOptions(false), ansiTheme),
+    renderMessageNotification(customMsg(MESSAGE_TYPE, envelope), msgOptions(false), ansiTheme),
+    renderSubagentCall({ role: "explorer", task: "Inspect ".repeat(20) }, ansiTheme),
+  ]) {
+    const rendered = card?.render(40) ?? [];
+    assert.ok(rendered.every((line) => visibleWidth(line) <= 40 && !line.includes("\u001b[0m")));
+  }
 });
 
 test("tool renderers derive solely from details, wrap expanded UUIDs, and distinguish active state", () => {

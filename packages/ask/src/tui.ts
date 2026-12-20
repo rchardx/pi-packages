@@ -131,6 +131,44 @@ function pushPrefixedWrapped(
   }
 }
 
+function pushChipRows(
+  lines: string[],
+  prefix: string,
+  chips: readonly string[],
+  width: number,
+): void {
+  const safeWidth = Math.max(1, width);
+  const prefixWidth = visibleWidth(prefix);
+  if (prefixWidth >= safeWidth) {
+    lines.push(truncateToWidth(`${prefix}${chips.join(" ")}`, safeWidth));
+    return;
+  }
+  const available = safeWidth - prefixWidth;
+  const indent = " ".repeat(prefixWidth);
+  let row = "";
+  let rowWidth = 0;
+  let rowIndex = 0;
+  for (const chip of chips) {
+    const chipWidth = visibleWidth(chip);
+    if (rowWidth > 0 && rowWidth + 1 + chipWidth > available) {
+      lines.push(`${rowIndex === 0 ? prefix : indent}${row}`);
+      rowIndex++;
+      row = "";
+      rowWidth = 0;
+    }
+    if (rowWidth === 0 && chipWidth > available) {
+      lines.push(truncateToWidth(`${rowIndex === 0 ? prefix : indent}${chip}`, safeWidth));
+      rowIndex++;
+      continue;
+    }
+    row = rowWidth === 0 ? chip : `${row} ${chip}`;
+    rowWidth = rowWidth === 0 ? chipWidth : rowWidth + 1 + chipWidth;
+  }
+  if (rowWidth > 0) {
+    lines.push(`${rowIndex === 0 ? prefix : indent}${row}`);
+  }
+}
+
 export function createAskComponent(
   questions: readonly AskQuestion[],
   tui: TUI,
@@ -410,7 +448,7 @@ export function createAskComponent(
           ? theme.bg("selectedBg", theme.fg("text", submitLabel))
           : theme.fg(ready ? "success" : "dim", submitLabel),
       );
-      pushPrefixedWrapped(lines, " ", chips.join(" "), safeWidth);
+      pushChipRows(lines, " ", chips, safeWidth);
       lines.push("");
     }
 

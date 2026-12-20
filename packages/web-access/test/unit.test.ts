@@ -787,14 +787,16 @@ test("TUI call/result cards render normalized fetch URLs, wrap expanded headings
   assert.match(stripVTControlCharacters(rawRendered), /safetext/u);
   assert.equal(unsafeFetched.content[0]?.text.includes(unsafePayload), true);
 
-  // Theme invalidation and strict width bounds across narrow Unicode layouts.
+  // Theme invalidation, background-preserving truncation, and strict width bounds across narrow Unicode layouts.
   for (const themeName of ["dark", "light"] as const) {
     initTheme(themeName);
     fetchCard.invalidate();
     for (const expanded of [false, true]) {
       fetchCard.setExpanded(expanded);
       for (const width of [20, 40, 80]) {
-        assert.ok(fetchCard.render(width).every((line) => visibleWidth(line) <= width));
+        const rendered = fetchCard.render(width);
+        assert.ok(rendered.every((line) => visibleWidth(line) <= width));
+        assert.ok(rendered.every((line) => !line.includes("\u001b[0m")));
       }
     }
   }

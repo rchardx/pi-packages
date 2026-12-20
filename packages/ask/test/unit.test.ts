@@ -211,7 +211,8 @@ test("AskParameters, normalizeQuestions, and formatAskOutput enforce schema and 
 
   assert.equal(sanitizeDisplayText(`a${ESC}[2Jb\u0000\u0007c`), "abc");
   assert.equal(singleLine("hello\n  world\t!"), "hello world !");
-  assert.equal(formatAnswerChoice({ selected: ["A", "B"], customText: "C" }), "A, B, Other: C");
+  assert.equal(formatAnswerChoice({ selected: ["A", "B"], customText: "C" }), "A, B, C");
+  assert.equal(formatAnswerChoice({ selected: [], customText: "Custom only" }), "Custom only");
   assert.equal(
     formatAskOutput({ cancelled: true, answers: [] }),
     "User cancelled the clarification prompt; no answers were submitted. Do not assume a choice.",
@@ -237,7 +238,7 @@ test("AskParameters, normalizeQuestions, and formatAskOutput enforce schema and 
         },
       ],
     }),
-    "Answers:\n- auth: Device code\n- scopes: read:org, repo, Other: workflow",
+    "Answers:\n- auth: Device code\n- scopes: read:org, repo, workflow",
   );
 });
 
@@ -522,11 +523,12 @@ test("TUI component honors width bounds and remapped, conflicting, or disabled k
   });
   comp.focused = true;
 
-  for (const width of [20, 40, 80]) {
+  for (const width of [20, 30, 40, 80]) {
     assert.ok(
       comp.render(width).every((line) => visibleWidth(line.replaceAll(CURSOR_MARKER, "")) <= width),
     );
   }
+  assert.ok(plainText(comp.render(30)).includes("✓ Submit"));
   assert.match(
     plainText(comp.render(100)),
     /Tab\/Shift\+Tab\/← switch · k\/j move · right select · ctrl\+q cancel/u,
@@ -635,6 +637,32 @@ test("renderAskCall and renderAskResult format headers, summaries, expand hints,
     "  → Device code",
   ]);
 
+  const customAnswer = "你的按需生成 modelOverride 方案很好，按这个方向继续推进";
+  single.updateResult({
+    content: [{ type: "text", text: `Answer (auth): ${customAnswer}` }],
+    details: {
+      cancelled: false,
+      answers: [
+        {
+          id: "auth",
+          header: "Auth",
+          question: "Which auth flow?",
+          selected: [],
+          customText: customAnswer,
+        },
+      ],
+    },
+    isError: false,
+    durationMs: 33400,
+  });
+  assert.deepEqual(cardLines(single, false, 120), [
+    "ask  Which auth flow?",
+    `Answered: ${customAnswer} · 33.4s · alt+o to expand`,
+  ]);
+  const clippedLine = cardLines(single, false, 60)[1] ?? "";
+  assert.match(clippedLine, /^Answered: 你的按需生成.*… · 33\.4s · alt\+o to expand$/u);
+  assert.doesNotMatch(clippedLine, /Other:/u);
+
   const multi = makeCard({
     questions: [
       { id: "auth", header: "Auth", question: "Which auth?" },
@@ -674,13 +702,19 @@ test("renderAskCall and renderAskResult format headers, summaries, expand hints,
     },
     isError: false,
   });
-  for (const width of [20, 40, 80]) {
-    dirty.setExpanded(true);
-    const rendered = dirty.render(width);
-    assert.ok(rendered.every((line) => visibleWidth(line) <= width));
-    const joined = rendered.join("\n");
-    for (const control of ["\x1b[2J", "\x1b]52;", "\x00", "\x07"]) {
-      assert.ok(!joined.includes(control));
+  for (const expanded of [false, true]) {
+    dirty.setExpanded(expanded);
+    for (const width of [20, 40, 80]) {
+      for (const card of [single, multi, dirty]) {
+        card.setExpanded(expanded);
+        const rendered = card.render(width);
+        assert.ok(rendered.every((line) => visibleWidth(line) <= width));
+        assert.ok(rendered.every((line) => !line.includes("\u001b[0m")));
+      }
+      const joined = dirty.render(width).join("\n");
+      for (const control of ["\x1b[2J", "\x1b]52;", "\x00", "\x07"]) {
+        assert.ok(!joined.includes(control));
+      }
     }
   }
 

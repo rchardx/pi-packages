@@ -5,7 +5,15 @@ import {
   type ToolDefinition,
   type ToolRenderResultOptions,
 } from "@earendil-works/pi-coding-agent";
-import { Container, Markdown, Spacer, Text, TruncatedText } from "@earendil-works/pi-tui";
+import {
+  type Component,
+  Container,
+  Markdown,
+  Spacer,
+  sliceByColumn,
+  Text,
+  visibleWidth,
+} from "@earendil-works/pi-tui";
 import { type Static, Type } from "typebox";
 import { Check } from "typebox/value";
 import { WEB_PROVIDERS, type WebProviderId } from "./config.ts";
@@ -166,6 +174,25 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
+const INLINE_SGR_RESET = "\u001b[22;23;24;25;27;28;29;39m";
+
+function oneLineText(text: string, theme: Pick<Theme, "fg">): Component {
+  const line = (text.split("\n", 1)[0] ?? "").replaceAll("\t", "   ");
+  const ellipsis = theme.fg("dim", "…");
+  return {
+    invalidate() {},
+    render(width: number): string[] {
+      if (width <= 0) return [""];
+      if (visibleWidth(line) <= width) return [line];
+      const ellipsisWidth = visibleWidth(ellipsis);
+      if (width <= ellipsisWidth) return [sliceByColumn(ellipsis, 0, width, true)];
+      return [
+        `${sliceByColumn(line, 0, width - ellipsisWidth, true)}${INLINE_SGR_RESET}${ellipsis}`,
+      ];
+    },
+  };
+}
+
 export function renderWebCall(kind: Kind, args: unknown, theme: Theme) {
   const record = isPlainObject(args) ? args : undefined;
   const rawPrimary = kind === "search" ? record?.query : record?.url;
@@ -184,12 +211,11 @@ export function renderWebCall(kind: Kind, args: unknown, theme: Theme) {
     const afterDate = typeof rawAfter === "string" ? singleLine(displayText(rawAfter)) : "";
     if (afterDate) hints.push(`≥${afterDate}`);
   }
-  return new TruncatedText(
+  return oneLineText(
     theme.fg("toolTitle", theme.bold(`web_${kind}`)) +
       (argument ? `  ${theme.fg("muted", argument)}` : "") +
       (hints.length ? `  ${theme.fg("dim", hints.join(" · "))}` : ""),
-    0,
-    0,
+    theme,
   );
 }
 
@@ -217,22 +243,23 @@ export function renderWebResult(
   const view = new Container();
   const heading = (section: Static<typeof Display>["sections"][number], wrap: boolean) => {
     const styled = theme.fg("toolTitle", theme.bold(singleLine(read(section.heading))));
-    return wrap ? new Text(styled, 0, 0) : new TruncatedText(styled, 0, 0);
+    return wrap ? new Text(styled, 0, 0) : oneLineText(styled, theme);
   };
   if (kind === "fetch" && sections[0]) view.addChild(heading(sections[0], expanded));
-  const metadata = [PROVIDER_LABELS[details.provider]];
+  const dimItems = [PROVIDER_LABELS[details.provider]];
   if (kind === "fetch" && (details.excerpts || Boolean(details.objective))) {
-    metadata.push("excerpts");
+    dimItems.push("excerpts");
   }
-  if (kind === "search" && details.mode) metadata.push(singleLine(displayText(details.mode)));
+  if (kind === "search" && details.mode) dimItems.push(singleLine(displayText(details.mode)));
   if (kind === "search" && details.resultCount !== undefined) {
-    metadata.push(`${details.resultCount} ${details.resultCount === 1 ? "result" : "results"}`);
+    dimItems.push(`${details.resultCount} ${details.resultCount === 1 ? "result" : "results"}`);
   }
-  if (context.durationMs !== undefined) metadata.push(`${(context.durationMs / 1000).toFixed(1)}s`);
+  if (context.durationMs !== undefined) dimItems.push(`${(context.durationMs / 1000).toFixed(1)}s`);
+  const metadata = dimItems.filter(Boolean).map((item) => theme.fg("dim", item));
   if (sections.length > 0) {
     metadata.push(context.keyHint("app.tools.expand", expanded ? "to collapse" : "to expand"));
   }
-  view.addChild(new Text(theme.fg("dim", metadata.filter(Boolean).join(" · ")), 0, 0));
+  view.addChild(new Text(metadata.join(theme.fg("dim", " · ")), 0, 0));
   if (details.omittedInvalidUrls) {
     view.addChild(
       new Text(

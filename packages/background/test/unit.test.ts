@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setImmediate } from "node:timers/promises";
+import { stripVTControlCharacters } from "node:util";
 import { CURSOR_MARKER, visibleWidth } from "@earendil-works/pi-tui";
 import { type JobRecord, MAX_JOBS, SessionJobs, TAIL_BYTES, TailBuffer } from "../src/jobs.ts";
 import {
@@ -268,4 +269,32 @@ test("VT500 sanitizers, tailText bounding, and TUI cards uphold display invarian
     assert.equal(wideExpanded.includes("ctrl+o to collapse"), Boolean(tail));
     assert.equal(wideExpanded.includes("ready on :3000"), Boolean(tail));
   }
+
+  const ansiTheme = {
+    bg: (_token: string, text: string) => `\u001b[48;5;236m${text}\u001b[49m`,
+    fg: (_token: string, text: string) => `\u001b[38;5;244m${text}\u001b[39m`,
+    bold: (text: string) => `\u001b[1m${text}\u001b[22m`,
+  };
+  const ansiNote = renderNotification({ details: built.details }, { expanded: false }, ansiTheme);
+  assert.ok(ansiNote?.render(36).every((line) => !line.includes("\u001b[0m")));
+  const ansiCancel = renderCancelResult(
+    {
+      content: [{ type: "text", text: "Cancelled" }],
+      details: {
+        jobId: "bg_a1b2c3d4",
+        command: "npm run dev --workspace important-service-with-very-long-arguments",
+        tail: "ready",
+      },
+    },
+    { expanded: false, isPartial: false },
+    ansiTheme,
+    {
+      isError: false,
+      durationMs: 200,
+      keyHint: (_a, l) => `${ansiTheme.fg("dim", "ctrl+o")}${ansiTheme.fg("muted", ` ${l}`)}`,
+    },
+  );
+  const mediumCancel = ansiCancel.render(72)[0] ?? "";
+  assert.equal(mediumCancel.includes("\u001b[0m"), false);
+  assert.match(stripVTControlCharacters(mediumCancel), /… · 0\.2s · ctrl\+o to expand$/u);
 });

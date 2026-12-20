@@ -7,7 +7,13 @@ import type {
   Theme,
   UsageRecord,
 } from "@earendil-works/pi-coding-agent";
-import { stripTerminalSequences, Text } from "@earendil-works/pi-tui";
+import {
+  type Component,
+  sliceByColumn,
+  stripTerminalSequences,
+  Text,
+  visibleWidth,
+} from "@earendil-works/pi-tui";
 
 export const CHILD_ENV = "PI_SUBAGENTS_CHILD";
 export const MAIN_AGENT_ID = "main";
@@ -263,6 +269,36 @@ export function singleLine(text: string, max = 80): string {
   if (!Number.isFinite(max)) return flat;
   const chars = [...flat];
   return chars.length <= max ? flat : `${chars.slice(0, Math.max(0, max - 1)).join("")}…`;
+}
+
+const INLINE_SGR_RESET = "\u001b[22;23;24;25;27;28;29;39m";
+
+export function oneLineText(text: string, theme: Pick<Theme, "fg">): Component {
+  const line = (text.split("\n", 1)[0] ?? "").replaceAll("\t", "   ");
+  const ellipsis = theme.fg("dim", "…");
+  return {
+    invalidate() {},
+    render(width: number): string[] {
+      if (width <= 0) return [""];
+      if (visibleWidth(line) <= width) return [line];
+      const ellipsisWidth = visibleWidth(ellipsis);
+      if (width <= ellipsisWidth) return [sliceByColumn(ellipsis, 0, width, true)];
+      return [
+        `${sliceByColumn(line, 0, width - ellipsisWidth, true)}${INLINE_SGR_RESET}${ellipsis}`,
+      ];
+    },
+  };
+}
+
+export function joinMetadata(
+  dimParts: readonly string[],
+  theme: Pick<Theme, "fg">,
+  trailingHint?: string,
+): string {
+  const sep = theme.fg("dim", " · ");
+  const items = dimParts.map((part) => theme.fg("dim", part));
+  if (trailingHint) items.push(trailingHint);
+  return items.join(sep);
 }
 
 export function errorText(result: AgentToolResult<unknown>, theme: Theme): Text {
