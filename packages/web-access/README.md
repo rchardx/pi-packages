@@ -66,7 +66,7 @@ Enable the capabilities and providers you want in `~/.pi/agent/web-access.json`
   multiple providers are enabled. Routing is independent of `ctx.model`, with no
   cross-provider fallback.
 - **Reload and validation:** run `/reload` after changing `web-access.json` so
-  tool visibility and active-provider prompt guidelines refresh. Consent,
+  tool visibility, descriptions, and active-provider parameter schemas refresh. Consent,
   routing, and API keys are rechecked on every call (in-flight calls retain
   starting consent). Malformed JSON, unknown fields, empty `providers` maps, or
   invalid settings fail closed.

@@ -35,7 +35,7 @@ import {
   resolveParallelHeaders,
 } from "../src/auth.ts";
 import { loadConfig, parseConfig, resolveFetchTarget, resolveSearchTarget } from "../src/config.ts";
-import { FetchParameters, MAX_FETCH_OBJECTIVE_CHARACTERS } from "../src/fetch.ts";
+import { fetchParameters, MAX_FETCH_OBJECTIVE_CHARACTERS } from "../src/fetch.ts";
 import { fetchDeepSeek, searchDeepSeek } from "../src/providers/deepseek.ts";
 import { searchExa } from "../src/providers/exa.ts";
 import { fetchParallel, searchParallel } from "../src/providers/parallel.ts";
@@ -47,7 +47,7 @@ import {
   SEARCH_TIMEOUT_MS,
   withDeadline,
 } from "../src/request.ts";
-import { SearchParameters } from "../src/search.ts";
+import { searchParameters } from "../src/search.ts";
 import {
   normalizeFetchUrl,
   normalizeSearchFilters,
@@ -220,6 +220,11 @@ test("auth headers, hardcoded origins, and web-access.json parsing enforce stric
 
 test("tool parameter schemas, URL normalization, usable-result selection, and search filter validation uphold boundary rules", () => {
   const sampleUrl = "https://example.test/article";
+  const exaFetchSchema = fetchParameters({ provider: "exa", options: {} });
+  const parallelFetchSchema = fetchParameters({ provider: "parallel", options: {} });
+  const deepSeekFetchSchema = fetchParameters({ provider: "deepseek" });
+  const disabledFetchSchema = fetchParameters();
+
   for (const args of [
     { url: sampleUrl },
     { url: sampleUrl, objective: "extract headers" },
@@ -227,7 +232,14 @@ test("tool parameter schemas, URL normalization, usable-result selection, and se
     { url: sampleUrl, max_age_hours: -1 },
     { url: sampleUrl, max_age_hours: 720 },
   ]) {
-    assert.equal(Check(FetchParameters, args), true);
+    assert.equal(Check(exaFetchSchema, args), true);
+  }
+  assert.equal(Check(parallelFetchSchema, { url: sampleUrl, max_age_hours: 0 }), true);
+  assert.equal(Check(parallelFetchSchema, { url: sampleUrl, max_age_hours: -1 }), false);
+  for (const narrow of [deepSeekFetchSchema, disabledFetchSchema]) {
+    assert.equal(Check(narrow, { url: sampleUrl }), true);
+    assert.equal(Check(narrow, { url: sampleUrl, objective: "focus" }), false);
+    assert.equal(Check(narrow, { url: sampleUrl, max_age_hours: 0 }), false);
   }
   for (const args of [
     {},
@@ -239,15 +251,20 @@ test("tool parameter schemas, URL normalization, usable-result selection, and se
     { url: sampleUrl, max_age_hours: 721 },
     { url: sampleUrl, apiKey: "secret" },
   ]) {
-    assert.equal(Check(FetchParameters, args), false);
+    assert.equal(Check(exaFetchSchema, args), false);
   }
+
+  const exaSearchSchema = searchParameters({ provider: "exa", options: {} });
+  const parallelSearchSchema = searchParameters({ provider: "parallel", options: {} });
+  const deepSeekSearchSchema = searchParameters({ provider: "deepseek" });
+  const disabledSearchSchema = searchParameters();
 
   for (const args of [
     { query: "API" },
     { query: "API", count: 1 },
     { query: "API", count: 50, need_content: true },
     { query: "API", mode: "lite" },
-    { query: "API", mode: "advanced", max_age_hours: 0 },
+    { query: "API", mode: "deep", max_age_hours: 0 },
     {
       query: "API",
       include_domains: ["nodejs.org", "github.com/nodejs/node"],
@@ -255,8 +272,35 @@ test("tool parameter schemas, URL normalization, usable-result selection, and se
       after_date: "2025-01-01",
     },
   ]) {
-    assert.equal(Check(SearchParameters, args), true);
+    assert.equal(Check(exaSearchSchema, args), true);
   }
+  assert.equal(Check(exaSearchSchema, { query: "API", mode: "advanced" }), false);
+
+  assert.equal(
+    Check(parallelSearchSchema, {
+      query: "API",
+      mode: "advanced",
+      max_age_hours: -1,
+      include_domains: [".edu"],
+      after_date: "2025-01-01",
+    }),
+    true,
+  );
+  assert.equal(Check(parallelSearchSchema, { query: "API", need_content: true }), false);
+  assert.equal(Check(parallelSearchSchema, { query: "API", mode: "lite" }), false);
+
+  assert.equal(Check(deepSeekSearchSchema, { query: "API", count: 10, need_content: true }), true);
+  for (const unsupported of [
+    { query: "API", mode: "auto" },
+    { query: "API", max_age_hours: 24 },
+    { query: "API", include_domains: ["nodejs.org"] },
+    { query: "API", after_date: "2025-01-01" },
+  ]) {
+    assert.equal(Check(deepSeekSearchSchema, unsupported), false);
+  }
+  assert.equal(Check(disabledSearchSchema, { query: "API" }), true);
+  assert.equal(Check(disabledSearchSchema, { query: "API", count: 5 }), false);
+
   for (const args of [
     {},
     { query: "" },
@@ -267,7 +311,7 @@ test("tool parameter schemas, URL normalization, usable-result selection, and se
     { query: "API", after_date: "2025/01/01" },
     { query: "API", provider: "exa" },
   ]) {
-    assert.equal(Check(SearchParameters, args), false);
+    assert.equal(Check(exaSearchSchema, args), false);
   }
 
   assert.equal(

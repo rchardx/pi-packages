@@ -117,10 +117,12 @@ test("DeepSeek fetch and search enforce endpoint payloads, pre-auth option/query
       summary: "Snippet fallback text.",
     },
   ]);
+  const searchedText = searched.content[0]?.text ?? "";
   assert.match(
-    searched.content[0]?.text ?? "",
-    /Page content \(provider-returned\):\nUnavailable for this result\./u,
+    searchedText,
+    /Published: 2026-06-01\nSummary: Snippet fallback text\.\nPage content:\nUnavailable for this result\./u,
   );
+  assert.doesNotMatch(searchedText, /Untrusted|provider-reported|provider-returned/u);
 
   // Sanitized HTTP status mapping and schema/empty-content errors.
   for (const [status, expected] of [
@@ -301,6 +303,8 @@ test("Exa fetch and search enforce single-view contents, lite/cache rules, crawl
     maxAgeHours: 12,
   });
   assert.equal(focused.structuredContent.content, "22.x LTS.\n\nApril 2027.");
+  assert.match(focused.content[0]?.text ?? "", /\n\nExcerpts:\n\n22\.x LTS\./u);
+  assert.doesNotMatch(focused.content[0]?.text ?? "", /Untrusted/u);
 
   for (const [payload, options, expected] of [
     [
