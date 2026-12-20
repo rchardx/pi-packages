@@ -26,7 +26,11 @@ import {
   TuiMainScreen,
 } from "@earendil-works/pi-tui";
 import { Check } from "typebox/value";
-import { assertCardLines } from "../../../scripts/card-assertions.ts";
+import {
+  ansiTheme,
+  assertCardLines,
+  assertClippedTitle,
+} from "../../../scripts/card-assertions.ts";
 import {
   DEEPSEEK_API_ORIGIN,
   EXA_API_ORIGIN,
@@ -40,7 +44,7 @@ import { FetchParameters, MAX_FETCH_OBJECTIVE_CHARACTERS } from "../src/fetch.ts
 import { fetchDeepSeek, searchDeepSeek } from "../src/providers/deepseek.ts";
 import { searchExa } from "../src/providers/exa.ts";
 import { fetchParallel, searchParallel } from "../src/providers/parallel.ts";
-import { displayText } from "../src/render.ts";
+import { displayText, renderWebCall } from "../src/render.ts";
 import {
   FETCH_TIMEOUT_MS,
   MAX_RESPONSE_BYTES,
@@ -729,6 +733,7 @@ test("TUI call/result cards render normalized fetch URLs, wrap expanded headings
     "error: missing file | ok | img | done",
   );
 
+  assertClippedTitle(renderWebCall("fetch", {}, ansiTheme));
   const fetchCard = card("fetch", {});
   assert.match(text(fetchCard), /^web_fetch/u);
   fetchCard.updateArgs({ url: `${url}#ignored-fragment` });
@@ -759,7 +764,9 @@ test("TUI call/result cards render normalized fetch URLs, wrap expanded headings
     longTitle,
     "DeepSeek · 2.4s · alt+o to expand",
   ]);
-  assert.ok(fetchCard.render(100).join("").includes(keyHint("app.tools.expand", "to expand")));
+  const hint = keyHint("app.tools.expand", "to expand");
+  const metadata = fetchCard.render(100).join("");
+  assert.ok(["39", "22;39"].some((sgr) => metadata.includes(` · ${ESC}[${sgr}m${hint}`)));
   // Narrow collapsed truncates title; narrow expanded wraps full title AND reveals normalized requested URL!
   assert.doesNotMatch(text(fetchCard, false, 42), /Storage Engines/u);
   const narrowExpandedFetch = lines(fetchCard, true, 42).join(" ");

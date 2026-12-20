@@ -19,7 +19,11 @@ import {
   visibleWidth,
 } from "@earendil-works/pi-tui";
 import { Value } from "typebox/value";
-import { assertCardLines } from "../../../scripts/card-assertions.ts";
+import {
+  ansiTheme,
+  assertCardLines,
+  assertClippedTitle,
+} from "../../../scripts/card-assertions.ts";
 import { renderAskCall, renderAskResult } from "../src/render.ts";
 import { runRpcAsk } from "../src/rpc.ts";
 import {
@@ -613,6 +617,7 @@ test("renderAskCall and renderAskResult format headers, summaries, expand hints,
       .slice(2, -1);
   };
 
+  assertClippedTitle(renderAskCall({}, ansiTheme));
   const single = makeCard({});
   assert.deepEqual(cardLines(single), ["ask"]);
   single.updateArgs({ questions: [{ id: "auth", question: "Which\nauth flow?" }] });
@@ -674,7 +679,6 @@ test("renderAskCall and renderAskResult format headers, summaries, expand hints,
   const width = visibleWidth(shortest);
   assert.match(cardLines(single, false, width - 1)[1] ?? "", /^Answered: 你的.*…$/u);
   assert.equal(cardLines(single, false, width)[1], shortest);
-  assert.ok(single.render(1).join("").includes(activeTheme.fg("dim", "…")));
 
   const multi = makeCard({
     questions: [

@@ -3,7 +3,12 @@ import { test } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { stripVTControlCharacters } from "node:util";
 import { CURSOR_MARKER, visibleWidth } from "@earendil-works/pi-tui";
-import { ansiKeyHint, ansiTheme, assertCardLines } from "../../../scripts/card-assertions.ts";
+import {
+  ansiKeyHint,
+  ansiTheme,
+  assertCardLines,
+  assertClippedTitle,
+} from "../../../scripts/card-assertions.ts";
 import { type JobRecord, MAX_JOBS, SessionJobs, TAIL_BYTES, TailBuffer } from "../src/jobs.ts";
 import {
   buildNotification,
@@ -271,6 +276,7 @@ test("VT500 sanitizers, tailText bounding, and TUI cards uphold display invarian
     assert.equal(wideExpanded.includes("ready on :3000"), Boolean(tail));
   }
 
+  assertClippedTitle(renderCancelCall({}, ansiTheme));
   const ansiNote = renderNotification({ details: built.details }, { expanded: false }, ansiTheme);
   assert.ok(ansiNote);
   assertCardLines(ansiNote.render(36), 36);

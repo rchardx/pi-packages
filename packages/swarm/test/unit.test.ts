@@ -28,7 +28,12 @@ import {
   renderSwarmResult,
 } from "../src/render.ts";
 
-import { ansiKeyHint, ansiTheme, assertCardLines } from "../../../scripts/card-assertions.ts";
+import {
+  ansiKeyHint,
+  ansiTheme,
+  assertCardLines,
+  assertClippedTitle,
+} from "../../../scripts/card-assertions.ts";
 
 function gate() {
   let release!: () => void;
@@ -472,6 +477,7 @@ test("roster excludes briefs and tool cards display results rather than raw argu
     { action: "add", name: "parser", brief: "Inspect ".repeat(20) },
     ansiTheme,
   );
+  assertClippedTitle(call);
   assertCardLines(call.render(36), 36);
   const statusExpanded = renderSwarmResult(
     {

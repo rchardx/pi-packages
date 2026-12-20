@@ -7,7 +7,12 @@ import { setImmediate, setTimeout as sleep } from "node:timers/promises";
 import { stripVTControlCharacters } from "node:util";
 import { initTheme, type MessageRenderer, type Theme } from "@earendil-works/pi-coding-agent";
 import { type Component, visibleWidth } from "@earendil-works/pi-tui";
-import { ansiKeyHint, ansiTheme, assertCardLines } from "../../../scripts/card-assertions.ts";
+import {
+  ansiKeyHint,
+  ansiTheme,
+  assertCardLines,
+  assertClippedTitle,
+} from "../../../scripts/card-assertions.ts";
 import { completeSubagentArgs } from "../index.ts";
 import { parentOptions } from "../src/cli.ts";
 import {
@@ -431,7 +436,6 @@ test("notification cards wrap summaries and expand into Markdown with full IDs",
   for (const card of [
     renderNotification(customMsg(NOTIFICATION_TYPE, built.details), msgOptions(false), ansiTheme),
     renderMessageNotification(customMsg(MESSAGE_TYPE, envelope), msgOptions(false), ansiTheme),
-    renderSubagentCall({ role: "explorer", task: "Inspect ".repeat(20) }, ansiTheme),
   ]) {
     assert.ok(card);
     assertCardLines(card.render(40), 40);
@@ -446,6 +450,7 @@ test("tool renderers derive solely from details, wrap expanded UUIDs, and distin
     renderLines(renderSubagentCall({ task: "Inspect", role: "explorer" }, plainTheme)),
     ["subagent (explorer)  Inspect"],
   );
+  assertClippedTitle(renderSubagentCall({}, ansiTheme));
   const started = result({ id: CHILD_ID, task: "## Real task\n\nCheck **pricing.py**." });
   assert.deepEqual(
     renderLines(renderSubagentResult(started, expanded, plainTheme, resultContext(300))),
