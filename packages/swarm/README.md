@@ -148,7 +148,7 @@ available even on restricted read-only roles).
 - **Usage attribution:** assistant response usage and model-attributed child
   `UsageEntry` records are streamed over IPC and recorded on the coordinator
   session via `pi.appendUsage({ kind: "swarm", note })`, so `/session`,
-  `get_session_stats`, Pi's built-in footer, and `@rchardx/pi-statusline`
+  `get_session_stats`, Pi's built-in footer, and `@rchardx/pi-ui`
   reflect delegated swarm token and cost totals.
 - **Shared filesystem:** workers operate in the shared working directory without
   automatic worktree isolation or rollback.

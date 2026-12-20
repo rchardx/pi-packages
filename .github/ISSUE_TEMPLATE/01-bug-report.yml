@@ -17,9 +17,9 @@ body:
         - ask
         - background
         - skills
-        - statusline
         - subagents
         - swarm
+        - ui
         - web-access
         - Repository / CI / Nightly
     validations:

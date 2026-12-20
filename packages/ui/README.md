@@ -1,0 +1,92 @@
+# @rchardx/pi-ui
+
+Interactive TUI customization for Pi: collapsed-by-default tool cards and a
+fixed two-line footer with inline extension statuses.
+
+## What changes
+
+### Collapsed tool calls by default
+
+Pi's built-in tool renderers display multi-line previews even when tool output
+is collapsed (`edit` renders the full diff, `write` previews 10 source lines,
+`codemode` previews 10 script lines plus recent nested calls and output, and
+`bash`/`grep`/`find`/`ls`/MCP tools preview multi-line output).
+
+`@rchardx/pi-ui` registers a non-intrusive `pi.registerToolRenderer` resolver
+that leaves tool execution, schemas, and system prompts untouched while
+collapsing built-in, `codemode`, and MCP tool rows into compact cards:
+
+- **Collapsed (`expanded: false`, default):** renders a single-line call header
+  and a single-line result summary (`+added / -removed` diff counts for `edit`,
+  output line counts, background job start notices, or single-line
+  error summaries) with an expand shortcut hint.
+- **Expanded (`Ctrl+O` globally or left-click on an individual card):** renders
+  full syntax-highlighted file content (`write`/`read`), full intra-line diffs
+  via Pi's `renderDiff` (`edit`), complete `codemode` scripts, nested call rows,
+  and full command or MCP output.
+- **Suite passthrough:** compact renderers owned by sibling suite packages
+  (`ask`, `bash_cancel`, `subagent*`, `swarm`, `web_fetch`, `web_search`) and
+  other custom tools pass through unchanged, including Pi's default rendering
+  for tools without dedicated handlers.
+
+### Two-line inline statusline footer
+
+Pi's built-in footer renders extension statuses from `ctx.ui.setStatus()` on a
+separate third line sorted alphabetically by key. In interactive `tui` sessions,
+`@rchardx/pi-ui` replaces the footer with a fixed two-line layout:
+
+- **Line 1:** working directory (with `~` home shortening), Git branch, optional
+  session name (`• <name>`), and active extension statuses joined by ` · `.
+  When terminal width is constrained, active statuses are preserved first by
+  truncating the location prefix with `...` (or omitting it when no room remains
+  for a shortened prefix).
+- **Line 2:** left-aligned segments joined by ` · ` in priority order — active
+  model, thinking level, and multi-provider suffix (`(<provider>)`), followed by
+  context-window usage, Pi-reported cumulative cost (when positive), and
+  cumulative token/cache counters — right-truncated with `...` when narrow so
+  active model details and context usage precede cost and cumulative token/cache
+  counters.
+
+```text
+~/projects/pi-packages (main) · swarm: 1 working · subagents: 2 running · background: 1 running
+claude-opus-4-6 • high (anthropic) · 9.9%/1.0M (auto) · $0.809 · ↑208k ↓25k R1.4M CH97.4%
+```
+
+Extension statuses are ordered with `swarm` first, `subagents` second,
+`background` third, and any remaining extension keys sorted alphabetically.
+Empty or whitespace-only statuses are omitted; when no extension status is
+active, line 1 shows only the path, branch, and optional session name.
+
+## Usage
+
+Installed as part of the `pi-packages` suite; see
+[Installation and Nightly Snapshots](../../docs/installation.md) for local
+checkout and nightly snapshot setup. Press `Ctrl+O` (or your configured
+`app.tools.expand` keybinding) to expand or collapse all tool cards, or
+left-click any completed tool card to toggle it individually.
+
+## Behavior notes
+
+- **Presentation-only.** No tools, slash commands, or system-prompt sections are
+  added or modified. Print, JSON, and RPC sessions do not install a custom
+  footer; RPC clients continue receiving raw `setStatus` updates through Pi's
+  extension UI protocol, and `/export` HTML session exports inherit the compact
+  collapsed/expanded views for non-template tools (`codemode`, `grep`, `find`,
+  `powershell`, `tool_search`, and MCP tools). Since HTML toggles only results,
+  expanded results also include the full call for these tools.
+- **Single footer owner.** Pi allows one custom footer at a time
+  (`ctx.ui.setFooter`). Do not combine this package with another extension that
+  replaces the footer.
+- **Public host data.** Footer line 2 computes token, cache, Pi-reported
+  cumulative cost (shown when positive regardless of credential or billing
+  plan), context, and model state from Pi's public session and settings APIs.
+  Host-internal fields not exposed to extensions (such as active virtual-model
+  routing targets) are not displayed.
+
+## Platform and requirements
+
+Interactive (`tui`) presentation (plus HTML session export for non-template tool renderers);
+uses Pi's public renderer, footer, session, and settings APIs with no external
+binaries or network access. See the
+[root compatibility matrix](../../README.md#compatibility) for verified Pi and
+Node.js versions.

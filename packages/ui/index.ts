@@ -1,7 +1,10 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { createStatuslineFooter } from "./src/footer.ts";
+import { resolveCompactToolRenderer } from "./src/tools.ts";
 
-export default function statusline(pi: ExtensionAPI) {
+export default function ui(pi: ExtensionAPI) {
+  pi.registerToolRenderer(resolveCompactToolRenderer);
+
   let treeVersion = 0;
   pi.on("session_tree", () => {
     treeVersion++;
