@@ -61,7 +61,7 @@ function singleLineCommand(command: string): string {
  * enclosing `Box` background fills are never cleared by full SGR resets.
  */
 function oneLineText(body: string, theme: Pick<Theme, "fg">, prefix = "", suffix = ""): Component {
-  const cleanBody = (body.split("\n", 1)[0] ?? "").replaceAll("\t", "   ");
+  const cleanBody = body.replaceAll("\n", " ⏎ ").replaceAll("\t", "   ");
   const full = prefix + cleanBody + suffix;
   const ellipsis = theme.fg("dim", "…");
   const ending = INLINE_SGR_RESET + ellipsis;
@@ -265,31 +265,23 @@ function renderCompactCall(
       : oneLineText(label + countSuffix, theme);
   }
 
-  if (toolName === "find" || toolName === "grep") {
-    const rawPattern = record?.pattern;
-    const value = typeof rawPattern === "string" ? argument(rawPattern, 80) : "";
-    const pattern =
-      rawPattern != null && typeof rawPattern !== "string"
-        ? theme.fg("error", "[invalid arg]")
-        : theme.fg("accent", toolName === "grep" ? `/${value}/` : value);
-    const inPath = ` ${theme.fg("toolOutput", "in")} ${pathLabel(record?.path, ".")}`;
-    const extras: string[] = [];
-    if (toolName === "grep" && typeof record?.glob === "string" && record.glob.trim()) {
-      extras.push(`(${argument(record.glob, 40)})`);
+  if (toolName === "find" || toolName === "grep" || toolName === "ls") {
+    const { path, pattern, ...options } = record ?? {};
+    const location = pathLabel(path, ".");
+    const prefix = `${title(toolName)} `;
+    let body = location;
+    if (toolName !== "ls") {
+      const value = typeof pattern === "string" ? argument(pattern, 80) : "";
+      const regex = toolName === "grep" && !options.literal;
+      const query =
+        pattern != null && typeof pattern !== "string"
+          ? theme.fg("error", "[invalid arg]")
+          : theme.fg("accent", regex ? `/${value}/` : value);
+      body = `${query} ${theme.fg("toolOutput", "in")} ${location}`;
     }
-    if (typeof record?.limit === "number" && Number.isFinite(record.limit)) {
-      extras.push(toolName === "grep" ? `limit ${record.limit}` : `(limit ${record.limit})`);
-    }
-    const suffix = extras.length > 0 ? theme.fg("toolOutput", ` ${extras.join(" ")}`) : "";
-    return heading(pattern + inPath, `${title(toolName)} `, suffix);
-  }
-
-  if (toolName === "ls") {
-    const suffix =
-      typeof record?.limit === "number" && Number.isFinite(record.limit)
-        ? theme.fg("toolOutput", ` (limit ${record.limit})`)
-        : "";
-    return heading(pathLabel(record?.path, "."), `${title(toolName)} `, suffix);
+    const extra = formatGenericArgs(options, context.expanded);
+    const suffix = extra ? theme.fg("muted", (context.expanded ? "\n" : " ") + extra) : "";
+    return heading(body, prefix, suffix);
   }
 
   const label = title(argument(formatMcpLabel(toolName), 80));

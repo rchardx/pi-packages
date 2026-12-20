@@ -537,6 +537,7 @@ describe("compact tool cards", () => {
   });
 
   test("clips titles without leaking styles and restores full arguments at narrow widths", () => {
+    assert.match(compact(card("read", { path: "first\nsecond" }), 1), /first ⏎ second/u);
     const path = `~/${"p".repeat(100)}/file.ts`;
     const pattern = `${"x".repeat(90)}END`;
     const glob = `${"g".repeat(50)}.ts`;
@@ -547,7 +548,7 @@ describe("compact tool cards", () => {
       ["write", { path }],
       ["ls", { path }],
       ["find", { pattern, path }],
-      ["grep", { pattern, path, glob }],
+      ["grep", { pattern, path, glob, literal: true, ignoreCase: true, context: 2 }],
       ["bash", { command }],
       ["powershell", { command }],
       ["codemode", { code: pattern }],
@@ -563,7 +564,12 @@ describe("compact tool cards", () => {
       assert.match(compact(tool, 1, 36), /…/u);
       const full = expanded(tool, 36).replaceAll("\n", "");
       // Wrapping may drop the separator before a long word, not spaces inside quotes.
-      const expected = "command" in args ? ["echo 'a   b'", pattern] : Object.values(args);
+      const expected =
+        "command" in args
+          ? ["echo 'a   b'", pattern]
+          : Object.entries(args).map(([key, value]) =>
+              typeof value === "string" ? value : `${key}: ${value}`,
+            );
       for (const value of expected) assert.ok(full.includes(value), name);
     }
   });
