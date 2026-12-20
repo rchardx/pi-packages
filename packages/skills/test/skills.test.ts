@@ -58,7 +58,6 @@ test("manifest stays dependency-free and Pi discovers all package skills without
     assert.equal(skill.name, basename(skill.baseDir));
   }
   const byName = new Map(skills.map((skill) => [skill.name, skill.disableModelInvocation]));
+  assert.equal(byName.get("design-review"), true);
   assert.equal(byName.get("review-and-resolve"), true);
-  assert.equal(byName.get("talk-through"), true);
-  assert.equal(byName.get("deep-research"), false);
 });

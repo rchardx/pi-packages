@@ -27,7 +27,7 @@ is not an installable Pi bundle.
 | [subagents](packages/subagents/README.md) | `subagent`, `subagent_cancel`, `subagent_list`, `subagent_send`, `subagent_wait`, `/subagents` | Session-owned child Pi agents with fresh context, role presets, and live parent-child messaging |
 | [swarm](packages/swarm/README.md) | `swarm`, `/swarm` | Shared-board persistent worker swarm built on `subagents` with `@` target routing, role presets, and `waiting`-session reuse |
 | [statusline](packages/statusline/README.md) | Interactive TUI footer | Fixed two-line TUI footer with inline `swarm`, `subagents`, and `background` statuses above model, context, cost, and token stats |
-| [skills](packages/skills/README.md) | `deep-research`, `/skill:talk-through`, `/skill:review-and-resolve` | Zero-runtime-dependency workflow skills (`deep-research` for evidence-backed technical research, `talk-through` for pre-implementation design clarification and settled briefs, and `review-and-resolve` for multi-round blind code review) |
+| [skills](packages/skills/README.md) | `/skill:design-review`, `/skill:review-and-resolve` | Zero-runtime-dependency workflow skills (`design-review` for pre-implementation design review and settled briefs, and `review-and-resolve` for multi-round blind code review) |
 
 See [`packages/README.md`](packages/README.md) for entrypoints, modes, and
 configuration files, and each package's `README.md` for full behavior and

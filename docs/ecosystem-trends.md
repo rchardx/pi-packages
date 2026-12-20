@@ -28,7 +28,7 @@ should maintain, delegate to Pi, hold, or reject (see
 | Steerable subagents | `Strengthening` | `pi.appendUsage()` (counted in `/session`, `/export`, `/share`); no built-in subagent | **`Maintain`** in [`subagents`](../packages/subagents/README.md) (isolated child sessions, live messaging, role overrides, usage attribution) |
 | Shared-board worker swarms | `Strengthening` | `pi.events` + `pi.appendUsage()`; no coordinator | **`Maintain`** in [`swarm`](../packages/swarm/README.md) (`/swarm` persistent workers and `@`-routed board over `subagents`) |
 | Compact TUI telemetry | `Strengthening` | 2–3 line footer + `ctx.ui.setFooter`, O(1) offscreen regular-mode transcript row reuse | **`Maintain`** in [`statusline`](../packages/statusline/README.md) (fixed 2-line footer with inline active extension statuses) |
-| Multi-step workflow playbooks | `Strengthening` | Native `SKILL.md` loader; no bundled workflows | **`Maintain`** in [`skills`](../packages/skills/README.md) (`deep-research`, `talk-through`, `review-and-resolve`) |
+| Multi-step workflow playbooks | `Strengthening` | Native `SKILL.md` loader; no bundled workflows | **`Maintain`** in [`skills`](../packages/skills/README.md) (`design-review`, `review-and-resolve`) |
 | Programmatic tool composition | `Strengthening` | Native `builtin:codemode` (`api()` lookup, `codemode` prompt section, `ToolInfo.outputSchema`, `pi.registerPendingNamespace()` / `pi.getPendingNamespaces()`) | **`Delegate to host`**; expose `outputSchema` / `structuredContent` on data tools, keep blocking/UI orchestration `model-only` |
 | Instruction & skill loading | `Strengthening` | Native `AGENTS.md` / `SKILL.md` discovery (realpath/case-deduped) | **`Delegate to host`**; no custom loaders or persona parsers |
 | Session state, caching & compaction | `Strengthening` | Native message threads, delta patching, live `<model>` prompt section, idle cache warming, compaction | **`Delegate to host`**; keep `prepareLoadout` deterministic per mode and patch structured prompt sections only |
@@ -46,5 +46,5 @@ should maintain, delegate to Pi, hold, or reject (see
 
 Refresh when upgrading Pi, evaluating a new package/surface, or checking upstream deltas since the recorded watermarks:
 
-1. Inspect changes since each layer's watermark (use `deep-research` when active), ignoring product, pricing, and UI churn.
+1. Inspect changes since each layer's watermark, ignoring product, pricing, and UI churn.
 2. Update the [Capability matrix](#capability-matrix) and `Pi <version>` column in place to reflect current state only (confirming stance changes with the maintainer); advance watermarks only for layers fully checked, and rely on Git history rather than an inline changelog.
