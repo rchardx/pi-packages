@@ -29,5 +29,8 @@
     "extensions": [
       "./index.ts"
     ]
+  },
+  "dependencies": {
+    "@rchardx/pi-compaction": "0.1.0"
   }
 }

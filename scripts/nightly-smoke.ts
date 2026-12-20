@@ -116,6 +116,17 @@ async function verifyInstalled(
     const { session } = runtime;
     const onError = (error: unknown) => runtimeErrors.push(error);
     await session.bindExtensions({ mode: "print", onError });
+    assert.deepEqual(
+      session.extensionRunner.getCommandDiagnostics(),
+      [],
+      "Installed commands must register without conflicts",
+    );
+    const autocompactCommand = session.extensionRunner.getCommand("autocompact");
+    assert.ok(autocompactCommand, "Missing installed command: autocompact");
+    assert.equal(
+      autocompactCommand.sourceInfo.path,
+      join(root, "node_modules", "@rchardx", "pi-compaction", "index.ts"),
+    );
     for (const [name, owner] of [
       ["ask", "ask"],
       ["bash", "background"],

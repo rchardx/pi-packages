@@ -1,13 +1,18 @@
 import { isAbsolute, relative, resolve, sep } from "node:path";
-import type {
-  ContextUsage,
-  ExtensionAPI,
-  ExtensionContext,
-  ReadonlyFooterDataProvider,
-  SessionEntry,
-  Theme,
+import {
+  type ContextUsage,
+  DEFAULT_COMPACTION_SETTINGS,
+  type ExtensionAPI,
+  type ExtensionContext,
+  type ReadonlyFooterDataProvider,
+  type SessionEntry,
+  type Theme,
 } from "@earendil-works/pi-coding-agent";
 import { type Component, type TUI, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import {
+  resolveCappedThresholdTokens,
+  resolveModelCompactionSettings,
+} from "@rchardx/pi-compaction/config";
 
 const PRIORITY_STATUS_KEYS: readonly string[] = ["swarm", "subagents", "background"];
 
@@ -40,6 +45,8 @@ export interface StatuslineState {
   latestCacheHitRate?: number;
   contextUsage?: ContextUsage;
   autoCompactEnabled: boolean;
+  compactionThresholdTokens?: number | null;
+  reserveTokens?: number;
   model?: ModelSummary;
   thinkingLevel: string;
   availableProviderCount: number;
@@ -326,15 +333,30 @@ export function renderStatuslineRows(
   const contextPercentValue = contextUsage?.percent ?? 0;
   const contextPercent =
     contextUsage && contextUsage.percent !== null ? contextPercentValue.toFixed(1) : "?";
-  const autoIndicator = state.autoCompactEnabled ? " (auto)" : "";
+  const cappedThreshold = state.autoCompactEnabled
+    ? resolveCappedThresholdTokens(
+        contextWindow,
+        state.reserveTokens ?? DEFAULT_COMPACTION_SETTINGS.reserveTokens,
+        state.compactionThresholdTokens,
+      )
+    : null;
+  const autoIndicator = state.autoCompactEnabled
+    ? cappedThreshold !== null
+      ? ` (auto ${formatTokens(cappedThreshold)})`
+      : " (auto)"
+    : "";
   const contextPercentDisplay =
     contextPercent === "?"
       ? `?/${formatTokens(contextWindow)}${autoIndicator}`
       : `${contextPercent}%/${formatTokens(contextWindow)}${autoIndicator}`;
+  const severityPercent =
+    cappedThreshold !== null && contextUsage?.tokens !== null && contextUsage?.tokens !== undefined
+      ? Math.max(contextPercentValue, (contextUsage.tokens / cappedThreshold) * 100)
+      : contextPercentValue;
   const styledContext =
-    contextPercentValue > 90
+    severityPercent > 90
       ? theme.fg("error", contextPercentDisplay)
-      : contextPercentValue > 70
+      : severityPercent > 70
         ? theme.fg("warning", contextPercentDisplay)
         : theme.fg("dim", contextPercentDisplay);
 
@@ -380,6 +402,7 @@ export function createStatuslineFooter(
   theme: Theme,
   footerData: ReadonlyFooterDataProvider,
   getTreeVersion: () => number = () => 0,
+  getCompactionThresholdTokens: () => number | null = () => null,
 ): Component & { dispose(): void } {
   const unsubscribeBranch = footerData.onBranchChange(() => tui.requestRender());
   let cached: CachedStats | undefined;
@@ -418,6 +441,7 @@ export function createStatuslineFooter(
       const model = ctx.model;
       const home = process.env.HOME || process.env.USERPROFILE;
       const sessionName = ctx.sessionManager.getSessionName();
+      const compactionSettings = resolveModelCompactionSettings(pi.getSettings(), model);
       return renderStatuslineRows(
         {
           cwd: ctx.sessionManager.getCwd(),
@@ -426,7 +450,9 @@ export function createStatuslineFooter(
           ...(sessionName !== undefined ? { sessionName } : {}),
           extensionStatuses: footerData.getExtensionStatuses(),
           ...stats,
-          autoCompactEnabled: pi.getSettings().compaction?.enabled !== false,
+          autoCompactEnabled: compactionSettings.enabled,
+          compactionThresholdTokens: getCompactionThresholdTokens(),
+          reserveTokens: compactionSettings.reserveTokens,
           ...(model !== undefined
             ? {
                 model: {

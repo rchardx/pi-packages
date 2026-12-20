@@ -192,6 +192,71 @@ test("renderStatuslineRows sanitizes untrusted fields, preserves narrow statuses
     /<error>95\.0%\/1\.0M \(auto\)<\/error>/u,
   );
 
+  // Global compaction threshold annotates `(auto <threshold>)` and scales warning/error colors
+  // only when the configured threshold lowers the active model's native trigger.
+  assert.match(
+    renderStatuslineRows(
+      baseState({
+        contextUsage: { tokens: 203_000, contextWindow: 1_000_000, percent: 20.3 },
+        compactionThresholdTokens: 400_000,
+      }),
+      220,
+      taggedTheme,
+    )[1],
+    /<dim>20\.3%\/1\.0M \(auto 400k\)<\/dim>/u,
+  );
+  assert.match(
+    renderStatuslineRows(
+      baseState({
+        contextUsage: { tokens: 300_000, contextWindow: 1_000_000, percent: 30 },
+        compactionThresholdTokens: 400_000,
+      }),
+      220,
+      taggedTheme,
+    )[1],
+    /<warning>30\.0%\/1\.0M \(auto 400k\)<\/warning>/u,
+  );
+  assert.match(
+    renderStatuslineRows(
+      baseState({
+        contextUsage: { tokens: 370_000, contextWindow: 1_000_000, percent: 37 },
+        compactionThresholdTokens: 400_000,
+      }),
+      220,
+      taggedTheme,
+    )[1],
+    /<error>37\.0%\/1\.0M \(auto 400k\)<\/error>/u,
+  );
+  assert.match(
+    renderStatuslineRows(
+      baseState({
+        contextUsage: { tokens: 40_000, contextWindow: 200_000, percent: 20 },
+        model: {
+          id: "claude-sonnet-4-6",
+          provider: "anthropic",
+          reasoning: true,
+          contextWindow: 200_000,
+        },
+        compactionThresholdTokens: 400_000,
+      }),
+      220,
+      taggedTheme,
+    )[1],
+    /<dim>20\.0%\/200k \(auto\)<\/dim>/u,
+  );
+  assert.match(
+    renderStatuslineRows(
+      baseState({
+        contextUsage: { tokens: 370_000, contextWindow: 1_000_000, percent: 37 },
+        autoCompactEnabled: false,
+        compactionThresholdTokens: 400_000,
+      }),
+      220,
+      taggedTheme,
+    )[1],
+    /<dim>37\.0%\/1\.0M<\/dim>/u,
+  );
+
   assert.equal(
     stripVTControlCharacters(renderStatuslineRows(baseState(), 24, plainTheme)[0]),
     "~/projects/pi-package...",

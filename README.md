@@ -24,9 +24,10 @@ is not an installable Pi bundle.
 | [ask](packages/ask/README.md) | `ask` | Structured 1–4 question multiple-choice user clarification in TUI and RPC sessions |
 | [web-access](packages/web-access/README.md) | `web_fetch`, `web_search` | Opt-in hosted web search (with domain/date filters) and page or objective-excerpt fetching across Exa, Parallel, and DeepSeek |
 | [background](packages/background/README.md) | `bash` (override), `bash_cancel`, `/background` | Background execution and cancellation for long `bash` commands with bounded in-memory output tails and completion notifications |
+| [compaction](packages/compaction/README.md) | `/autocompact`, lifecycle compaction trigger | Optional global context token threshold across models, root sessions, subagents, and swarm workers |
 | [subagents](packages/subagents/README.md) | `subagent`, `subagent_cancel`, `subagent_list`, `subagent_send`, `subagent_wait`, `/subagents` | Session-owned child Pi agents with fresh context, role presets, and live parent-child messaging |
 | [swarm](packages/swarm/README.md) | `swarm`, `/swarm` | Shared-board persistent worker swarm built on `subagents` with `@` target routing, role presets, and `waiting`-session reuse |
-| [statusline](packages/statusline/README.md) | Interactive TUI footer | Fixed two-line TUI footer with inline `swarm`, `subagents`, and `background` statuses above model, context, cost, and token stats |
+| [statusline](packages/statusline/README.md) | Interactive TUI footer | Fixed two-line TUI footer with inline `swarm`, `subagents`, and `background` statuses above model, context (including active global autocompact cap), cost, and token stats |
 | [skills](packages/skills/README.md) | `/skill:design-review`, `/skill:review-and-resolve` | Zero-runtime-dependency workflow skills (`design-review` for pre-implementation design review and settled briefs, and `review-and-resolve` for multi-round blind code review) |
 
 See [`packages/README.md`](packages/README.md) for entrypoints, modes, and

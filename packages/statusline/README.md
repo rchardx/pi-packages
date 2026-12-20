@@ -16,14 +16,16 @@ interactive footer with a fixed two-line layout:
   for a shortened prefix).
 - **Line 2:** left-aligned segments joined by ` · ` in priority order — active
   model, thinking level, and multi-provider suffix (`(<provider>)`), followed by
-  context-window usage, Pi-reported cumulative cost (when positive), and
+  context-window usage (`(auto <threshold>)` when `@rchardx/pi-compaction` caps
+  the active model below its native trigger, with warning/error coloring scaled
+  to the active cap), Pi-reported cumulative cost (when positive), and
   cumulative token/cache counters — right-truncated with `...` when narrow so
   active model details and context usage precede cost and cumulative token/cache
   counters.
 
 ```text
 ~/projects/pi-packages (main) · swarm: 1 working · subagents: 2 running · background: 1 running
-claude-opus-4-6 • high (anthropic) · 9.9%/1.0M (auto) · $0.809 · ↑208k ↓25k R1.4M CH97.4%
+claude-opus-4-6 • high (anthropic) · 9.9%/1.0M (auto 400k) · $0.809 · ↑208k ↓25k R1.4M CH97.4%
 ```
 
 Extension statuses are ordered with `swarm` first, `subagents` second,

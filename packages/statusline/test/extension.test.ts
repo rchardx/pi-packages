@@ -9,6 +9,7 @@ import {
   createAgentSessionFromServices,
   createAgentSessionRuntime,
   createAgentSessionServices,
+  type ExtensionAPI,
   type ExtensionContext,
   InteractiveMode,
   initTheme,
@@ -16,6 +17,7 @@ import {
   SessionManager,
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
+import { COMPACTION_CONFIG_CHANGED_EVENT } from "@rchardx/pi-compaction/config";
 import type { Terminal } from "@earendil-works/pi-tui";
 
 const statuslineRoot = fileURLToPath(new URL("../", import.meta.url));
@@ -83,6 +85,7 @@ test("statusline skips non-tui modes, renders prioritized inline statuses, cache
 
   await writeFile(join(root, "settings.json"), JSON.stringify({ packages: [statuslineRoot] }));
 
+  let capturedPi: ExtensionAPI | undefined;
   let capturedCtx: ExtensionContext | undefined;
   const runtime = await createAgentSessionRuntime(
     async ({ cwd: targetCwd, agentDir, sessionManager, sessionStartEvent }) => {
@@ -106,6 +109,7 @@ test("statusline skips non-tui modes, renders prioritized inline statuses, cache
           noContextFiles: true,
           extensionFactories: [
             (pi) => {
+              capturedPi = pi;
               pi.on("session_start", (_event, ctx) => {
                 capturedCtx = ctx;
               });
@@ -210,5 +214,33 @@ test("statusline skips non-tui modes, renders prioritized inline statuses, cache
   clear();
   capturedCtx.ui.setStatus("swarm", "swarm: 1 working");
   await waitForOutput((text) => text.includes("swarm: 1 working"));
+  assert.equal(getEntriesSpy.mock.callCount(), 0);
+
+  // Live compaction config events update `(auto <threshold>)` without rescanning session entries.
+  const testModel = {
+    id: "test-1m",
+    name: "Test 1M",
+    api: "openai-completions",
+    provider: "mock",
+    baseUrl: "http://127.0.0.1:9/v1",
+    reasoning: false,
+    input: ["text"],
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    contextWindow: 1_000_000,
+    maxTokens: 4096,
+  } as const;
+  assert.ok(capturedPi);
+  runtime.session.agent.state.model =
+    testModel as unknown as typeof runtime.session.agent.state.model;
+  clear();
+  capturedCtx.ui.setStatus("swarm", "swarm: 1 working");
+  await waitForOutput((text) => text.includes("1.0M (auto)"));
+
+  getEntriesSpy.mock.resetCalls();
+  clear();
+  capturedPi.events.emit(COMPACTION_CONFIG_CHANGED_EVENT, {
+    thresholdTokens: 400_000,
+  });
+  await waitForOutput((text) => text.includes("(auto 400k)"));
   assert.equal(getEntriesSpy.mock.callCount(), 0);
 });

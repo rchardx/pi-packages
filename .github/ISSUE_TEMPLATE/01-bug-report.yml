@@ -16,6 +16,7 @@ body:
       options:
         - ask
         - background
+        - compaction
         - skills
         - statusline
         - subagents

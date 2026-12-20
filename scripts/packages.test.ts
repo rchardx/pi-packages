@@ -153,6 +153,7 @@ test("workspace manifests and tarballs satisfy suite packaging contracts", async
     [
       "@rchardx/pi-ask",
       "@rchardx/pi-background",
+      "@rchardx/pi-compaction",
       "@rchardx/pi-skills",
       "@rchardx/pi-statusline",
       "@rchardx/pi-subagents",
