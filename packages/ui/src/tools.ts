@@ -646,14 +646,16 @@ function renderCompactResult(
       isRecord(result.details) && typeof result.details.imageUnsupportedByModel === "string"
         ? sanitizeToolText(result.details.imageUnsupportedByModel)
         : undefined;
-    const lineCount = countNonEmptyLines(text);
+    const hasOutput = text.length > 0;
     const truncation = getTruncation(result.details);
-    const parts = [
-      theme.fg(
-        "dim",
-        hasImage ? "Image loaded" : `${lineCount} ${lineCount === 1 ? "line" : "lines"}`,
-      ),
-    ];
+    const parts: string[] = [];
+    if (hasImage) parts.push(theme.fg("dim", "Image loaded"));
+    else if (!truncation) {
+      // A limited read may include a continuation notice without structured line counts.
+      const limited = isRecord(context.args) && typeof context.args.limit === "number";
+      const count = hasOutput ? text.replace(/\n$/u, "").split("\n").length : 0;
+      parts.push(theme.fg("dim", limited ? "Read" : `${count} ${count === 1 ? "line" : "lines"}`));
+    }
     if (!expanded && unsupportedModel) parts.push(theme.fg("warning", "model saw placeholder"));
     if (truncation?.truncated) {
       parts.push(
@@ -669,7 +671,7 @@ function renderCompactResult(
     const header = joinSummaryRow(
       parts,
       theme,
-      hint(lineCount > 0 || Boolean(truncation || unsupportedModel)),
+      hint(hasOutput || Boolean(truncation || unsupportedModel)),
     );
     if (!expanded) return oneLineText(header, theme);
 
@@ -687,7 +689,7 @@ function renderCompactResult(
         ),
       );
     }
-    if (lineCount > 0) {
+    if (hasOutput) {
       const record = isRecord(context.args) ? context.args : undefined;
       const rawPath = record?.path ?? record?.file_path;
       const lang = typeof rawPath === "string" ? getLanguageFromPath(rawPath) : undefined;
@@ -834,10 +836,33 @@ function renderCompactResult(
   return view;
 }
 
-export function createCompactToolRenderers(toolName: string): ToolRenderers {
+export function createCompactToolRenderers(toolName: string, base?: ToolRenderers): ToolRenderers {
   return {
     renderShell: "default",
     renderCall(args, theme, context) {
+      // Pi owns incremental write highlighting and script reuse. Only pass its own
+      // previous component back to it, never the compact header on an expand toggle.
+      if (
+        context.expanded &&
+        base?.renderCall &&
+        (toolName === "write" || toolName === "codemode")
+      ) {
+        const clean = isRecord(args)
+          ? Object.fromEntries(
+              Object.entries(args).map(([key, value]) => [
+                key,
+                typeof value === "string" ? sanitizeToolText(value) : value,
+              ]),
+            )
+          : args;
+        const view = new Container();
+        const lastComponent =
+          context.lastComponent instanceof Container
+            ? context.lastComponent.children[0]
+            : undefined;
+        view.addChild(base.renderCall(clean, theme, { ...context, args: clean, lastComponent }));
+        return view;
+      }
       return renderCompactCall(toolName, args, theme, context);
     },
     renderResult(result, options, theme, context) {
@@ -868,5 +893,5 @@ export const resolveCompactToolRenderer: ToolRendererResolver = (toolName, next)
   if (!isBuiltInOrVerbose && (base?.renderCall || base?.renderResult)) {
     return base;
   }
-  return createCompactToolRenderers(toolName);
+  return createCompactToolRenderers(toolName, base);
 };

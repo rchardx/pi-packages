@@ -3,6 +3,8 @@ import { before, test } from "node:test";
 import { stripVTControlCharacters } from "node:util";
 import {
   type ContextUsage,
+  createReadTool,
+  createWriteToolDefinition,
   type ExtensionAPI,
   type ExtensionContext,
   initTheme,
@@ -462,7 +464,7 @@ test("accumulateSessionStats and createStatuslineFooter cache stats in O(1) per 
   assert.equal(unsubscribed, true);
 });
 
-test("resolveCompactToolRenderer preserves compact suite tools and collapses built-in, codemode, and MCP tool calls by default", (t) => {
+test("resolveCompactToolRenderer preserves compact suite tools and collapses built-in, codemode, and MCP tool calls by default", async (t) => {
   const customExpand = new KeybindingsManager(
     { ...TUI_KEYBINDINGS, "app.tools.expand": { defaultKeys: "ctrl+o" } },
     { "app.tools.expand": "ctrl+g" },
@@ -514,7 +516,9 @@ test("resolveCompactToolRenderer preserves compact suite tools and collapses bui
       `call-${toolName}`,
       args,
       { outputPad: 0, showImages: false },
-      createCompactToolRenderers(toolName),
+      resolveCompactToolRenderer(toolName, () =>
+        toolName === "write" ? (createWriteToolDefinition(".") as ToolRenderers) : undefined,
+      ),
       ui,
       "/home/dev/repo",
     );
@@ -644,6 +648,21 @@ test("resolveCompactToolRenderer preserves compact suite tools and collapses bui
     "$ npm run dev",
     "Started background job bg_1234abcd · 0.1s",
   ]);
+
+  const read = createReadTool(".", {
+    operations: {
+      access: async () => {},
+      readFile: async () => Buffer.from("abc\n".repeat(3000)),
+    },
+  });
+  for (const args of [{ path: "example.txt", limit: 1 }, { path: "example.txt" }]) {
+    const card = makeCard("read", args);
+    const result = await read.execute("read", args);
+    card.updateResult({ ...result, isError: false });
+    const summary = cardLines(card)[1] ?? "";
+    assert.match(summary, args.limit ? /^Read ·/u : /^truncated \(2000\/3000\)/u);
+    assert.ok(cardLines(card, true).some((line) => line.includes("to continue.")));
+  }
 
   // Report output lines, not inferred search hits or directory entries.
   for (const [name, text] of [
