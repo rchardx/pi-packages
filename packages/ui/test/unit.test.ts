@@ -664,6 +664,30 @@ test("resolveCompactToolRenderer preserves compact suite tools and collapses bui
     assert.ok(expanded.join("").endsWith("END"));
   }
 
+  bashCard.updateResult({
+    content: [{ type: "text", text: "hi\n\nCommand exited with code 1" }],
+    isError: true,
+  });
+  assert.match(cardLines(bashCard)[1] ?? "", /^Error: Command exited with code 1/u);
+  assert.ok(cardLines(bashCard, true).includes("hi"));
+
+  for (const name of ["bash", "codemode", "mcp__docs__search"]) {
+    const card = makeCard(name, {});
+    const fullOutputPath = "/tmp/full.txt";
+    card.updateResult({
+      content: [
+        {
+          type: "text",
+          text: `partial\n\n[Full output: ${fullOutputPath} (read with offset/limit)]`,
+        },
+      ],
+      details: { fullOutputPath },
+      isError: false,
+    });
+    assert.match(cardLines(card)[1] ?? "", /truncated/u);
+    assert.equal(cardLines(card, true).join("").split(fullOutputPath).length, 2);
+  }
+
   const bgBashCard = makeCard("bash", { command: "npm run dev", background: true });
   bgBashCard.updateResult({
     content: [{ type: "text", text: "Background job bg_1234abcd started." }],
@@ -766,7 +790,7 @@ test("resolveCompactToolRenderer preserves compact suite tools and collapses bui
   });
   assert.deepEqual(cardLines(mcpCard, false), [
     'docs/search  query="pi extensions" limit=5',
-    "Connection refused · +1 lines · 0.8s · ctrl+g to expand",
+    "Error: Connection refused · +1 lines · 0.8s · ctrl+g to expand",
   ]);
   assert.deepEqual(cardLines(mcpCard, true), [
     "docs/search",

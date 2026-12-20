@@ -2,11 +2,8 @@ import { stripVTControlCharacters } from "node:util";
 import {
   type AgentToolResult,
   type CodemodeToolDetails,
-  DEFAULT_MAX_BYTES,
-  DEFAULT_MAX_LINES,
   type EditToolDetails,
   formatReadLineRange,
-  formatSize,
   getLanguageFromPath,
   highlightCode,
   renderDiff,
@@ -185,24 +182,6 @@ function getTruncation(details: unknown): TruncationResult | undefined {
   return details.truncation.truncated === true
     ? (details.truncation as unknown as TruncationResult)
     : undefined;
-}
-
-function getFullOutputPath(details: unknown): string | undefined {
-  if (!isRecord(details) || typeof details.fullOutputPath !== "string" || !details.fullOutputPath) {
-    return undefined;
-  }
-  return sanitizeToolText(details.fullOutputPath);
-}
-
-function getFullOutputError(details: unknown): string | undefined {
-  if (
-    !isRecord(details) ||
-    typeof details.fullOutputError !== "string" ||
-    !details.fullOutputError
-  ) {
-    return undefined;
-  }
-  return sanitizeToolText(details.fullOutputError);
 }
 
 function formatMcpLabel(toolName: string): string {
@@ -410,51 +389,6 @@ function renderCompactCall(
     : oneLineText(title, theme);
 }
 
-function appendTruncationNotes(lines: string[], details: unknown, theme: Theme): void {
-  const truncation = getTruncation(details);
-  const fullPath = getFullOutputPath(details);
-  const fullError = getFullOutputError(details);
-  const warnings: string[] = [];
-  if (isRecord(details)) {
-    if (typeof details.matchLimitReached === "number") {
-      warnings.push(`${details.matchLimitReached} matches limit`);
-    }
-    if (typeof details.resultLimitReached === "number") {
-      warnings.push(`${details.resultLimitReached} results limit`);
-    }
-    if (typeof details.entryLimitReached === "number") {
-      warnings.push(`${details.entryLimitReached} entries limit`);
-    }
-    if (details.linesTruncated === true) {
-      warnings.push("some lines truncated");
-    }
-  }
-  if (truncation?.truncated) {
-    if (truncation.firstLineExceedsLimit) {
-      warnings.push(
-        `first line exceeds ${formatSize(truncation.maxBytes ?? DEFAULT_MAX_BYTES)} limit`,
-      );
-    } else if (truncation.truncatedBy === "lines") {
-      warnings.push(
-        `showing ${truncation.outputLines} of ${truncation.totalLines} lines (${truncation.maxLines ?? DEFAULT_MAX_LINES} line limit)`,
-      );
-    } else {
-      warnings.push(
-        `${truncation.outputLines} lines shown (${formatSize(truncation.maxBytes ?? DEFAULT_MAX_BYTES)} limit)`,
-      );
-    }
-  }
-  if (fullError) {
-    warnings.push(`could not save full output: ${fullError}`);
-  }
-  if (warnings.length > 0) {
-    lines.push(theme.fg("warning", `[Truncated: ${warnings.join(", ")}]`));
-  }
-  if (fullPath) {
-    lines.push(theme.fg("muted", `Full output: ${fullPath}`));
-  }
-}
-
 function formatCodemodeCalls(
   calls: NonNullable<CodemodeToolDetails["calls"]>,
   theme: Theme,
@@ -511,13 +445,15 @@ function renderCompactResult(
     const message = getOutput().trimEnd() || "Tool execution failed";
     const lines = message.split("\n");
     if (!expanded) {
-      const firstLine = singleLine(lines[0] ?? message, 120);
+      // Shell tools append exit/timeout status after stdout.
+      const shell = toolName === "bash" || toolName === "powershell";
+      const summary = singleLine((shell ? lines.at(-1) : lines[0]) ?? message, 120);
       const more = lines.length > 1 ? [theme.fg("dim", `+${lines.length - 1} lines`)] : [];
       const durPart = duration ? [theme.fg("dim", duration)] : [];
       const tailParts = [...more, ...durPart, hint(true)].filter(Boolean);
       const sep = theme.fg("dim", " · ");
       const suffix = tailParts.length > 0 ? `${sep}${tailParts.join(sep)}` : "";
-      return oneLineText(theme.fg("error", firstLine), theme, "", suffix);
+      return oneLineText(theme.fg("error", summary), theme, theme.fg("error", "Error: "), suffix);
     }
     const view = new Container();
 
@@ -684,12 +620,6 @@ function renderCompactResult(
         view.addChild(new Text(body, 0, 0));
       }
     }
-    const notes: string[] = [];
-    appendTruncationNotes(notes, result.details, theme);
-    if (notes.length > 0) {
-      view.addChild(new Spacer(1));
-      view.addChild(new Text(notes.join("\n"), 0, 0));
-    }
     return view;
   }
 
@@ -742,31 +672,13 @@ function renderCompactResult(
         ),
       );
     }
-    if (details?.fullOutputPath) {
-      view.addChild(new Spacer(1));
-      view.addChild(
-        new Text(
-          theme.fg("muted", `Full output: ${sanitizeToolText(details.fullOutputPath)}`),
-          0,
-          0,
-        ),
-      );
-    }
     return view;
   }
 
   // bash, powershell, find, grep, ls, tool_search, MCP tools, and generic custom tools.
-  let rawText = getOutput().trimEnd();
-  const truncation = getTruncation(result.details);
-  const fullPath = getFullOutputPath(result.details);
-  const fullError = getFullOutputError(result.details);
-  const footerMarker = fullPath ?? fullError;
-  if (truncation?.truncated && footerMarker && rawText.endsWith("]")) {
-    const footerIdx = rawText.lastIndexOf("\n\n[");
-    if (footerIdx !== -1 && rawText.slice(footerIdx).includes(footerMarker)) {
-      rawText = rawText.slice(0, footerIdx).trimEnd();
-    }
-  }
+  // Pi includes recovery paths and limit notices in content. Use details only
+  // for the compact badge so expanded output retains the original instructions.
+  const rawText = getOutput().trimEnd();
   const lineCount = countNonEmptyLines(rawText);
   const noun = lineCount === 1 ? "line" : "lines";
   const parts: string[] = [];
@@ -778,11 +690,10 @@ function renderCompactResult(
     );
   }
   const wasTruncated =
-    Boolean(truncation?.truncated) ||
-    Boolean(fullPath) ||
-    Boolean(fullError) ||
+    Boolean(getTruncation(result.details)) ||
     (isRecord(result.details) &&
-      (typeof result.details.matchLimitReached === "number" ||
+      (Boolean(result.details.fullOutputPath || result.details.fullOutputError) ||
+        typeof result.details.matchLimitReached === "number" ||
         typeof result.details.resultLimitReached === "number" ||
         typeof result.details.entryLimitReached === "number" ||
         result.details.linesTruncated === true));
@@ -811,12 +722,6 @@ function renderCompactResult(
         0,
       ),
     );
-  }
-  const notes: string[] = [];
-  appendTruncationNotes(notes, result.details, theme);
-  if (notes.length > 0) {
-    view.addChild(new Spacer(1));
-    view.addChild(new Text(notes.join("\n"), 0, 0));
   }
   return view;
 }
