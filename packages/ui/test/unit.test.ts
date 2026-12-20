@@ -780,16 +780,15 @@ test("resolveCompactToolRenderer preserves compact suite tools and collapses bui
   assert.ok(expandedCode.includes("line 2"));
 
   const failedScript = makeCard("codemode", { code: "throw new Error('boom')" });
-  for (const prefix of ["", "success\n\n"]) {
-    failedScript.updateResult({
-      content: [
-        { type: "text", text: "Script failed\nWall time 0.2 seconds\nOutput:\n" },
-        { type: "text", text: `${prefix}Script error:\nboom\n    at script:1` },
-      ],
-      isError: true,
-    });
-    assert.match(cardLines(failedScript)[1] ?? "", /^Error: boom ·/u);
-  }
+  failedScript.updateResult({
+    content: [
+      { type: "text", text: "Script failed\nWall time 0.2 seconds\nOutput:\n" },
+      { type: "text", text: "success\n\nScript error:\nboom\nScript error:\nmisleading" },
+    ],
+    isError: true,
+  });
+  assert.equal(cardLines(failedScript)[1], "Script failed · ctrl+g to expand");
+  assert.ok(cardLines(failedScript, true).includes("boom"));
 
   // 5. MCP / generic tool & multi-line errors: collapsed keeps single-line error preview; sanitizes controls.
   const mcpCard = makeCard("mcp__docs__search", {

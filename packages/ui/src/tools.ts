@@ -442,22 +442,18 @@ function renderCompactResult(
   const getOutput = () => extractOutput(result, context.showImages, toolName === "codemode");
 
   if (context.isError) {
+    // Pi combines script output and diagnostics before truncation; neither
+    // a line position nor a text marker reliably identifies the failure.
+    if (!expanded && toolName === "codemode") {
+      const parts = [theme.fg("error", "Script failed")];
+      if (duration) parts.push(theme.fg("dim", duration));
+      return oneLineText(joinSummaryRow(parts, theme, hint(true)), theme);
+    }
     const message = getOutput().trimEnd() || "Tool execution failed";
     const lines = message.split("\n");
     if (!expanded) {
-      // Shell status follows stdout. Codemode appends its diagnostic after
-      // script output, which can itself contain arbitrary error-looking text.
-      let diagnostic = lines[0];
-      if (toolName === "bash" || toolName === "powershell") diagnostic = lines.at(-1);
-      if (toolName === "codemode") {
-        const marker = lines.lastIndexOf("Script error:");
-        if (marker >= 0) diagnostic = lines[marker + 1] || "Script failed";
-        else if (
-          result.content[0]?.type === "text" &&
-          CODEMODE_SCRIPT_HEADER.test(result.content[0].text)
-        )
-          diagnostic = "Script failed";
-      }
+      const shell = toolName === "bash" || toolName === "powershell";
+      const diagnostic = shell ? lines.at(-1) : lines[0];
       const summary = singleLine(diagnostic ?? message, 120);
       const more = lines.length > 1 ? [theme.fg("dim", `+${lines.length - 1} lines`)] : [];
       const durPart = duration ? [theme.fg("dim", duration)] : [];
