@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { before, test } from "node:test";
+import { after, before, describe, test } from "node:test";
 import { stripVTControlCharacters } from "node:util";
 import {
   type ContextUsage,
@@ -43,13 +43,7 @@ import {
   sanitizePlainText,
   sanitizeStatusText,
 } from "../src/footer.ts";
-import {
-  countDiffLines,
-  createCompactToolRenderers,
-  resolveCompactToolRenderer,
-  sanitizeToolText,
-  singleLine,
-} from "../src/tools.ts";
+import { resolveCompactToolRenderer } from "../src/tools.ts";
 
 const ESC = "\u001b";
 const plainTheme = { fg: (_token: string, text: string) => text };
@@ -466,408 +460,304 @@ test("accumulateSessionStats and createStatuslineFooter cache stats in O(1) per 
   assert.equal(unsubscribed, true);
 });
 
-test("resolveCompactToolRenderer preserves compact suite tools and collapses built-in, codemode, and MCP tool calls by default", async (t) => {
-  const customExpand = new KeybindingsManager(
-    { ...TUI_KEYBINDINGS, "app.tools.expand": { defaultKeys: "ctrl+o" } },
-    { "app.tools.expand": "ctrl+g" },
-  );
-  setKeybindings(customExpand);
-  t.after(() => setKeybindings(defaultBindings));
-
-  assert.equal(sanitizeToolText(`ok${ESC}[2J${CURSOR_MARKER}\u0000\u0007\r\nnext`), "ok\nnext");
-  assert.equal(
-    sanitizeToolText(`${ESC}[1Afirst line\nsecond message`),
-    "first line\nsecond message",
-  );
-  assert.equal(singleLine("hello\n  world\t!", 10), "hello wor…");
-  assert.deepEqual(countDiffLines("--- a\n+++ b\n-1 old\n+1 new\n+2 added"), {
-    added: 2,
-    removed: 1,
+describe("compact tool cards", () => {
+  let ui: TuiMainScreen;
+  before(() => {
+    ui = createStubTui();
+    setKeybindings(
+      new KeybindingsManager(
+        { ...TUI_KEYBINDINGS, "app.tools.expand": { defaultKeys: "ctrl+o" } },
+        { "app.tools.expand": "ctrl+g" },
+      ),
+    );
+  });
+  after(() => {
+    setKeybindings(defaultBindings);
+    ui.stop();
   });
 
-  // Suite tools and custom extension tools with own renderers pass through untouched.
-  const customRenderer = {
-    renderCall: () => new Text("custom-call", 0, 0),
-    renderResult: () => new Text("custom-result", 0, 0),
-  } satisfies ToolRenderers;
-  for (const name of ["ask", "subagent", "swarm", "web_search", "bash_cancel", "my_custom_tool"]) {
-    assert.equal(
-      resolveCompactToolRenderer(name, () => customRenderer),
-      customRenderer,
-    );
-  }
-  for (const renderer of [
-    { renderCall: customRenderer.renderCall },
-    { renderResult: customRenderer.renderResult },
-  ]) {
-    assert.equal(
-      resolveCompactToolRenderer("custom", () => renderer),
-      renderer,
-    );
-  }
-  assert.equal(
-    resolveCompactToolRenderer("unregistered", () => undefined),
-    undefined,
-  );
-  for (const name of ["edit", "write", "bash", "codemode", "mcp__docs__search"]) {
-    const resolved = resolveCompactToolRenderer(name, () => customRenderer);
-    assert.ok(resolved && resolved !== customRenderer);
-    assert.equal(resolved.renderShell, "default");
-  }
-
-  const ui = createStubTui();
-  t.after(() => ui.stop());
-  const host = new Map<string, ToolRenderers>([
-    ["write", createWriteToolDefinition(".") as ToolRenderers],
-  ]);
-  await createCodemodeExtension()({
-    registerTool(tool: ToolRenderers & { name: string }) {
-      host.set(tool.name, tool);
-    },
-    on() {},
-  } as unknown as ExtensionAPI);
-  assert.ok(host.get("codemode")?.renderCall);
-  const makeCard = (toolName: string, args: unknown) =>
-    new ToolExecutionComponent(
-      toolName,
-      `call-${toolName}`,
+  function card(name: string, args: unknown = {}, base?: ToolRenderers) {
+    return new ToolExecutionComponent(
+      name,
+      `call-${name}`,
       args,
       { outputPad: 0, showImages: false },
-      resolveCompactToolRenderer(toolName, () => host.get(toolName)),
+      resolveCompactToolRenderer(name, () => base),
       ui,
       "/home/dev/repo",
     );
-  const cardLines = (card: ToolExecutionComponent, expanded = false, width = 120) => {
-    card.setExpanded(expanded);
-    return card
-      .render(width)
-      .map((line) => stripVTControlCharacters(line).trimEnd())
-      .slice(2, -1);
-  };
-
-  for (const toolName of ["edit", "write", "read", "bash", "codemode", "grep", "find", "ls"]) {
-    const renderers = createCompactToolRenderers(toolName);
-    assert.ok(renderers.renderCall);
-    assertClippedTitle(
-      renderers.renderCall(
-        { path: "src/app.ts", command: "npm test", code: "return 1;", pattern: "foo" },
-        ansiTheme,
-        { state: {}, cwd: "/home/dev/repo", expanded: false } as Parameters<
-          typeof renderers.renderCall
-        >[2],
-      ),
-    );
   }
 
-  for (const name of ["read", "write", "edit", "grep", "find", "ls"]) {
+  const unsafe = [`${ESC}[1A`, `${ESC}[2J`, `${ESC}]52;`, CURSOR_MARKER, "\u0000", "\u0007"];
+  const controls = `${ESC}[1A${ESC}[2J${ESC}]52;c;YQ==\u0007${CURSOR_MARKER}\u0000\u0007`;
+  const text = (text: string) => ({ type: "text" as const, text });
+
+  function render(tool: ToolExecutionComponent, expanded: boolean, width = 120) {
+    tool.setExpanded(expanded);
+    const lines = tool.render(width);
+    assertCardLines(lines, width);
+    const raw = lines.join("");
+    for (const sequence of unsafe) assert.ok(!raw.includes(sequence), JSON.stringify(sequence));
+    return lines.slice(2, -1);
+  }
+
+  function compact(tool: ToolExecutionComponent, rows = 2, width = 120) {
+    const lines = render(tool, false, width);
+    assert.equal(lines.length, rows);
+    return lines.map((line) => stripVTControlCharacters(line).trimEnd()).join("\n");
+  }
+
+  function expanded(tool: ToolExecutionComponent, width = 120) {
+    return render(tool, true, width)
+      .map((line) => stripVTControlCharacters(line).trimEnd())
+      .join("\n");
+  }
+
+  test("leaves extension renderers intact, including partial and missing renderers", () => {
+    const custom = {
+      renderCall: () => new Text("call", 0, 0),
+      renderResult: () => new Text("result", 0, 0),
+    };
+    for (const base of [
+      custom,
+      { renderCall: custom.renderCall },
+      { renderResult: custom.renderResult },
+      undefined,
+    ]) {
+      for (const name of ["ask", "subagent", "swarm", "web_search", "bash_cancel", "custom"]) {
+        assert.equal(
+          resolveCompactToolRenderer(name, () => base),
+          base,
+        );
+      }
+    }
+    for (const name of ["edit", "write", "bash", "codemode", "mcp__docs__search"]) {
+      assert.equal(resolveCompactToolRenderer(name, () => custom)?.renderShell, "default");
+    }
+  });
+
+  test("clips titles without leaking styles and restores full arguments at narrow widths", () => {
     const path = `~/${"p".repeat(100)}/file.ts`;
     const pattern = `${"x".repeat(90)}END`;
     const glob = `${"g".repeat(50)}.ts`;
-    const card = makeCard(name, { path, pattern, glob });
-    assert.equal(cardLines(card, false, 36).length, 1);
-    const expanded = cardLines(card, true, 36).join("");
-    assert.ok(expanded.includes(path), name);
-    if (name === "grep" || name === "find") assert.ok(expanded.includes(pattern));
-    if (name === "grep") assert.ok(expanded.includes(glob));
-  }
-
-  // HTML export shares row state but never re-renders the call when expanding results.
-  const exported = createCompactToolRenderers("mcp__docs__search");
-  assert.ok(exported.renderCall && exported.renderResult);
-  const exportArgs = { query: `${"q".repeat(100)} end-of-query` };
-  const row = {
-    args: exportArgs,
-    state: {},
-    expanded: false,
-    keyHint: () => "",
-  } as unknown as Parameters<typeof exported.renderCall>[2];
-  const preview = exported.renderCall(exportArgs, ansiTheme, row);
-  assert.ok(!preview.render(80).join("").includes("end-of-query"));
-  const full = exported.renderResult(
-    { content: [], details: undefined },
-    { expanded: true, isPartial: false },
-    ansiTheme,
-    { ...row, expanded: true },
-  );
-  assert.ok(full.render(80).join("").includes("end-of-query"));
-
-  // 1. edit: collapsed single-row header + diff stats; expanded renders full diff via renderDiff.
-  const editCard = makeCard("edit", {
-    path: "src/index.ts",
-    edits: [
-      { oldText: "const a = 1;", newText: "const a = 2;" },
-      { oldText: "let b = 3;", newText: "const b = 3;\nconst c = 4;" },
-    ],
-  });
-  assert.deepEqual(cardLines(editCard, false), ["edit src/index.ts (2 edits)"]);
-  editCard.updateResult({
-    content: [{ type: "text", text: "Successfully replaced 2 block(s) in src/index.ts." }],
-    details: {
-      diff: " 1 import x from 'x';\n-2 const a = 1;\n+2 const a = 2;\n-3 let b = 3;\n+3 const b = 3;\n+4 const c = 4;",
-      firstChangedLine: 2,
-    },
-    isError: false,
-    durationMs: 420,
-  });
-  assert.deepEqual(cardLines(editCard, false), [
-    "edit src/index.ts (2 edits)",
-    "+3 / -2 · 0.4s · ctrl+g to expand",
-  ]);
-  const expandedEdit = cardLines(editCard, true);
-  assert.equal(expandedEdit[0], "edit src/index.ts (2 edits)");
-  assert.equal(expandedEdit[1], "+3 / -2 · 0.4s · ctrl+g to collapse");
-  assert.ok(expandedEdit.some((line) => line.includes("-2 const a = 1;")));
-  assert.ok(expandedEdit.some((line) => line.includes("+4 const c = 4;")));
-
-  // 2. write: collapsed hides file content; expanded shows highlighted source.
-  const writeCard = makeCard("write", {
-    path: "src/hello.ts",
-    content: "export const x = 1;\nexport const y = 2;\n",
-  });
-  assert.deepEqual(cardLines(writeCard, false), ["write src/hello.ts (2 lines)"]);
-  writeCard.updateResult({
-    content: [{ type: "text", text: "Successfully wrote to src/hello.ts" }],
-    isError: false,
-    durationMs: 110,
-  });
-  assert.deepEqual(cardLines(writeCard, false), [
-    "write src/hello.ts (2 lines)",
-    "Written · 0.1s · ctrl+g to expand",
-  ]);
-  const expandedWrite = cardLines(writeCard, true);
-  assert.ok(expandedWrite.some((line) => line.includes("export const x = 1;")));
-  assert.ok(expandedWrite.includes("Written · 0.1s · ctrl+g to collapse"));
-
-  // 3. bash: collapsed hides stdout preview, handles background job start, and expands full output.
-  const bashCard = makeCard("bash", { command: "echo one\necho two", timeout: 10 });
-  assert.deepEqual(cardLines(bashCard, false), ["$ echo one ⏎ echo two (timeout 10s)"]);
-  bashCard.updateResult({ content: [{ type: "text", text: "one\n" }], isError: false }, true);
-  assert.deepEqual(cardLines(bashCard, false), [
-    "$ echo one ⏎ echo two (timeout 10s)",
-    "Running (1 line) · ctrl+g to expand",
-  ]);
-  bashCard.updateResult({
-    content: [{ type: "text", text: "one\ntwo\nthree\n" }],
-    isError: false,
-    durationMs: 1500,
-  });
-  assert.deepEqual(cardLines(bashCard, false), [
-    "$ echo one ⏎ echo two (timeout 10s)",
-    "3 lines · 1.5s · ctrl+g to expand",
-  ]);
-  assert.deepEqual(cardLines(bashCard, true), [
-    "$ echo one",
-    "echo two (timeout 10s)",
-    "3 lines · 1.5s · ctrl+g to collapse",
-    "",
-    "one",
-    "two",
-    "three",
-  ]);
-
-  for (const shell of ["bash", "powershell"]) {
-    const command = `echo 'a   b' ${"x".repeat(80)} END`;
-    const card = makeCard(shell, { command });
-    assert.equal(cardLines(card, false, 32).length, 1);
-    const expanded = cardLines(card, true, 32);
-    assert.ok(expanded[0]?.includes("'a   b'"));
-    assert.ok(expanded.join("").endsWith("END"));
-  }
-
-  bashCard.updateResult({
-    content: [{ type: "text", text: "hi\n\nCommand exited with code 1" }],
-    isError: true,
-  });
-  assert.match(cardLines(bashCard)[1] ?? "", /^Error: Command exited with code 1/u);
-  assert.ok(cardLines(bashCard, true).includes("hi"));
-
-  for (const name of ["bash", "codemode", "mcp__docs__search"]) {
-    const card = makeCard(name, {});
-    const fullOutputPath = "/tmp/full.txt";
-    card.updateResult({
-      content: [
-        {
-          type: "text",
-          text: `partial\n\n[Full output: ${fullOutputPath} (read with offset/limit)]`,
-        },
-      ],
-      details: { fullOutputPath },
-      isError: false,
-    });
-    assert.match(cardLines(card)[1] ?? "", /truncated/u);
-    assert.equal(cardLines(card, true).join("").split(fullOutputPath).length, 2);
-  }
-
-  const bgBashCard = makeCard("bash", { command: "npm run dev", background: true });
-  bgBashCard.updateResult({
-    content: [{ type: "text", text: "Background job bg_1234abcd started." }],
-    details: { jobId: "bg_1234abcd" },
-    isError: false,
-    durationMs: 50,
-  });
-  assert.deepEqual(cardLines(bgBashCard, false), [
-    "$ npm run dev",
-    "Started background job bg_1234abcd · 0.1s",
-  ]);
-
-  assert.ok(cardLines(bgBashCard, true, 30).join("").includes("bg_1234abcd"));
-
-  const read = createReadTool(".", {
-    operations: {
-      access: async () => {},
-      readFile: async () => Buffer.from("abc\n".repeat(3000)),
-    },
-  });
-  for (const args of [{ path: "example.txt", limit: 1 }, { path: "example.txt" }]) {
-    const card = makeCard("read", args);
-    const result = await read.execute("read", args);
-    card.updateResult({ ...result, isError: false });
-    const summary = cardLines(card)[1] ?? "";
-    assert.match(summary, args.limit ? /^Read ·/u : /^truncated \(2000\/3000\)/u);
-    assert.ok(cardLines(card, true).some((line) => line.includes("to continue.")));
-  }
-
-  // Report output lines, not inferred search hits or directory entries.
-  for (const [name, text] of [
-    ["grep", "No matches found"],
-    ["find", "No files found matching pattern"],
-    ["ls", "(empty directory)"],
-  ] as const) {
-    const card = makeCard(name, {});
-    card.updateResult({ content: [{ type: "text", text }], isError: false });
-    assert.match(cardLines(card)[1] ?? "", /^1 line ·/u);
-    assert.ok(cardLines(card, true).includes(text));
-  }
-
-  for (const name of ["read", "codemode", "mcp__docs__image"]) {
-    const card = makeCard(name, {});
-    card.updateResult({
-      content: [{ type: "image", data: "AA==", mimeType: "image/png" }],
-      details: name === "read" ? { imageUnsupportedByModel: "text-only" } : undefined,
-      isError: false,
-    });
-    const collapsed = cardLines(card);
-    assert.equal(collapsed.length, 2);
-    const expanded = cardLines(card, true).join("\n");
-    assert.match(expanded, /image\/png/u);
-    if (name === "read") {
-      assert.match(collapsed[1] ?? "", /model saw placeholder/u);
-      assert.match(expanded, /text-only does not support images/u);
+    const command = `echo 'a   b' ${pattern}`;
+    for (const [name, args] of [
+      ["read", { path }],
+      ["edit", { path }],
+      ["write", { path }],
+      ["ls", { path }],
+      ["find", { pattern, path }],
+      ["grep", { pattern, path, glob }],
+      ["bash", { command }],
+      ["powershell", { command }],
+      ["codemode", { code: pattern }],
+    ] as const) {
+      const renderer = resolveCompactToolRenderer(name, () => undefined);
+      assert.ok(renderer?.renderCall);
+      assertClippedTitle(
+        renderer.renderCall(args, ansiTheme, { expanded: false, state: {} } as Parameters<
+          typeof renderer.renderCall
+        >[2]),
+      );
+      const tool = card(name, args);
+      assert.match(compact(tool, 1, 36), /…/u);
+      const full = expanded(tool, 36).replaceAll("\n", "");
+      // Wrapping may drop the separator before a long word, not spaces inside quotes.
+      const expected = "command" in args ? ["echo 'a   b'", pattern] : Object.values(args);
+      for (const value of expected) assert.ok(full.includes(value), name);
     }
-  }
-
-  // 4. codemode: collapsed hides script and nested calls; expanded shows script, calls, and output.
-  const codeCard = makeCard("codemode", {
-    code: "// @options: {\"timeout_ms\": 5000}\nconst out = await tools.read({ path: 'a.ts' });\nreturn out;",
   });
-  assert.deepEqual(cardLines(codeCard, false), [
-    "codemode  const out = await tools.read({ path: 'a.ts' }); (3 lines)",
-  ]);
-  codeCard.updateResult({
-    content: [
-      { type: "text", text: "Script completed\nWall time 0.2 seconds\nOutput:\n" },
-      { type: "text", text: "line 1\nline 2" },
-    ],
-    details: {
-      calls: [
-        { name: "read", args: '{"path":"a.ts"}', status: "ok", durationMs: 18 },
-        { name: "models.classify", status: "ok", cost: 0.0025 },
-        { name: "models.generate", status: "ok", cost: 0.0175 },
+
+  test("HTML result expansion recovers arguments without rendering the call again", () => {
+    const renderer = resolveCompactToolRenderer("mcp__docs__search", () => undefined);
+    assert.ok(renderer?.renderCall && renderer.renderResult);
+    const args = { query: `${"q".repeat(100)} end-of-query` };
+    const row = { args, state: {}, expanded: false, keyHint: () => "" } as unknown as Parameters<
+      typeof renderer.renderCall
+    >[2];
+    const preview = renderer.renderCall(args, ansiTheme, row);
+    assert.doesNotMatch(preview.render(80).join(""), /end-of-query/u);
+    const full = renderer.renderResult(
+      { content: [], details: undefined },
+      { expanded: true, isPartial: false },
+      ansiTheme,
+      { ...row, expanded: true },
+    );
+    assert.match(full.render(80).join(""), /end-of-query/u);
+  });
+
+  test("shell progress gives way to final output and uses the configured toggle", () => {
+    const tool = card("bash", { command: "echo one\necho two", timeout: 10 });
+    assert.match(compact(tool, 1), /echo one ⏎ echo two.*10s/u);
+    tool.updateResult({ content: [text("pending")], isError: false }, true);
+    assert.match(compact(tool), /Running.*ctrl\+g/u);
+    assert.match(expanded(tool), /pending/u);
+    tool.updateResult({ content: [text("one\ntwo\nthree\n")], isError: false, durationMs: 1500 });
+    const summary = compact(tool);
+    assert.match(summary, /3 lines.*1\.5s.*ctrl\+g/u);
+    assert.doesNotMatch(summary, /Running|pending|three/u);
+    assert.match(expanded(tool), /echo one\necho two.*\n.*ctrl\+g[\s\S]*one\ntwo\nthree/u);
+    assert.equal(compact(tool), summary);
+
+    const background = card("bash", { command: "npm run dev", background: true });
+    background.updateResult({ content: [], details: { jobId: "bg_1234abcd" }, isError: false });
+    assert.match(compact(background), /background job bg_1234abcd/u);
+    assert.ok(expanded(background, 30).replaceAll("\n", "").includes("bg_1234abcd"));
+  });
+
+  test("error previews use shell diagnostics, generic first lines and no guessed script error", () => {
+    for (const [name, output, preview, hidden] of [
+      ["bash", "stdout\n\nCommand exited with code 1", /Command exited with code 1/u, /stdout/u],
+      ["mcp__docs__search", "Connection refused\r\nRetry in 5s", /Connection refused/u, /Retry/u],
+      [
+        "codemode",
+        "success\nScript error:\nboom\nScript error:\nmisleading",
+        /Script failed/u,
+        /success|boom|misleading/u,
       ],
-    },
-    isError: false,
-    durationMs: 210,
-  });
-  assert.deepEqual(cardLines(codeCard, false), [
-    "codemode  const out = await tools.read({ path: 'a.ts' }); (3 lines)",
-    "3 calls · 2 output lines · 0.2s · ctrl+g to expand",
-  ]);
-  const expandedCode = cardLines(codeCard, true);
-  assert.ok(expandedCode.some((line) => line.includes("await tools.read")));
-  assert.ok(expandedCode.some((line) => line.includes('✓ read {"path":"a.ts"} 18ms')));
-  assert.ok(expandedCode.includes("✓ models.classify $0.0025"));
-  assert.ok(expandedCode.includes("Model calls: $0.02"));
-  assert.ok(expandedCode.includes("line 2"));
-
-  const failedScript = makeCard("codemode", { code: "throw new Error('boom')" });
-  failedScript.updateResult({
-    content: [
-      { type: "text", text: "Script failed\nWall time 0.2 seconds\nOutput:\n" },
-      { type: "text", text: "success\n\nScript error:\nboom\nScript error:\nmisleading" },
-    ],
-    isError: true,
-  });
-  assert.equal(cardLines(failedScript)[1], "Script failed · ctrl+g to expand");
-  assert.ok(cardLines(failedScript, true).includes("boom"));
-
-  // 5. MCP / generic tool & multi-line errors: collapsed keeps single-line error preview; sanitizes controls.
-  const mcpCard = makeCard("mcp__docs__search", {
-    query: `pi${ESC}[2J\u0007 extensions`,
-    limit: 5,
-  });
-  assert.deepEqual(cardLines(mcpCard, false), ['docs/search  query="pi extensions" limit=5']);
-  mcpCard.updateResult({
-    content: [{ type: "text", text: `Connection refused${ESC}]52;c;YQ==\u0007\nRetry in 5s` }],
-    isError: true,
-    durationMs: 800,
-  });
-  assert.deepEqual(cardLines(mcpCard, false), [
-    'docs/search  query="pi extensions" limit=5',
-    "Error: Connection refused · +1 lines · 0.8s · ctrl+g to expand",
-  ]);
-  assert.deepEqual(cardLines(mcpCard, true), [
-    "docs/search",
-    "  query: pi extensions",
-    "  limit: 5",
-    "Error · 0.8s · ctrl+g to collapse",
-    "",
-    "Connection refused",
-    "Retry in 5s",
-  ]);
-
-  const readCard = makeCard("read", { path: "src/hello.ts" });
-  readCard.updateResult({
-    content: [{ type: "text", text: "const answer = 42;" }],
-    isError: false,
-  });
-  assert.ok(cardLines(readCard, true).includes("const answer = 42;"));
-
-  // Verify width bounds, background SGR preservation, and control stripping across dark/light themes and narrow widths.
-  for (const themeName of ["dark", "light"] as const) {
-    initTheme(themeName);
-    const [keyword] = highlightCode("const", "javascript");
-    assert.ok(keyword && keyword !== "const");
-    for (const card of [writeCard, codeCard, readCard]) {
-      card.invalidate();
-      for (const expanded of [false, true, false, true]) {
-        card.setExpanded(expanded);
-        const rendered = card.render(120);
-        assertCardLines(rendered, 120);
-        assert.equal(rendered.join("").includes(keyword), expanded);
-      }
+    ] as const) {
+      const tool = card(name, { query: `pi${ESC}[1A extensions${controls}` });
+      tool.updateResult({ content: [text(controls + output)], isError: true });
+      const summary = compact(tool);
+      assert.match(summary, preview);
+      assert.doesNotMatch(summary, hidden);
+      if (name.startsWith("mcp__")) assert.match(summary, /docs\/search.*pi extensions/u);
+      assert.ok(expanded(tool).includes(output.replaceAll("\r\n", "\n")));
+      compact(tool, 2, 20);
+      expanded(tool, 20);
     }
-    for (const expanded of [false, true]) {
-      for (const width of [20, 40, 80]) {
-        for (const card of [
-          editCard,
-          writeCard,
-          readCard,
-          bashCard,
-          bgBashCard,
-          codeCard,
-          mcpCard,
-        ]) {
-          card.invalidate();
-          card.setExpanded(expanded);
-          const rendered = card.render(width);
-          assertCardLines(rendered, width);
-          const joined = rendered.join("\n");
-          for (const forbidden of [`${ESC}[2J`, `${ESC}]52;`, CURSOR_MARKER, "\u0000", "\u0007"]) {
-            assert.ok(!joined.includes(forbidden));
-          }
+  });
+
+  test("expanded source delegates clean input to Pi and survives theme and expansion changes", async (t) => {
+    const host = new Map<string, ToolRenderers>([
+      ["write", createWriteToolDefinition(".") as ToolRenderers],
+    ]);
+    await createCodemodeExtension()({
+      registerTool(tool: ToolRenderers & { name: string }) {
+        host.set(tool.name, tool);
+      },
+      on() {},
+    } as unknown as ExtensionAPI);
+    t.after(() => initTheme("dark"));
+    const source = `const answer = 42;\n${controls}console.log(answer);`;
+    const read = card("read", { path: "answer.ts" });
+    read.updateResult({ content: [text(source)], isError: false });
+    const tools = [read];
+    for (const [name, args] of [
+      ["write", { path: "answer.ts", content: source }],
+      ["codemode", { code: `// @options: {}\n${source}` }],
+    ] as const) {
+      const base = host.get(name);
+      assert.ok(base?.renderCall);
+      const renderCall = t.mock.fn(base.renderCall);
+      const tool = card(name, args, { renderCall });
+      tool.updateResult({ content: [], isError: false });
+      const summary = compact(tool);
+      assert.match(summary, name === "write" ? /answer\.ts.*2 lines/u : /const answer.*3 lines/u);
+      assert.equal(renderCall.mock.callCount(), 0);
+      assert.match(expanded(tool), /console\.log\(answer\)/u);
+      assert.ok(renderCall.mock.callCount() > 0);
+      tools.push(tool);
+    }
+    for (const theme of ["dark", "light"] as const) {
+      initTheme(theme);
+      const [keyword] = highlightCode("const", "javascript");
+      assert.ok(keyword);
+      for (const tool of tools) {
+        tool.invalidate();
+        for (const open of [false, true, false, true]) {
+          const lines = render(tool, open);
+          assert.equal(lines.join("").includes(keyword), open);
+          render(tool, open, 20);
         }
       }
     }
-  }
-  initTheme("dark");
+  });
+
+  test("edit counts changes rather than diff headers and reveals the diff only on expansion", () => {
+    const tool = card("edit", { path: "index.ts", edits: [{}, {}] });
+    tool.updateResult({
+      content: [],
+      isError: false,
+      details: { diff: "--- a\n+++ b\n-1 const x = 1;\n+1 const x = 2;\n+2 const y = 3;" },
+    });
+    assert.match(compact(tool), /2 edits.*\n\+2.*-1/u);
+    assert.match(expanded(tool), /-1 const x = 1;[\s\S]*\+2 const y = 3;/u);
+    expanded(tool, 20);
+  });
+
+  test("codemode separates nested calls and their costs from script output", () => {
+    const tool = card("codemode", { code: "return 1;" });
+    const calls = [
+      { name: "models.classify", status: "ok", cost: 0.0025 },
+      { name: "models.generate", status: "ok", cost: 0.0175 },
+    ];
+    tool.updateResult({
+      content: [text("Script completed\nWall time 0.2 seconds\nOutput:\n"), text("first\nlast")],
+      details: { calls },
+      isError: false,
+    });
+    assert.match(compact(tool), /2 calls.*2 output lines/u);
+    const full = expanded(tool);
+    assert.doesNotMatch(full, /Wall time/u);
+    assert.match(full, /models\.classify.*\$0\.0025[\s\S]*\$0\.02[\s\S]*first\nlast/u);
+  });
+
+  test("truncation badges preserve recovery instructions exactly once", async () => {
+    const read = createReadTool(".", {
+      operations: {
+        access: async () => {},
+        readFile: async () => Buffer.from("abc\n".repeat(3000)),
+      },
+    });
+    for (const args of [{ path: "example.txt", limit: 1 }, { path: "example.txt" }]) {
+      const tool = card("read", args);
+      const result = await read.execute("read", args);
+      tool.updateResult({ ...result, isError: false });
+      assert.match(compact(tool), args.limit ? /\nRead/u : /truncated.*2000\/3000/u);
+      assert.match(expanded(tool), /to continue\./u);
+    }
+    for (const name of ["bash", "codemode", "mcp__docs__search"]) {
+      const tool = card(name);
+      const fullOutputPath = "/tmp/full.txt";
+      tool.updateResult({
+        content: [text(`partial\n\n[Full output: ${fullOutputPath} (read with offset/limit)]`)],
+        details: { fullOutputPath },
+        isError: false,
+      });
+      assert.match(compact(tool), /truncated/u);
+      assert.equal(expanded(tool).split(fullOutputPath).length, 2);
+    }
+  });
+
+  test("search counts output lines rather than inferring hits from prose", () => {
+    for (const [name, message] of [
+      ["grep", "No matches found"],
+      ["find", "No files found matching pattern"],
+      ["ls", "(empty directory)"],
+    ] as const) {
+      const tool = card(name);
+      tool.updateResult({ content: [text(message)], isError: false });
+      assert.match(compact(tool), /\n1 line\b/u);
+      assert.ok(expanded(tool).includes(message));
+    }
+  });
+
+  test("image fallbacks distinguish displayed content from a model placeholder", () => {
+    for (const name of ["read", "codemode", "mcp__docs__image"]) {
+      const tool = card(name);
+      tool.updateResult({
+        content: [{ type: "image", data: "AA==", mimeType: "image/png" }],
+        details: name === "read" ? { imageUnsupportedByModel: "text-only" } : undefined,
+        isError: false,
+      });
+      const summary = compact(tool);
+      const full = expanded(tool);
+      assert.match(full, /image\/png/u);
+      if (name === "read") {
+        assert.match(summary, /model saw placeholder/u);
+        assert.match(full, /text-only does not support images/u);
+      }
+    }
+  });
 });

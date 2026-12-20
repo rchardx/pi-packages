@@ -2,7 +2,6 @@ import { stripVTControlCharacters } from "node:util";
 import {
   type AgentToolResult,
   type CodemodeToolDetails,
-  type EditToolDetails,
   formatReadLineRange,
   getLanguageFromPath,
   highlightCode,
@@ -10,9 +9,7 @@ import {
   type Theme,
   type ToolDefinition,
   type ToolRendererResolver,
-  type ToolRenderers,
   type ToolRenderResultOptions,
-  type TruncationResult,
 } from "@earendil-works/pi-coding-agent";
 import {
   type Component,
@@ -21,7 +18,6 @@ import {
   getCapabilities,
   getImageDimensions,
   imageFallback,
-  Spacer,
   sliceByColumn,
   Text,
   visibleWidth,
@@ -37,16 +33,15 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /** Strip terminal escape sequences, cursor markers, and control characters while keeping tabs and newlines. */
-export function sanitizeToolText(value: string): string {
+function sanitizeToolText(value: string): string {
   return stripVTControlCharacters(value.replaceAll(CURSOR_MARKER, ""))
     .replace(/\r\n?/gu, "\n")
     .replace(/[\p{Cc}]/gu, (ch) => (ch === "\n" || ch === "\t" ? ch : ""));
 }
 
 /** Flatten arbitrary text into a single codepoint-safe display line. */
-export function singleLine(value: string, max = 120): string {
+function singleLine(value: string, max = 120): string {
   const flat = sanitizeToolText(value).trim().replace(/\s+/gu, " ");
-  if (!Number.isFinite(max)) return flat;
   const chars = [...flat];
   return chars.length <= max ? flat : `${chars.slice(0, Math.max(0, max - 1)).join("")}…`;
 }
@@ -65,12 +60,7 @@ function singleLineCommand(command: string): string {
  * Single-line TUI component that clips `body` with `sliceByColumn` before `suffix` so
  * enclosing `Box` background fills are never cleared by full SGR resets.
  */
-export function oneLineText(
-  body: string,
-  theme: Pick<Theme, "fg">,
-  prefix = "",
-  suffix = "",
-): Component {
+function oneLineText(body: string, theme: Pick<Theme, "fg">, prefix = "", suffix = ""): Component {
   const cleanBody = (body.split("\n", 1)[0] ?? "").replaceAll("\t", "   ");
   const full = prefix + cleanBody + suffix;
   const ellipsis = theme.fg("dim", "…");
@@ -105,17 +95,6 @@ function formatDuration(ms: number | undefined): string | undefined {
   return `${Math.floor(minutes / 60)}h ${minutes % 60}m ${remainder}s`;
 }
 
-function joinSummaryRow(
-  styledParts: readonly string[],
-  theme: Pick<Theme, "fg">,
-  hint?: string,
-): string {
-  const sep = theme.fg("dim", " · ");
-  const items = styledParts.filter(Boolean);
-  if (hint) items.push(hint);
-  return items.join(sep);
-}
-
 function extractOutput(
   result: AgentToolResult<unknown>,
   showImages: boolean,
@@ -135,22 +114,16 @@ function extractOutput(
     .join("\n");
 }
 
-function trimTrailingBlankLines(lines: readonly string[]): string[] {
-  let end = lines.length;
-  while (end > 0 && lines[end - 1]?.trim() === "") end--;
-  return lines.slice(0, end);
+function lineCount(text: string): number {
+  return text ? text.replace(/\n$/u, "").split("\n").length : 0;
 }
 
-function countNonEmptyLines(text: string): number {
-  const trimmed = text.trim();
-  if (!trimmed) return 0;
-  return trimTrailingBlankLines(trimmed.split("\n")).length;
+function lineLabel(count: number, qualifier = ""): string {
+  return `${count} ${qualifier}${count === 1 ? "line" : "lines"}`;
 }
 
-export function countDiffLines(
-  diff: string | undefined,
-): { added: number; removed: number } | undefined {
-  if (typeof diff !== "string" || diff.trim() === "") return undefined;
+function countDiffLines(diff: string): { added: number; removed: number } | undefined {
+  if (!diff.trim()) return undefined;
   let added = 0;
   let removed = 0;
   for (const line of diff.split("\n")) {
@@ -177,59 +150,35 @@ function isBackgroundStartDetails(details: unknown): details is { jobId: string 
   );
 }
 
-function getTruncation(details: unknown): TruncationResult | undefined {
-  if (!isRecord(details) || !isRecord(details.truncation)) return undefined;
-  return details.truncation.truncated === true
-    ? (details.truncation as unknown as TruncationResult)
-    : undefined;
-}
-
 function formatMcpLabel(toolName: string): string {
   const match = /^mcp__(.+?)__(.+)$/u.exec(toolName);
   return match ? `${match[1]}/${match[2]}` : toolName;
 }
 
-function formatGenericArgsInline(args: unknown): string {
+function formatGenericArgs(args: unknown, expanded: boolean): string {
   if (args == null) return "";
   const entries = isRecord(args) ? Object.entries(args) : [["args", args] as const];
-  if (entries.length === 0) return "";
   return entries
-    .map(([key, val]) => {
-      const cleanKey = singleLine(String(key), 32);
-      const rawVal =
-        typeof val === "string"
-          ? singleLine(val, 48)
-          : singleLine(JSON.stringify(val) ?? String(val), 48);
-      return `${cleanKey}=${typeof val === "string" ? JSON.stringify(rawVal) : rawVal}`;
-    })
-    .join(" ");
-}
-
-function formatGenericArgsExpanded(args: unknown): string {
-  if (args == null) return "";
-  const entries = isRecord(args) ? Object.entries(args) : [["args", args] as const];
-  if (entries.length === 0) return "";
-  return entries
-    .map(([key, val]) => {
-      const cleanKey = sanitizeToolText(String(key));
+    .map(([key, value]) => {
       const raw =
-        typeof val === "string"
-          ? sanitizeToolText(val)
-          : sanitizeToolText(JSON.stringify(val, null, 2) ?? String(val));
-      const indented = raw.replaceAll("\t", "   ").split("\n").join("\n    ");
-      return `  ${cleanKey}: ${indented}`;
+        typeof value === "string"
+          ? value
+          : (JSON.stringify(value, null, expanded ? 2 : undefined) ?? String(value));
+      if (expanded) {
+        const indented = sanitizeToolText(raw).replaceAll("\t", "   ").replaceAll("\n", "\n    ");
+        return `  ${sanitizeToolText(key)}: ${indented}`;
+      }
+      const preview = singleLine(raw, 48);
+      return `${singleLine(key, 32)}=${typeof value === "string" ? JSON.stringify(preview) : preview}`;
     })
-    .join("\n");
+    .join(expanded ? "\n" : " ");
 }
 
-function renderHighlightedBlock(code: string, lang: string | undefined, theme: Theme): string {
-  const clean = sanitizeToolText(code).replaceAll("\t", "   ");
-  const lines = trimTrailingBlankLines(
-    lang
-      ? highlightCode(clean, lang)
-      : clean.split("\n").map((line) => theme.fg("toolOutput", line)),
-  );
-  return lines.join("\n");
+function renderHighlightedBlock(text: string, lang: string | undefined, theme: Theme): string {
+  const code = text.replaceAll("\t", "   ").replace(/\n$/u, "");
+  return (
+    lang ? highlightCode(code, lang) : code.split("\n").map((line) => theme.fg("toolOutput", line))
+  ).join("\n");
 }
 
 function renderCompactCall(
@@ -241,10 +190,11 @@ function renderCompactCall(
   const record = isRecord(args) ? args : undefined;
   const argument = (value: string, limit: number) =>
     context.expanded ? sanitizeToolText(value) : singleLine(value, limit);
-  const heading = (body: string, title: string, suffix: string) =>
+  const title = (value: string) => theme.fg("toolTitle", theme.bold(value));
+  const heading = (body: string, prefix: string, suffix = "") =>
     context.expanded
-      ? new Text(title + body + suffix, 0, 0)
-      : oneLineText(body, theme, title, suffix);
+      ? new Text(prefix + body + suffix, 0, 0)
+      : oneLineText(body, theme, prefix, suffix);
   // Show the supplied path; Pi owns path resolution, including aliases and file URLs.
   const pathLabel = (raw: unknown, fallback = "") => {
     if (raw != null && typeof raw !== "string") return theme.fg("error", "[invalid arg]");
@@ -252,103 +202,70 @@ function renderCompactCall(
     return value ? theme.fg("accent", sanitizeToolText(value)) : theme.fg("toolOutput", "...");
   };
 
-  if (toolName === "edit") {
-    const title = `${theme.fg("toolTitle", theme.bold("edit"))} `;
-    const path = pathLabel(record?.path ?? record?.file_path);
-    const editsCount = Array.isArray(record?.edits) ? record.edits.length : 0;
-    const suffix = editsCount > 1 ? theme.fg("dim", ` (${editsCount} edits)`) : "";
-    return heading(path, title, suffix);
-  }
-
-  if (toolName === "write") {
-    const title = `${theme.fg("toolTitle", theme.bold("write"))} `;
+  if (toolName === "edit" || toolName === "write" || toolName === "read") {
     const rawPath = record?.path ?? record?.file_path;
     const path = pathLabel(rawPath);
-    const content = record?.content;
-    const lineCount =
-      typeof content === "string" && content.length > 0
-        ? trimTrailingBlankLines(content.replace(/\r\n?/gu, "\n").split("\n")).length
-        : 0;
-    const suffix =
-      lineCount > 0 ? theme.fg("dim", ` (${lineCount} ${lineCount === 1 ? "line" : "lines"})`) : "";
-    if (context.expanded && typeof content === "string" && content.length > 0) {
-      const lang = typeof rawPath === "string" ? getLanguageFromPath(rawPath) : undefined;
-      const body = renderHighlightedBlock(content, lang, theme);
-      const view = new Container();
-      view.addChild(new Text(title + path + suffix, 0, 0));
-      if (body) {
-        view.addChild(new Spacer(1));
-        view.addChild(new Text(body, 0, 0));
-      }
-      return view;
+    const prefix = `${title(toolName)} `;
+    if (toolName === "edit") {
+      const count = Array.isArray(record?.edits) ? record.edits.length : 0;
+      return heading(path, prefix, count > 1 ? theme.fg("dim", ` (${count} edits)`) : "");
     }
-    return heading(path, title, suffix);
-  }
-
-  if (toolName === "read") {
-    const title = `${theme.fg("toolTitle", theme.bold("read"))} `;
-    const path = pathLabel(record?.path ?? record?.file_path);
-    const range = formatReadLineRange(
-      record?.offset as number | undefined,
-      record?.limit as number | undefined,
-    );
-    const suffix = range ? theme.fg("warning", range) : "";
-    return heading(path, title, suffix);
+    if (toolName === "read") {
+      const range = formatReadLineRange(
+        record?.offset as number | undefined,
+        record?.limit as number | undefined,
+      );
+      return heading(path, prefix, range ? theme.fg("warning", range) : "");
+    }
+    const source = typeof record?.content === "string" ? record.content : "";
+    const count = lineCount(source.replace(/\r\n?/gu, "\n"));
+    const suffix = count ? theme.fg("dim", ` (${lineLabel(count)})`) : "";
+    if (!context.expanded || !source) return heading(path, prefix, suffix);
+    const lang = typeof rawPath === "string" ? getLanguageFromPath(rawPath) : undefined;
+    const body = renderHighlightedBlock(sanitizeToolText(source), lang, theme);
+    return new Text(`${prefix}${path}${suffix}\n\n${body}`, 0, 0);
   }
 
   if (toolName === "bash" || toolName === "powershell") {
     const prompt = toolName === "powershell" ? "PS>" : "$";
     const rawCmd = record?.command;
-    const invalid = rawCmd !== undefined && rawCmd !== null && typeof rawCmd !== "string";
+    const prefix = `${title(prompt)} `;
     const timeout =
       typeof record?.timeout === "number" && Number.isFinite(record.timeout)
         ? theme.fg("muted", ` (timeout ${record.timeout}s)`)
         : "";
-    if (context.expanded && typeof rawCmd === "string" && rawCmd.length > 0) {
-      const cleanCmd = sanitizeToolText(rawCmd).replaceAll("\t", "   ");
-      return new Text(theme.fg("toolTitle", theme.bold(`${prompt} ${cleanCmd}`)) + timeout, 0, 0);
-    }
-    const prefix = `${theme.fg("toolTitle", theme.bold(prompt))} `;
-    const cmdText = invalid
-      ? theme.fg("error", "[invalid arg]")
-      : typeof rawCmd === "string" && rawCmd.trim()
-        ? theme.fg("toolTitle", theme.bold(singleLineCommand(rawCmd)))
-        : theme.fg("toolOutput", "...");
-    return oneLineText(cmdText, theme, prefix, timeout);
+    if (rawCmd != null && typeof rawCmd !== "string")
+      return heading(theme.fg("error", "[invalid arg]"), prefix, timeout);
+    const command = context.expanded
+      ? sanitizeToolText(rawCmd ?? "").replaceAll("\t", "   ")
+      : singleLineCommand(rawCmd ?? "");
+    return heading(command ? title(command) : theme.fg("toolOutput", "..."), prefix, timeout);
   }
 
   if (toolName === "codemode") {
-    const title = theme.fg("toolTitle", theme.bold("codemode"));
+    const label = title(toolName);
     const rawCode = record?.code;
     if (rawCode !== undefined && rawCode !== null && typeof rawCode !== "string") {
-      return oneLineText(`${title} ${theme.fg("error", "[invalid arg]")}`, theme);
+      return oneLineText(`${label} ${theme.fg("error", "[invalid arg]")}`, theme);
     }
     const code = typeof rawCode === "string" ? sanitizeToolText(rawCode).trim() : "";
-    if (!code) return oneLineText(title, theme);
-    const lines = code.split("\n");
+    if (!code) return oneLineText(label, theme);
     if (context.expanded) {
-      const view = new Container();
-      view.addChild(new Text(title, 0, 0));
-      view.addChild(new Spacer(1));
-      view.addChild(new Text(renderHighlightedBlock(code, "javascript", theme), 0, 0));
-      return view;
+      return new Text(`${label}\n\n${renderHighlightedBlock(code, "javascript", theme)}`, 0, 0);
     }
+    const lines = code.split("\n");
     const firstMeaningful =
       lines
         .map((line) => line.trim())
         .find((line) => line.length > 0 && !line.startsWith("// @options:")) ?? "";
-    const countSuffix = theme.fg(
-      "dim",
-      ` (${lines.length} ${lines.length === 1 ? "line" : "lines"})`,
-    );
+    const countSuffix = theme.fg("dim", ` (${lineLabel(lines.length)})`);
     const preview = firstMeaningful ? theme.fg("muted", singleLine(firstMeaningful, 96)) : "";
     return preview
-      ? oneLineText(preview, theme, `${title}  `, countSuffix)
-      : oneLineText(title + countSuffix, theme);
+      ? oneLineText(preview, theme, `${label}  `, countSuffix)
+      : oneLineText(label + countSuffix, theme);
   }
 
   if (toolName === "find" || toolName === "grep") {
-    const title = `${theme.fg("toolTitle", theme.bold(toolName))} `;
     const rawPattern = record?.pattern;
     const value = typeof rawPattern === "string" ? argument(rawPattern, 80) : "";
     const pattern =
@@ -364,29 +281,21 @@ function renderCompactCall(
       extras.push(toolName === "grep" ? `limit ${record.limit}` : `(limit ${record.limit})`);
     }
     const suffix = extras.length > 0 ? theme.fg("toolOutput", ` ${extras.join(" ")}`) : "";
-    return heading(pattern + inPath, title, suffix);
+    return heading(pattern + inPath, `${title(toolName)} `, suffix);
   }
 
   if (toolName === "ls") {
-    const title = `${theme.fg("toolTitle", theme.bold("ls"))} `;
-    const path = pathLabel(record?.path, ".");
     const suffix =
       typeof record?.limit === "number" && Number.isFinite(record.limit)
         ? theme.fg("toolOutput", ` (limit ${record.limit})`)
         : "";
-    return heading(path, title, suffix);
+    return heading(pathLabel(record?.path, "."), `${title(toolName)} `, suffix);
   }
 
-  const label = formatMcpLabel(toolName);
-  const title = theme.fg("toolTitle", theme.bold(argument(label, 80)));
-  if (context.expanded) {
-    const expandedArgs = formatGenericArgsExpanded(args);
-    return new Text(expandedArgs ? `${title}\n${theme.fg("muted", expandedArgs)}` : title, 0, 0);
-  }
-  const inlineArgs = formatGenericArgsInline(args);
-  return inlineArgs
-    ? oneLineText(theme.fg("muted", inlineArgs), theme, `${title}  `)
-    : oneLineText(title, theme);
+  const label = title(argument(formatMcpLabel(toolName), 80));
+  const formatted = formatGenericArgs(args, context.expanded);
+  if (!formatted) return heading("", label);
+  return heading(theme.fg("muted", formatted), label + (context.expanded ? "\n" : "  "));
 }
 
 function formatCodemodeCalls(
@@ -428,316 +337,166 @@ function formatCodemodeCalls(
 function renderCompactResult(
   toolName: string,
   result: AgentToolResult<unknown>,
-  options: ToolRenderResultOptions,
+  { expanded, isPartial }: ToolRenderResultOptions,
   theme: Theme,
   context: RenderContext,
 ): Component {
-  const { expanded, isPartial } = options;
+  const { isError } = context;
+  const args = isRecord(context.args) ? context.args : {};
+  const details = isRecord(result.details) ? result.details : {};
+  const path = args.path ?? args.file_path;
+  const filePath = typeof path === "string" ? path : undefined;
+  const script = toolName === "codemode";
+  const shell = toolName === "bash" || toolName === "powershell";
+  const calls = script ? ((result.details as CodemodeToolDetails | undefined)?.calls ?? []) : [];
+  const dim = (text: string) => theme.fg("dim", text);
+  const warning = (text: string) => theme.fg("warning", text);
   const duration = isPartial ? undefined : formatDuration(context.durationMs);
-  const hint = (hasDetails: boolean) =>
-    hasDetails
-      ? context.keyHint("app.tools.expand", expanded ? "to collapse" : "to expand")
-      : undefined;
+  const separator = dim(" · ");
+  const hint = context.keyHint("app.tools.expand", expanded ? "to collapse" : "to expand");
 
-  const getOutput = () => extractOutput(result, context.showImages, toolName === "codemode");
+  // Keep the outcome ahead of timing and shortcut hints on narrow terminals.
+  function card(summary: string, body = "", expandable = true): Component {
+    const header = [summary, duration && dim(duration), expandable && hint]
+      .filter(Boolean)
+      .join(separator);
+    if (!expanded) return oneLineText(header, theme);
+    const sections = [header];
+    if (calls.length) sections.push(formatCodemodeCalls(calls, theme).join("\n"));
+    if (body) sections.push(body);
+    return new Text(sections.join("\n\n"), 0, 0);
+  }
 
-  if (context.isError) {
-    // Pi combines script output and diagnostics before truncation; neither
-    // a line position nor a text marker reliably identifies the failure.
-    if (!expanded && toolName === "codemode") {
-      const parts = [theme.fg("error", "Script failed")];
-      if (duration) parts.push(theme.fg("dim", duration));
-      return oneLineText(joinSummaryRow(parts, theme, hint(true)), theme);
+  // Writes and edits have authoritative structured inputs. The host's success
+  // message is not the data being previewed.
+  if (!isError && !isPartial) {
+    if (toolName === "bash" && isBackgroundStartDetails(details)) {
+      return card(dim(`Started background job ${sanitizeToolText(details.jobId)}`), "", false);
     }
-    const message = getOutput().trimEnd() || "Tool execution failed";
+    if (toolName === "write") return card(dim("Written"), "", Boolean(args.content));
+    if (toolName === "edit") {
+      const diff = typeof details.diff === "string" ? sanitizeToolText(details.diff) : "";
+      const stats = countDiffLines(diff);
+      if (!stats) return card(dim("Applied"), "", false);
+      const summary = `${theme.fg("success", `+${stats.added}`)} ${dim("/")} ${theme.fg("error", `-${stats.removed}`)}`;
+      return card(summary, expanded ? renderCardDiff(diff, filePath) : "");
+    }
+  }
+
+  // Script output and diagnostics are combined before truncation. Only the
+  // execution status is reliable, never a marker in the resulting text.
+  if (isError && script && !expanded) return card(theme.fg("error", "Script failed"));
+  const output = extractOutput(result, context.showImages, script);
+  if (isError) {
+    const message = output.trimEnd() || "Tool execution failed";
+    if (expanded)
+      return card(theme.fg("error", "Error"), theme.fg("error", message.replaceAll("\t", "   ")));
     const lines = message.split("\n");
-    if (!expanded) {
-      const shell = toolName === "bash" || toolName === "powershell";
-      const diagnostic = shell ? lines.at(-1) : lines[0];
-      const summary = singleLine(diagnostic ?? message, 120);
-      const more = lines.length > 1 ? [theme.fg("dim", `+${lines.length - 1} lines`)] : [];
-      const durPart = duration ? [theme.fg("dim", duration)] : [];
-      const tailParts = [...more, ...durPart, hint(true)].filter(Boolean);
-      const sep = theme.fg("dim", " · ");
-      const suffix = tailParts.length > 0 ? `${sep}${tailParts.join(sep)}` : "";
-      return oneLineText(theme.fg("error", summary), theme, theme.fg("error", "Error: "), suffix);
-    }
-    const view = new Container();
-
-    view.addChild(
-      new Text(
-        joinSummaryRow(
-          [theme.fg("error", "Error"), ...(duration ? [theme.fg("dim", duration)] : [])],
-          theme,
-          hint(true),
-        ),
-        0,
-        0,
-      ),
+    const diagnostic = shell ? lines.at(-1) : lines[0];
+    const summary = theme.fg("error", `Error: ${singleLine(diagnostic ?? message)}`);
+    return card(
+      lines.length > 1 ? summary + separator + dim(`+${lineLabel(lines.length - 1)}`) : summary,
     );
-    if (toolName === "codemode") {
-      const calls = (result.details as CodemodeToolDetails | undefined)?.calls ?? [];
-      if (calls.length > 0) {
-        view.addChild(new Spacer(1));
-        view.addChild(new Text(formatCodemodeCalls(calls, theme).join("\n"), 0, 0));
-      }
-    }
-    view.addChild(new Spacer(1));
-    view.addChild(new Text(theme.fg("error", message.replaceAll("\t", "   ")), 0, 0));
-    return view;
   }
 
-  // Preserve @rchardx/pi-background's single-line background-start summary.
-  if (toolName === "bash" && !isPartial && isBackgroundStartDetails(result.details)) {
-    const parts = [
-      theme.fg("dim", `Started background job ${sanitizeToolText(result.details.jobId)}`),
-    ];
-    if (duration) parts.push(theme.fg("dim", duration));
-    const header = joinSummaryRow(parts, theme);
-    return expanded ? new Text(header, 0, 0) : oneLineText(header, theme);
-  }
+  const count = lineCount(output);
+  const body =
+    expanded && output
+      ? renderHighlightedBlock(
+          output,
+          toolName === "read" && filePath ? getLanguageFromPath(filePath) : undefined,
+          theme,
+        )
+      : "";
 
   if (isPartial) {
-    if (toolName === "codemode") {
-      const calls = (result.details as CodemodeToolDetails | undefined)?.calls ?? [];
-      const running = calls.filter((c) => c.status === "running").length;
-      const done = calls.length - running;
-      const summary = calls.length > 0 ? `Running (${done}/${calls.length} calls)` : "Running…";
-      if (!expanded) {
-        return oneLineText(
-          joinSummaryRow([theme.fg("dim", summary)], theme, hint(calls.length > 0)),
-          theme,
-        );
-      }
-      const view = new Container();
-      view.addChild(
-        new Text(joinSummaryRow([theme.fg("dim", summary)], theme, hint(calls.length > 0)), 0, 0),
-      );
-      if (calls.length > 0) {
-        view.addChild(new Spacer(1));
-        view.addChild(new Text(formatCodemodeCalls(calls, theme).join("\n"), 0, 0));
-      }
-      return view;
-    }
-    const text = getOutput();
-    const lines = countNonEmptyLines(text);
-    const label = lines > 0 ? `Running (${lines} ${lines === 1 ? "line" : "lines"})` : "Running…";
-    if (!expanded || lines === 0) {
-      return oneLineText(joinSummaryRow([theme.fg("dim", label)], theme, hint(lines > 0)), theme);
-    }
-    const view = new Container();
-    view.addChild(new Text(joinSummaryRow([theme.fg("dim", label)], theme, hint(true)), 0, 0));
-    view.addChild(new Spacer(1));
-    view.addChild(new Text(theme.fg("toolOutput", text.trimEnd().replaceAll("\t", "   ")), 0, 0));
-    return view;
+    const progress =
+      script && calls.length
+        ? `${calls.filter((call) => call.status !== "running").length}/${calls.length} calls`
+        : count
+          ? lineLabel(count)
+          : "";
+    return card(dim(progress ? `Running (${progress})` : "Running…"), body, Boolean(progress));
   }
 
-  if (toolName === "edit") {
-    const details = result.details as EditToolDetails | undefined;
-    const diff = typeof details?.diff === "string" ? sanitizeToolText(details.diff) : undefined;
-    const stats = countDiffLines(diff);
-    const parts: string[] = [];
-    if (stats) {
-      parts.push(
-        `${theme.fg("success", `+${stats.added}`)} ${theme.fg("dim", "/")} ${theme.fg("error", `-${stats.removed}`)}`,
-      );
-    } else {
-      parts.push(theme.fg("dim", "Applied"));
-    }
-    if (duration) parts.push(theme.fg("dim", duration));
-    const header = joinSummaryRow(parts, theme, hint(Boolean(diff)));
-    if (!expanded || !diff) return oneLineText(header, theme);
-    const record = isRecord(context.args) ? context.args : undefined;
-    const rawPath =
-      typeof (record?.path ?? record?.file_path) === "string"
-        ? String(record?.path ?? record?.file_path)
-        : undefined;
-    const view = new Container();
-    view.addChild(new Text(header, 0, 0));
-    view.addChild(new Spacer(1));
-    view.addChild(new Text(renderCardDiff(diff, rawPath), 0, 0));
-    return view;
-  }
-
-  if (toolName === "write") {
-    const record = isRecord(context.args) ? context.args : undefined;
-    const hasContent = typeof record?.content === "string" && record.content.length > 0;
-    const parts = [theme.fg("dim", "Written")];
-    if (duration) parts.push(theme.fg("dim", duration));
-    const header = joinSummaryRow(parts, theme, hint(hasContent));
-    return expanded ? new Text(header, 0, 0) : oneLineText(header, theme);
-  }
-
+  // Pi includes continuation and recovery notices in content. Use metadata
+  // for badges only, without parsing or appending those notices a second time.
+  const truncation =
+    isRecord(details.truncation) && details.truncation.truncated ? details.truncation : undefined;
   if (toolName === "read") {
-    const text = getOutput();
-    const hasImage = result.content.some((block) => block.type === "image");
-    const unsupportedModel =
-      isRecord(result.details) && typeof result.details.imageUnsupportedByModel === "string"
-        ? sanitizeToolText(result.details.imageUnsupportedByModel)
-        : undefined;
-    const hasOutput = text.length > 0;
-    const truncation = getTruncation(result.details);
+    const image = result.content.some((block) => block.type === "image");
+    const model =
+      typeof details.imageUnsupportedByModel === "string"
+        ? sanitizeToolText(details.imageUnsupportedByModel)
+        : "";
     const parts: string[] = [];
-    if (hasImage) parts.push(theme.fg("dim", "Image loaded"));
-    else if (!truncation) {
-      // A limited read may include a continuation notice without structured line counts.
-      const limited = isRecord(context.args) && typeof context.args.limit === "number";
-      const count = hasOutput ? text.replace(/\n$/u, "").split("\n").length : 0;
-      parts.push(theme.fg("dim", limited ? "Read" : `${count} ${count === 1 ? "line" : "lines"}`));
-    }
-    if (!expanded && unsupportedModel) parts.push(theme.fg("warning", "model saw placeholder"));
-    if (truncation?.truncated) {
+    if (image) parts.push(dim("Image loaded"));
+    if (truncation)
+      parts.push(warning(`truncated (${truncation.outputLines}/${truncation.totalLines})`));
+    // A user limit can append a notice without any structured line count.
+    else if (!image) parts.push(dim(typeof args.limit === "number" ? "Read" : lineLabel(count)));
+    if (model)
       parts.push(
-        theme.fg(
-          "warning",
-          truncation.totalLines
-            ? `truncated (${truncation.outputLines}/${truncation.totalLines})`
-            : "truncated",
+        warning(
+          expanded
+            ? `[${model} does not support images; it saw a placeholder instead]`
+            : "model saw placeholder",
         ),
       );
-    }
-    if (duration) parts.push(theme.fg("dim", duration));
-    const header = joinSummaryRow(
-      parts,
-      theme,
-      hint(hasOutput || Boolean(truncation || unsupportedModel)),
-    );
-    if (!expanded) return oneLineText(header, theme);
-
-    const view = new Container();
-    view.addChild(new Text(header, 0, 0));
-    if (unsupportedModel) {
-      view.addChild(
-        new Text(
-          theme.fg(
-            "warning",
-            `[${unsupportedModel} does not support images; it saw a placeholder instead]`,
-          ),
-          0,
-          0,
-        ),
-      );
-    }
-    if (hasOutput) {
-      const record = isRecord(context.args) ? context.args : undefined;
-      const rawPath = record?.path ?? record?.file_path;
-      const lang = typeof rawPath === "string" ? getLanguageFromPath(rawPath) : undefined;
-      const body = renderHighlightedBlock(text, lang, theme);
-      if (body) {
-        view.addChild(new Spacer(1));
-        view.addChild(new Text(body, 0, 0));
-      }
-    }
-    return view;
+    return card(parts.join(separator), body, Boolean(output || model || truncation));
   }
 
-  if (toolName === "codemode") {
-    const details = result.details as CodemodeToolDetails | undefined;
-    const calls = details?.calls ?? [];
-    const output = getOutput().trimEnd();
-    const outputLines = countNonEmptyLines(output);
-    const failedCalls = calls.filter((c) => c.status === "error").length;
-    const parts: string[] = [];
-    if (calls.length > 0) {
-      parts.push(
-        theme.fg("dim", `${calls.length} ${calls.length === 1 ? "call" : "calls"}`) +
-          (failedCalls > 0 ? theme.fg("error", ` (${failedCalls} failed)`) : ""),
-      );
-    }
-    if (outputLines > 0) {
-      parts.push(theme.fg("dim", `${outputLines} output ${outputLines === 1 ? "line" : "lines"}`));
-    } else if (calls.length === 0) {
-      parts.push(theme.fg("dim", "Completed"));
-    }
-    if (details?.fullOutputPath) parts.push(theme.fg("warning", "truncated"));
-    if (duration) parts.push(theme.fg("dim", duration));
-    const record = isRecord(context.args) ? context.args : undefined;
-    const hasExpandable =
-      (typeof record?.code === "string" && record.code.trim().length > 0) ||
-      calls.length > 0 ||
-      outputLines > 0 ||
-      Boolean(details?.fullOutputPath);
-    const header = joinSummaryRow(parts, theme, hint(hasExpandable));
-    if (!expanded) return oneLineText(header, theme);
-
-    const view = new Container();
-    view.addChild(new Text(header, 0, 0));
-    if (calls.length > 0) {
-      view.addChild(new Spacer(1));
-      view.addChild(new Text(formatCodemodeCalls(calls, theme).join("\n"), 0, 0));
-    }
-    if (output) {
-      view.addChild(new Spacer(1));
-      view.addChild(
-        new Text(
-          output
-            .replaceAll("\t", "   ")
-            .split("\n")
-            .map((line) => theme.fg("toolOutput", line))
-            .join("\n"),
-          0,
-          0,
-        ),
-      );
-    }
-    return view;
-  }
-
-  // bash, powershell, find, grep, ls, tool_search, MCP tools, and generic custom tools.
-  // Pi includes recovery paths and limit notices in content. Use details only
-  // for the compact badge so expanded output retains the original instructions.
-  const rawText = getOutput().trimEnd();
-  const lineCount = countNonEmptyLines(rawText);
-  const noun = lineCount === 1 ? "line" : "lines";
   const parts: string[] = [];
-  if (lineCount > 0) {
-    parts.push(theme.fg("dim", `${lineCount} ${noun}`));
-  } else {
+  if (calls.length) {
+    const failed = calls.filter((call) => call.status === "error").length;
     parts.push(
-      theme.fg("dim", toolName === "bash" || toolName === "powershell" ? "No output" : "Done"),
+      dim(`${calls.length} ${calls.length === 1 ? "call" : "calls"}`) +
+        (failed ? theme.fg("error", ` (${failed} failed)`) : ""),
     );
   }
-  const wasTruncated =
-    Boolean(getTruncation(result.details)) ||
-    (isRecord(result.details) &&
-      (Boolean(result.details.fullOutputPath || result.details.fullOutputError) ||
-        typeof result.details.matchLimitReached === "number" ||
-        typeof result.details.resultLimitReached === "number" ||
-        typeof result.details.entryLimitReached === "number" ||
-        result.details.linesTruncated === true));
-  if (wasTruncated) parts.push(theme.fg("warning", "truncated"));
-  if (duration) parts.push(theme.fg("dim", duration));
-
-  const record = isRecord(context.args) ? context.args : undefined;
-  const hasExpandable =
-    lineCount > 0 || wasTruncated || (record !== undefined && Object.keys(record).length > 0);
-  const header = joinSummaryRow(parts, theme, hint(hasExpandable));
-
-  if (!expanded) return oneLineText(header, theme);
-
-  const view = new Container();
-  view.addChild(new Text(header, 0, 0));
-  if (rawText) {
-    view.addChild(new Spacer(1));
-    view.addChild(
-      new Text(
-        rawText
-          .replaceAll("\t", "   ")
-          .split("\n")
-          .map((line) => theme.fg("toolOutput", line))
-          .join("\n"),
-        0,
-        0,
-      ),
-    );
+  if (count) parts.push(dim(lineLabel(count, script ? "output " : "")));
+  else if (!calls.length) parts.push(dim(shell ? "No output" : script ? "Completed" : "Done"));
+  if (
+    truncation ||
+    details.fullOutputPath ||
+    details.fullOutputError ||
+    details.matchLimitReached ||
+    details.resultLimitReached ||
+    details.entryLimitReached ||
+    details.linesTruncated
+  ) {
+    parts.push(warning("truncated"));
   }
-  return view;
+  return card(
+    parts.join(separator),
+    body,
+    Boolean(count || calls.length || Object.keys(args).length),
+  );
 }
 
-export function createCompactToolRenderers(toolName: string, base?: ToolRenderers): ToolRenderers {
+const COMPACT_TOOLS = new Set([
+  "edit",
+  "write",
+  "read",
+  "bash",
+  "powershell",
+  "codemode",
+  "find",
+  "grep",
+  "ls",
+  "tool_search",
+  "list_mcp_resources",
+  "list_mcp_resource_templates",
+  "read_mcp_resource",
+]);
+
+export const resolveCompactToolRenderer: ToolRendererResolver = (toolName, next) => {
+  const base = next();
+  if (!COMPACT_TOOLS.has(toolName) && !toolName.startsWith("mcp__")) return base;
   return {
     renderShell: "default",
     renderCall(args, theme, context) {
+      const lastComponent = context.state.callExpanded ? context.lastComponent : undefined;
       context.state.callExpanded = context.expanded;
       // Pi owns incremental write highlighting and script reuse. Only pass its own
       // previous component back to it, never the compact header on an expand toggle.
@@ -754,13 +513,7 @@ export function createCompactToolRenderers(toolName: string, base?: ToolRenderer
               ]),
             )
           : args;
-        const view = new Container();
-        const lastComponent =
-          context.lastComponent instanceof Container
-            ? context.lastComponent.children[0]
-            : undefined;
-        view.addChild(base.renderCall(clean, theme, { ...context, args: clean, lastComponent }));
-        return view;
+        return base.renderCall(clean, theme, { ...context, args: clean, lastComponent });
       }
       return renderCompactCall(toolName, args, theme, context);
     },
@@ -776,24 +529,4 @@ export function createCompactToolRenderers(toolName: string, base?: ToolRenderer
       return output;
     },
   };
-}
-
-export const resolveCompactToolRenderer: ToolRendererResolver = (toolName, next) => {
-  const base = next();
-  const isBuiltInOrVerbose =
-    toolName === "edit" ||
-    toolName === "write" ||
-    toolName === "read" ||
-    toolName === "bash" ||
-    toolName === "powershell" ||
-    toolName === "codemode" ||
-    toolName === "find" ||
-    toolName === "grep" ||
-    toolName === "ls" ||
-    toolName === "tool_search" ||
-    toolName === "list_mcp_resources" ||
-    toolName === "list_mcp_resource_templates" ||
-    toolName === "read_mcp_resource" ||
-    toolName.startsWith("mcp__");
-  return isBuiltInOrVerbose ? createCompactToolRenderers(toolName, base) : base;
 };
