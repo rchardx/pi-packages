@@ -51,11 +51,15 @@ function fixture() {
       role,
       startup,
       onCancel,
+      signal,
+      ignoreSpawnAbort = false,
     }: {
       brief?: string;
       role?: string;
       startup?: Promise<void>;
       onCancel?: () => Promise<void>;
+      signal?: AbortSignal;
+      ignoreSpawnAbort?: boolean;
     } = {},
   ) {
     let request!: ManagedSpawnRequest;
@@ -75,11 +79,11 @@ function fixture() {
       async getRolesPrompt() {
         return undefined;
       },
-      async spawn(req, _ctx, signal) {
+      async spawn(req, _ctx, combinedSignal) {
         request = req;
         assert.equal(req.env?.[SWARM_WORKER_ENV], name);
         if (startup) await startup;
-        signal?.throwIfAborted();
+        if (!ignoreSpawnAbort) combinedSignal?.throwIfAborted();
         return handle;
       },
     };
@@ -87,6 +91,7 @@ function fixture() {
       bridge,
       { name, brief, ...(role !== undefined ? { role } : {}) },
       {} as ExtensionToolContext,
+      signal,
     );
     return {
       ...result,
@@ -245,6 +250,23 @@ test("named kills surface cancellation failures; bulk cleanup and closeAll await
   const bulk = board.kill("all");
   void bulk.then(() => finished.push("bulk"));
 
+  // A caller abort that races spawn resolution still retires and awaits the returned handle.
+  const abortGate = gate();
+  const callerAbort = new AbortController();
+  let abortedCancelled = false;
+  const abortedAdd = add("late", {
+    signal: callerAbort.signal,
+    ignoreSpawnAbort: true,
+    onCancel: async () => {
+      await abortGate.ready;
+      abortedCancelled = true;
+      throw new Error("Cleanup failed after abort");
+    },
+  });
+  callerAbort.abort();
+  await assert.rejects(abortedAdd, /abort/iu);
+  assert.deepEqual(board.liveWorkerNames(), []);
+
   // Spawn has handed off the handle, but add() hasn't resumed to publish the brief.
   const handoff = gate();
   let cancellations = 0;
@@ -260,6 +282,7 @@ test("named kills surface cancellation failures; bulk cleanup and closeAll await
   void closing.then(() => finished.push("close"));
   await setImmediate();
   assert.equal(cancellations, 1);
+  assert.equal(abortedCancelled, false);
   assert.deepEqual(finished, []);
   handoff.release();
   await rejected;
@@ -268,7 +291,11 @@ test("named kills surface cancellation failures; bulk cleanup and closeAll await
   slowGate.release();
   await singleKill;
   assert.deepEqual(await bulk, ["slow"]);
+  await setImmediate();
+  assert.deepEqual(finished, ["bulk"]);
+  abortGate.release();
   assert.deepEqual(await closing, ["fast"]);
+  assert.equal(abortedCancelled, true);
   assert.equal(cancellations, 1);
   assert.ok(!board.recentPosts().some((post) => post.to.includes("fast")));
   await assert.rejects(add("b"), /owning session has ended/u);

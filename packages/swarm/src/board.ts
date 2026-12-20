@@ -242,6 +242,10 @@ export class SwarmBoard {
             : `Worker "${name}" was killed during startup.`,
         );
       }
+      if (signal?.aborted) {
+        void this.retireWorker(worker).catch(() => {});
+        signal.throwIfAborted();
+      }
       this.retainPost(briefPost);
       if (handle.role) worker.role = handle.role;
       worker.state = "working";
@@ -291,22 +295,27 @@ export class SwarmBoard {
 
   private retireWorker(worker: WorkerRecord): Promise<void> {
     worker.state = "killed";
-    this.workers.delete(worker.name);
-    const stopping = worker.startupDone
-      .then(async () => {
-        await worker.handle?.cancel();
-      })
-      .finally(() => this.stopping.delete(stopping));
-    this.stopping.add(stopping);
+    if (this.workers.get(worker.name) === worker) {
+      this.workers.delete(worker.name);
+    }
+    const stopping = worker.startupDone.then(async () => {
+      await worker.handle?.cancel();
+    });
+    const settled = stopping
+      .catch(() => {})
+      .finally(() => {
+        this.stopping.delete(settled);
+      });
+    this.stopping.add(settled);
     worker.startupAbort.abort();
     return stopping;
   }
 
   private async stopAll(): Promise<string[]> {
     const names = this.liveWorkerNames();
-    for (const worker of this.workers.values()) this.retireWorker(worker);
+    for (const worker of this.workers.values()) void this.retireWorker(worker).catch(() => {});
     if (!this.closed) this.options.onUpdate();
-    await Promise.allSettled(this.stopping);
+    await Promise.all(this.stopping);
     return names;
   }
 
