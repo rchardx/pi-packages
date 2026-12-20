@@ -52,7 +52,8 @@ export const AskQuestionSchema = Type.Object(
     options: Type.Array(AskOptionSchema, {
       minItems: MIN_OPTIONS,
       maxItems: MAX_OPTIONS,
-      description: "Distinct choices for this question.",
+      description:
+        'Distinct concrete choices; lead with the recommended option when applicable and omit catch-all "Other" entries (free-text input is built in).',
     }),
     multiSelect: Type.Optional(
       Type.Boolean({
@@ -130,7 +131,9 @@ export function normalizeQuestions(rawQuestions: readonly RawAskQuestion[]): Ask
     seenIds.add(id);
 
     const headerSource =
-      raw.header !== undefined ? singleLine(raw.header) : id.slice(0, MAX_HEADER_CHARS);
+      raw.header !== undefined
+        ? singleLine(raw.header)
+        : [...id].slice(0, MAX_HEADER_CHARS).join("");
     if (!headerSource) {
       throw new Error(`Question "${id}" header must not be blank.`);
     }
@@ -145,7 +148,7 @@ export function normalizeQuestions(rawQuestions: readonly RawAskQuestion[]): Ask
       if (!label) {
         throw new Error(`Question "${id}" option ${optionIndex + 1} label must not be blank.`);
       }
-      if (label.toLowerCase() === "other" || label === OTHER_OPTION_LABEL) {
+      if (/^other(?:\.{3}|…)?$/iu.test(label)) {
         throw new Error(
           `Question "${id}" option "${label}" duplicates the built-in "${OTHER_OPTION_LABEL}" free-text input.`,
         );
@@ -180,7 +183,7 @@ export function formatAnswerChoice(
 
 export function formatAskOutput(details: AskDetails): string {
   if (details.cancelled) {
-    return "User cancelled the clarification prompt.";
+    return "User cancelled the clarification prompt; no answers were submitted. Do not assume a choice.";
   }
   const [only] = details.answers;
   if (details.answers.length === 1 && only) {

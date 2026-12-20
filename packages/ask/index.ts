@@ -35,12 +35,11 @@ export default function askExtension(pi: ExtensionAPI) {
     executionMode: "sequential",
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
     description:
-      "Ask the user 1–4 structured multiple-choice questions and return their selected or custom answers. " +
-      'Each question provides 2–5 distinct options and automatically includes an "Other…" free-text input.',
+      'Ask the user structured multiple-choice questions (with a built-in "Other…" free-text option) and return their answers.',
     promptSnippet: "Ask the user structured multiple-choice clarification questions",
     promptGuidelines: [
-      "Use ask only when requirements, trade-offs, or destructive actions remain genuinely ambiguous after inspecting relevant project files.",
-      'Batch related clarifications into one ask call, put the recommended option first when applicable, and omit catch-all "Other" options.',
+      "Exhaust available context before asking; use ask—rather than plain-text questions—only when genuine ambiguities, consequential trade-offs, or destructive choices depend on user intent.",
+      "Frame questions as concrete, decision-ready options with clear trade-offs, leading with your recommended choice and batching related decisions together.",
     ],
     parameters: AskParameters,
     prepareLoadout() {

@@ -206,7 +206,7 @@ test("ask hides declarations in headless modes while preserving active selection
   const tui1Active = new Set(tui1.session.getActiveToolNames());
   assert.ok(tui1Active.has("ask"));
   assert.match(tui1.session.systemPrompt, /- ask: Ask the user structured multiple-choice/u);
-  assert.match(tui1.session.systemPrompt, /Batch related clarifications/u);
+  assert.match(tui1.session.systemPrompt, /Exhaust available context before asking/u);
 
   initialManager.appendMessage({
     role: "system",
@@ -228,7 +228,10 @@ test("ask hides declarations in headless modes while preserving active selection
     const headless = await createAskRuntime(t, { directory, sessionManager: reopened, mode });
     assert.equal(headless.session.sessionId, tui1.session.sessionId);
     assert.ok(headless.session.getActiveToolNames().includes("ask"));
-    assert.doesNotMatch(headless.session.systemPrompt, /- ask:|Batch related clarifications/u);
+    assert.doesNotMatch(
+      headless.session.systemPrompt,
+      /- ask:|Exhaust available context before asking/u,
+    );
     assert.deepEqual(headless.session.getToolDefinition("ask")?.prepareLoadout?.({} as never), {
       hiddenDeclarations: ["ask"],
     });

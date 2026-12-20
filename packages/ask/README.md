@@ -50,9 +50,9 @@ ask({
 - **`questions`:** 1–4 questions per `ask` call (`executionMode: "sequential"`).
   Duplicate question `id` values are rejected.
 - **`options`:** 2–5 distinct choices per question (`label` plus optional
-  `description`). Duplicate labels and explicit `"Other"` / `"Other…"` labels
-  are rejected because every question automatically provides a built-in
-  `Other…` free-text input.
+  `description`). Duplicate labels and explicit `"Other"` / `"Other..."` /
+  `"Other…"` labels are rejected because every question automatically provides
+  a built-in `Other…` free-text input.
 - **`multiSelect`:** optional boolean (default `false`). Single-select submits
   as soon as an option or non-empty `Other…` answer is confirmed; multi-select
   toggles option rows with `Space` or `Enter` and submits on `✓ Confirm selection`.
