@@ -1,0 +1,27 @@
+import assert from "node:assert/strict";
+import type { Theme } from "@earendil-works/pi-coding-agent";
+import { visibleWidth } from "@earendil-works/pi-tui";
+
+export const ansiTheme = {
+  bg: (_token: string, text: string) => `\u001b[48;5;236m${text}\u001b[49m`,
+  fg: (token: string, text: string) =>
+    `\u001b[38;5;${token === "dim" ? 244 : 250}m${text}\u001b[39m`,
+  bold: (text: string) => `\u001b[1m${text}\u001b[22m`,
+} as unknown as Theme;
+
+export function ansiKeyHint(_action: string, label: string): string {
+  return ansiTheme.fg("dim", "ctrl+o") + ansiTheme.fg("muted", ` ${label}`);
+}
+
+export function assertCardLines(lines: readonly string[], width: number): void {
+  assert.ok(lines.length > 0);
+  for (const line of lines) {
+    assert.ok(visibleWidth(line) <= width, JSON.stringify(line));
+    // Only the enclosing Box may close its background, after the right padding.
+    const bgReset = "\u001b[49m";
+    const content = line.endsWith(bgReset) ? line.slice(0, -bgReset.length) : line;
+    for (const reset of ["\u001b[m", "\u001b[0m", bgReset]) {
+      assert.ok(!content.includes(reset), JSON.stringify(line));
+    }
+  }
+}

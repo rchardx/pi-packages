@@ -131,42 +131,16 @@ function pushPrefixedWrapped(
   }
 }
 
-function pushChipRows(
-  lines: string[],
-  prefix: string,
-  chips: readonly string[],
-  width: number,
-): void {
-  const safeWidth = Math.max(1, width);
-  const prefixWidth = visibleWidth(prefix);
-  if (prefixWidth >= safeWidth) {
-    lines.push(truncateToWidth(`${prefix}${chips.join(" ")}`, safeWidth));
-    return;
-  }
-  const available = safeWidth - prefixWidth;
-  const indent = " ".repeat(prefixWidth);
+function pushChipRows(lines: string[], chips: readonly string[], width: number): void {
   let row = "";
-  let rowWidth = 0;
-  let rowIndex = 0;
   for (const chip of chips) {
-    const chipWidth = visibleWidth(chip);
-    if (rowWidth > 0 && rowWidth + 1 + chipWidth > available) {
-      lines.push(`${rowIndex === 0 ? prefix : indent}${row}`);
-      rowIndex++;
+    if (row && visibleWidth(row) + 1 + visibleWidth(chip) > width) {
+      lines.push(row);
       row = "";
-      rowWidth = 0;
     }
-    if (rowWidth === 0 && chipWidth > available) {
-      lines.push(truncateToWidth(`${rowIndex === 0 ? prefix : indent}${chip}`, safeWidth));
-      rowIndex++;
-      continue;
-    }
-    row = rowWidth === 0 ? chip : `${row} ${chip}`;
-    rowWidth = rowWidth === 0 ? chipWidth : rowWidth + 1 + chipWidth;
+    row += visibleWidth(chip) >= width ? truncateToWidth(chip, width) : ` ${chip}`;
   }
-  if (rowWidth > 0) {
-    lines.push(`${rowIndex === 0 ? prefix : indent}${row}`);
-  }
+  if (row) lines.push(row);
 }
 
 export function createAskComponent(
@@ -448,7 +422,7 @@ export function createAskComponent(
           ? theme.bg("selectedBg", theme.fg("text", submitLabel))
           : theme.fg(ready ? "success" : "dim", submitLabel),
       );
-      pushChipRows(lines, " ", chips, safeWidth);
+      pushChipRows(lines, chips, safeWidth);
       lines.push("");
     }
 

@@ -30,21 +30,24 @@ type PartialQuestion = Partial<{
 
 const INLINE_SGR_RESET = "\u001b[22;23;24;25;27;28;29;39m";
 
-function clipLine(line: string, width: number, ellipsis: string): string {
-  if (width <= 0) return "";
-  if (visibleWidth(line) <= width) return line;
-  const ellipsisWidth = visibleWidth(ellipsis);
-  if (width <= ellipsisWidth) return sliceByColumn(ellipsis, 0, width, true);
-  return `${sliceByColumn(line, 0, width - ellipsisWidth, true)}${INLINE_SGR_RESET}${ellipsis}`;
-}
-
-function oneLineText(text: string, theme: Pick<Theme, "fg">): Component {
-  const line = (text.split("\n", 1)[0] ?? "").replaceAll("\t", "   ");
+function oneLineText(text: string, theme: Pick<Theme, "fg">, prefix = "", suffix = ""): Component {
+  const body = (text.split("\n", 1)[0] ?? "").replaceAll("\t", "   ");
+  const line = prefix + body + suffix;
   const ellipsis = theme.fg("dim", "…");
+  const ending = INLINE_SGR_RESET + ellipsis;
   return {
     invalidate() {},
     render(width: number): string[] {
-      return [clipLine(line, width, ellipsis)];
+      if (width <= 0) return [""];
+      if (visibleWidth(line) <= width) return [line];
+      const budget = width - visibleWidth(ellipsis);
+      if (budget <= 0) return [ellipsis];
+      if (suffix) {
+        const available = budget - visibleWidth(prefix) - visibleWidth(suffix);
+        const preview = sliceByColumn(body, 0, available, true);
+        if (visibleWidth(preview) > 0) return [prefix + preview + ending + suffix];
+      }
+      return [sliceByColumn(line, 0, budget, true) + ending];
     },
   };
 }
@@ -106,22 +109,13 @@ export function renderAskResult(
   const [onlyAnswer] = answers;
   if (!expanded && answers.length === 1 && onlyAnswer) {
     const prefix = theme.fg("dim", "Answered: ");
-    const choice = theme.fg("toolOutput", singleLine(formatAnswerChoice(onlyAnswer)));
+    const answer =
+      onlyAnswer.selected.length === 0 && onlyAnswer.customText
+        ? onlyAnswer.customText
+        : formatAnswerChoice(onlyAnswer);
+    const choice = theme.fg("toolOutput", singleLine(answer));
     const suffix = `${sep}${[...timing, expandHint].join(sep)}`;
-    const full = `${prefix}${choice}${suffix}`;
-    const ellipsis = theme.fg("dim", "…");
-    const minChoiceCols = visibleWidth(ellipsis) + 1;
-    return {
-      invalidate() {},
-      render(width: number): string[] {
-        if (visibleWidth(full) <= width) return [full];
-        const choiceBudget = width - visibleWidth(prefix) - visibleWidth(suffix);
-        if (choiceBudget >= minChoiceCols) {
-          return [`${prefix}${clipLine(choice, choiceBudget, ellipsis)}${suffix}`];
-        }
-        return [clipLine(full, width, ellipsis)];
-      },
-    };
+    return oneLineText(choice, theme, prefix, suffix);
   }
 
   const summary = theme.fg(

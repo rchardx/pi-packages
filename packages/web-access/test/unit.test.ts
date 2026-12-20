@@ -12,6 +12,7 @@ import { gzipSync } from "node:zlib";
 import {
   DefaultResourceLoader,
   initTheme,
+  keyHint,
   SettingsManager,
   ToolExecutionComponent,
   type ToolRenderers,
@@ -23,9 +24,9 @@ import {
   type Terminal,
   TUI_KEYBINDINGS,
   TuiMainScreen,
-  visibleWidth,
 } from "@earendil-works/pi-tui";
 import { Check } from "typebox/value";
+import { assertCardLines } from "../../../scripts/card-assertions.ts";
 import {
   DEEPSEEK_API_ORIGIN,
   EXA_API_ORIGIN,
@@ -758,6 +759,7 @@ test("TUI call/result cards render normalized fetch URLs, wrap expanded headings
     longTitle,
     "DeepSeek · 2.4s · alt+o to expand",
   ]);
+  assert.ok(fetchCard.render(100).join("").includes(keyHint("app.tools.expand", "to expand")));
   // Narrow collapsed truncates title; narrow expanded wraps full title AND reveals normalized requested URL!
   assert.doesNotMatch(text(fetchCard, false, 42), /Storage Engines/u);
   const narrowExpandedFetch = lines(fetchCard, true, 42).join(" ");
@@ -794,9 +796,7 @@ test("TUI call/result cards render normalized fetch URLs, wrap expanded headings
     for (const expanded of [false, true]) {
       fetchCard.setExpanded(expanded);
       for (const width of [20, 40, 80]) {
-        const rendered = fetchCard.render(width);
-        assert.ok(rendered.every((line) => visibleWidth(line) <= width));
-        assert.ok(rendered.every((line) => !line.includes("\u001b[0m")));
+        assertCardLines(fetchCard.render(width), width);
       }
     }
   }

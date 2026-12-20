@@ -131,21 +131,24 @@ export function buildNotification(
 
 const INLINE_SGR_RESET = "\u001b[22;23;24;25;27;28;29;39m";
 
-function clipLine(line: string, width: number, ellipsis: string): string {
-  if (width <= 0) return "";
-  if (visibleWidth(line) <= width) return line;
-  const ellipsisWidth = visibleWidth(ellipsis);
-  if (width <= ellipsisWidth) return sliceByColumn(ellipsis, 0, width, true);
-  return `${sliceByColumn(line, 0, width - ellipsisWidth, true)}${INLINE_SGR_RESET}${ellipsis}`;
-}
-
-function oneLineText(text: string, theme: Pick<Theme, "fg">): Component {
-  const line = (text.split("\n", 1)[0] ?? "").replaceAll("\t", "   ");
+function oneLineText(text: string, theme: Pick<Theme, "fg">, prefix = "", suffix = ""): Component {
+  const body = (text.split("\n", 1)[0] ?? "").replaceAll("\t", "   ");
+  const line = prefix + body + suffix;
   const ellipsis = theme.fg("dim", "…");
+  const ending = INLINE_SGR_RESET + ellipsis;
   return {
     invalidate() {},
     render(width: number): string[] {
-      return [clipLine(line, width, ellipsis)];
+      if (width <= 0) return [""];
+      if (visibleWidth(line) <= width) return [line];
+      const budget = width - visibleWidth(ellipsis);
+      if (budget <= 0) return [ellipsis];
+      if (suffix) {
+        const available = budget - visibleWidth(prefix) - visibleWidth(suffix);
+        const preview = sliceByColumn(body, 0, available, true);
+        if (visibleWidth(preview) > 0) return [prefix + preview + ending + suffix];
+      }
+      return [sliceByColumn(line, 0, budget, true) + ending];
     },
   };
 }
@@ -207,23 +210,8 @@ export function renderCancelResult(
     );
   }
   const suffix = tailParts.length > 0 ? `${sep}${tailParts.join(sep)}` : "";
-  const full = `${prefix}${command}${suffix}`;
-  if (!options.expanded) {
-    const ellipsis = theme.fg("dim", "…");
-    const minCommandCols = visibleWidth(ellipsis) + 1;
-    return {
-      invalidate() {},
-      render(width: number): string[] {
-        if (visibleWidth(full) <= width) return [full];
-        const commandBudget = width - visibleWidth(prefix) - visibleWidth(suffix);
-        if (suffix && commandBudget >= minCommandCols) {
-          return [`${prefix}${clipLine(command, commandBudget, ellipsis)}${suffix}`];
-        }
-        return [clipLine(full, width, ellipsis)];
-      },
-    };
-  }
-  const header = new Text(full, 0, 0);
+  if (!options.expanded) return oneLineText(command, theme, prefix, suffix);
+  const header = new Text(prefix + command + suffix, 0, 0);
   if (!tail) return header;
   const container = new Container();
   container.addChild(header);

@@ -9,6 +9,7 @@ import type {
   ManagedSpawnRequest,
   SubagentHostBridge,
 } from "@rchardx/pi-subagents/protocol";
+import { ansiKeyHint, ansiTheme, assertCardLines } from "../../../scripts/card-assertions.ts";
 import { formatRosterSection, formatStatusReport, SwarmBoard } from "../src/board.ts";
 import {
   MAX_AUTONOMOUS_POSTS,
@@ -503,17 +504,12 @@ test("notifications preview the latest post and isolate unclosed Markdown across
     assert.notEqual(cursor, -1, `Missing or out of order: ${expected}`);
   }
 
-  const ansiTheme = {
-    bg: (_color: string, text: string) => `\u001b[48;5;236m${text}\u001b[49m`,
-    fg: (_color: string, text: string) => `\u001b[38;5;244m${text}\u001b[39m`,
-    bold: (text: string) => `\u001b[1m${text}\u001b[22m`,
-  } as unknown as Theme;
   for (const card of [
     renderBoardNotification(message, options, ansiTheme),
     renderSwarmCall({ action: "add", name: "parser", brief: "Inspect ".repeat(20) }, ansiTheme),
   ]) {
-    const rendered = card?.render(36) ?? [];
-    assert.ok(rendered.every((line) => !line.includes("\u001b[0m")));
+    assert.ok(card);
+    assertCardLines(card.render(36), 36);
   }
   const statusExpanded = renderSwarmResult(
     {
@@ -534,8 +530,10 @@ test("notifications preview the latest post and isolate unclosed Markdown across
     },
     { expanded: true, isPartial: false },
     ansiTheme,
-    { ...keys, isError: false, durationMs: 50 },
+    { ...keys, keyHint: ansiKeyHint, isError: false, durationMs: 50 },
   );
+  const header = statusExpanded.render(100)[0];
+  assert.ok(header?.includes(ansiTheme.fg("dim", " · ") + ansiKeyHint("", "to collapse")));
   assert.ok(
     stripVTControlCharacters(statusExpanded.render(40).join(""))
       .replaceAll(/\s+/gu, " ")

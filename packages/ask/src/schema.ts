@@ -177,7 +177,7 @@ export function formatAnswerChoice(
   answer: Pick<QuestionAnswer, "selected" | "customText">,
 ): string {
   const parts = [...answer.selected];
-  if (answer.customText) parts.push(answer.customText);
+  if (answer.customText) parts.push(`Other: ${answer.customText}`);
   return parts.join(", ");
 }
 

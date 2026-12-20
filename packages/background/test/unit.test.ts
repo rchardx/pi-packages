@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { stripVTControlCharacters } from "node:util";
 import { CURSOR_MARKER, visibleWidth } from "@earendil-works/pi-tui";
+import { ansiKeyHint, ansiTheme, assertCardLines } from "../../../scripts/card-assertions.ts";
 import { type JobRecord, MAX_JOBS, SessionJobs, TAIL_BYTES, TailBuffer } from "../src/jobs.ts";
 import {
   buildNotification,
@@ -270,19 +271,15 @@ test("VT500 sanitizers, tailText bounding, and TUI cards uphold display invarian
     assert.equal(wideExpanded.includes("ready on :3000"), Boolean(tail));
   }
 
-  const ansiTheme = {
-    bg: (_token: string, text: string) => `\u001b[48;5;236m${text}\u001b[49m`,
-    fg: (_token: string, text: string) => `\u001b[38;5;244m${text}\u001b[39m`,
-    bold: (text: string) => `\u001b[1m${text}\u001b[22m`,
-  };
   const ansiNote = renderNotification({ details: built.details }, { expanded: false }, ansiTheme);
-  assert.ok(ansiNote?.render(36).every((line) => !line.includes("\u001b[0m")));
+  assert.ok(ansiNote);
+  assertCardLines(ansiNote.render(36), 36);
   const ansiCancel = renderCancelResult(
     {
       content: [{ type: "text", text: "Cancelled" }],
       details: {
         jobId: "bg_a1b2c3d4",
-        command: "npm run dev --workspace important-service-with-very-long-arguments",
+        command: "测试\tdev --workspace important-service-with-very-long-arguments",
         tail: "ready",
       },
     },
@@ -291,10 +288,19 @@ test("VT500 sanitizers, tailText bounding, and TUI cards uphold display invarian
     {
       isError: false,
       durationMs: 200,
-      keyHint: (_a, l) => `${ansiTheme.fg("dim", "ctrl+o")}${ansiTheme.fg("muted", ` ${l}`)}`,
+      keyHint: ansiKeyHint,
     },
   );
   const mediumCancel = ansiCancel.render(72)[0] ?? "";
-  assert.equal(mediumCancel.includes("\u001b[0m"), false);
+  assertCardLines([mediumCancel], 72);
+  assert.ok(mediumCancel.includes(ansiTheme.fg("dim", " · ") + ansiKeyHint("", "to expand")));
+  const prefix = "Cancelled bg_a1b2c3d4 · ";
+  const suffix = " · 0.2s · ctrl+o to expand";
+  const shortest = `${prefix}测…${suffix}`;
+  const width = visibleWidth(shortest);
+  const summary = (columns: number) =>
+    stripVTControlCharacters(ansiCancel.render(columns).join(""));
+  assert.equal(summary(width), shortest);
+  assert.ok(summary(width - 1).startsWith(`${prefix}测试   dev`));
   assert.match(stripVTControlCharacters(mediumCancel), /… · 0\.2s · ctrl\+o to expand$/u);
 });

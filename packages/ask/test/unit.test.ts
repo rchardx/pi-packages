@@ -3,6 +3,7 @@ import { before, test } from "node:test";
 import { stripVTControlCharacters } from "node:util";
 import {
   initTheme,
+  keyHint,
   type Theme,
   ToolExecutionComponent,
   type ToolRenderers,
@@ -18,6 +19,7 @@ import {
   visibleWidth,
 } from "@earendil-works/pi-tui";
 import { Value } from "typebox/value";
+import { assertCardLines } from "../../../scripts/card-assertions.ts";
 import { renderAskCall, renderAskResult } from "../src/render.ts";
 import { runRpcAsk } from "../src/rpc.ts";
 import {
@@ -211,8 +213,11 @@ test("AskParameters, normalizeQuestions, and formatAskOutput enforce schema and 
 
   assert.equal(sanitizeDisplayText(`a${ESC}[2Jb\u0000\u0007c`), "abc");
   assert.equal(singleLine("hello\n  world\t!"), "hello world !");
-  assert.equal(formatAnswerChoice({ selected: ["A", "B"], customText: "C" }), "A, B, C");
-  assert.equal(formatAnswerChoice({ selected: [], customText: "Custom only" }), "Custom only");
+  assert.equal(formatAnswerChoice({ selected: ["A", "B"], customText: "C" }), "A, B, Other: C");
+  assert.equal(
+    formatAnswerChoice({ selected: [], customText: "Custom only" }),
+    "Other: Custom only",
+  );
   assert.equal(
     formatAskOutput({ cancelled: true, answers: [] }),
     "User cancelled the clarification prompt; no answers were submitted. Do not assume a choice.",
@@ -238,7 +243,7 @@ test("AskParameters, normalizeQuestions, and formatAskOutput enforce schema and 
         },
       ],
     }),
-    "Answers:\n- auth: Device code\n- scopes: read:org, repo, workflow",
+    "Answers:\n- auth: Device code\n- scopes: read:org, repo, Other: workflow",
   );
 });
 
@@ -639,7 +644,7 @@ test("renderAskCall and renderAskResult format headers, summaries, expand hints,
 
   const customAnswer = "你的按需生成 modelOverride 方案很好，按这个方向继续推进";
   single.updateResult({
-    content: [{ type: "text", text: `Answer (auth): ${customAnswer}` }],
+    content: [{ type: "text", text: `Answer (auth): Other: ${customAnswer}` }],
     details: {
       cancelled: false,
       answers: [
@@ -661,7 +666,15 @@ test("renderAskCall and renderAskResult format headers, summaries, expand hints,
   ]);
   const clippedLine = cardLines(single, false, 60)[1] ?? "";
   assert.match(clippedLine, /^Answered: 你的按需生成.*… · 33\.4s · alt\+o to expand$/u);
-  assert.doesNotMatch(clippedLine, /Other:/u);
+  const hint = keyHint("app.tools.expand", "to expand");
+  const styled = single.render(60).join("");
+  assert.ok(styled.includes(activeTheme.fg("dim", " · ") + hint));
+  // Keep metadata only if the first wide character fits.
+  const shortest = "Answered: 你… · 33.4s · alt+o to expand";
+  const width = visibleWidth(shortest);
+  assert.match(cardLines(single, false, width - 1)[1] ?? "", /^Answered: 你的.*…$/u);
+  assert.equal(cardLines(single, false, width)[1], shortest);
+  assert.ok(single.render(1).join("").includes(activeTheme.fg("dim", "…")));
 
   const multi = makeCard({
     questions: [
@@ -703,13 +716,10 @@ test("renderAskCall and renderAskResult format headers, summaries, expand hints,
     isError: false,
   });
   for (const expanded of [false, true]) {
-    dirty.setExpanded(expanded);
     for (const width of [20, 40, 80]) {
       for (const card of [single, multi, dirty]) {
         card.setExpanded(expanded);
-        const rendered = card.render(width);
-        assert.ok(rendered.every((line) => visibleWidth(line) <= width));
-        assert.ok(rendered.every((line) => !line.includes("\u001b[0m")));
+        assertCardLines(card.render(width), width);
       }
       const joined = dirty.render(width).join("\n");
       for (const control of ["\x1b[2J", "\x1b]52;", "\x00", "\x07"]) {

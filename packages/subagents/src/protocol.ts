@@ -282,7 +282,7 @@ export function oneLineText(text: string, theme: Pick<Theme, "fg">): Component {
       if (width <= 0) return [""];
       if (visibleWidth(line) <= width) return [line];
       const ellipsisWidth = visibleWidth(ellipsis);
-      if (width <= ellipsisWidth) return [sliceByColumn(ellipsis, 0, width, true)];
+      if (width <= ellipsisWidth) return [ellipsis];
       return [
         `${sliceByColumn(line, 0, width - ellipsisWidth, true)}${INLINE_SGR_RESET}${ellipsis}`,
       ];

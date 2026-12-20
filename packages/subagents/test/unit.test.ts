@@ -7,6 +7,7 @@ import { setImmediate, setTimeout as sleep } from "node:timers/promises";
 import { stripVTControlCharacters } from "node:util";
 import { initTheme, type MessageRenderer, type Theme } from "@earendil-works/pi-coding-agent";
 import { type Component, visibleWidth } from "@earendil-works/pi-tui";
+import { ansiKeyHint, ansiTheme, assertCardLines } from "../../../scripts/card-assertions.ts";
 import { completeSubagentArgs } from "../index.ts";
 import { parentOptions } from "../src/cli.ts";
 import {
@@ -427,18 +428,13 @@ test("notification cards wrap summaries and expand into Markdown with full IDs",
     new RegExp(`${CHILD_ID} → main`, "u"),
   );
 
-  const ansiTheme = {
-    bg: (_token: string, text: string) => `\u001b[48;5;236m${text}\u001b[49m`,
-    fg: (_token: string, text: string) => `\u001b[38;5;244m${text}\u001b[39m`,
-    bold: (text: string) => `\u001b[1m${text}\u001b[22m`,
-  } as unknown as Theme;
   for (const card of [
     renderNotification(customMsg(NOTIFICATION_TYPE, built.details), msgOptions(false), ansiTheme),
     renderMessageNotification(customMsg(MESSAGE_TYPE, envelope), msgOptions(false), ansiTheme),
     renderSubagentCall({ role: "explorer", task: "Inspect ".repeat(20) }, ansiTheme),
   ]) {
-    const rendered = card?.render(40) ?? [];
-    assert.ok(rendered.every((line) => visibleWidth(line) <= 40 && !line.includes("\u001b[0m")));
+    assert.ok(card);
+    assertCardLines(card.render(40), 40);
   }
 });
 
@@ -470,6 +466,11 @@ test("tool renderers derive solely from details, wrap expanded UUIDs, and distin
   const list = result({
     agents: [{ id: CHILD_ID, role: "explorer", elapsedMs: 12_000, task: "Inspect repository" }],
   });
+  const header = renderListResult(list, expanded, ansiTheme, {
+    ...resultContext(),
+    keyHint: ansiKeyHint,
+  }).render(100)[0];
+  assert.ok(header?.includes(ansiTheme.fg("dim", " · ") + ansiKeyHint("", "to collapse")));
   const narrow = renderLines(renderListResult(list, expanded, plainTheme, resultContext()), 24);
   assert.ok(
     narrow
