@@ -700,6 +700,8 @@ test("resolveCompactToolRenderer preserves compact suite tools and collapses bui
     "Started background job bg_1234abcd · 0.1s",
   ]);
 
+  assert.ok(cardLines(bgBashCard, true, 30).join("").includes("bg_1234abcd"));
+
   const read = createReadTool(".", {
     operations: {
       access: async () => {},
@@ -776,6 +778,18 @@ test("resolveCompactToolRenderer preserves compact suite tools and collapses bui
   assert.ok(expandedCode.includes("✓ models.classify $0.0025"));
   assert.ok(expandedCode.includes("Model calls: $0.02"));
   assert.ok(expandedCode.includes("line 2"));
+
+  const failedScript = makeCard("codemode", { code: "throw new Error('boom')" });
+  for (const prefix of ["", "success\n\n"]) {
+    failedScript.updateResult({
+      content: [
+        { type: "text", text: "Script failed\nWall time 0.2 seconds\nOutput:\n" },
+        { type: "text", text: `${prefix}Script error:\nboom\n    at script:1` },
+      ],
+      isError: true,
+    });
+    assert.match(cardLines(failedScript)[1] ?? "", /^Error: boom ·/u);
+  }
 
   // 5. MCP / generic tool & multi-line errors: collapsed keeps single-line error preview; sanitizes controls.
   const mcpCard = makeCard("mcp__docs__search", {

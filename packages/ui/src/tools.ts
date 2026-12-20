@@ -445,9 +445,20 @@ function renderCompactResult(
     const message = getOutput().trimEnd() || "Tool execution failed";
     const lines = message.split("\n");
     if (!expanded) {
-      // Shell tools append exit/timeout status after stdout.
-      const shell = toolName === "bash" || toolName === "powershell";
-      const summary = singleLine((shell ? lines.at(-1) : lines[0]) ?? message, 120);
+      // Shell status follows stdout. Codemode appends its diagnostic after
+      // script output, which can itself contain arbitrary error-looking text.
+      let diagnostic = lines[0];
+      if (toolName === "bash" || toolName === "powershell") diagnostic = lines.at(-1);
+      if (toolName === "codemode") {
+        const marker = lines.lastIndexOf("Script error:");
+        if (marker >= 0) diagnostic = lines[marker + 1] || "Script failed";
+        else if (
+          result.content[0]?.type === "text" &&
+          CODEMODE_SCRIPT_HEADER.test(result.content[0].text)
+        )
+          diagnostic = "Script failed";
+      }
+      const summary = singleLine(diagnostic ?? message, 120);
       const more = lines.length > 1 ? [theme.fg("dim", `+${lines.length - 1} lines`)] : [];
       const durPart = duration ? [theme.fg("dim", duration)] : [];
       const tailParts = [...more, ...durPart, hint(true)].filter(Boolean);
@@ -486,7 +497,8 @@ function renderCompactResult(
       theme.fg("dim", `Started background job ${sanitizeToolText(result.details.jobId)}`),
     ];
     if (duration) parts.push(theme.fg("dim", duration));
-    return oneLineText(joinSummaryRow(parts, theme), theme);
+    const header = joinSummaryRow(parts, theme);
+    return expanded ? new Text(header, 0, 0) : oneLineText(header, theme);
   }
 
   if (isPartial) {
