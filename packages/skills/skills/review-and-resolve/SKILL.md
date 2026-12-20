@@ -17,9 +17,10 @@ starting—if dirty, stop immediately and ask the user to commit or stash first.
 ## Principles
 
 - **Fresh blind review every round:** Every review pass—initial and post-fix
-  alike—launches a new read-only reviewer `subagent` with objective context
-  only: PR goal, current full diff against its base, applicable project rules,
-  and the engineering standards below. Withhold prior findings, fix summaries,
+  alike—launches a new read-only reviewer `subagent` (using the `reviewer` role
+  when configured) with objective context only: PR goal, current full diff
+  against its base, applicable project rules, and the root-cause simplification
+  and test-coherence standards below. Withhold prior findings, fix summaries,
   rebuttals, round history, and your own rationale, and ask the reviewer to
   judge the live code and contracts directly rather than anchoring on PR
   threads or commit history. Each reviewer answers anew whether the current PR
