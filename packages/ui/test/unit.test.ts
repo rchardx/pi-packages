@@ -3,10 +3,12 @@ import { before, test } from "node:test";
 import { stripVTControlCharacters } from "node:util";
 import {
   type ContextUsage,
+  createCodemodeExtension,
   createReadTool,
   createWriteToolDefinition,
   type ExtensionAPI,
   type ExtensionContext,
+  highlightCode,
   initTheme,
   type ReadonlyFooterDataProvider,
   type SessionEntry,
@@ -515,15 +517,23 @@ test("resolveCompactToolRenderer preserves compact suite tools and collapses bui
 
   const ui = createStubTui();
   t.after(() => ui.stop());
+  const host = new Map<string, ToolRenderers>([
+    ["write", createWriteToolDefinition(".") as ToolRenderers],
+  ]);
+  await createCodemodeExtension()({
+    registerTool(tool: ToolRenderers & { name: string }) {
+      host.set(tool.name, tool);
+    },
+    on() {},
+  } as unknown as ExtensionAPI);
+  assert.ok(host.get("codemode")?.renderCall);
   const makeCard = (toolName: string, args: unknown) =>
     new ToolExecutionComponent(
       toolName,
       `call-${toolName}`,
       args,
       { outputPad: 0, showImages: false },
-      resolveCompactToolRenderer(toolName, () =>
-        toolName === "write" ? (createWriteToolDefinition(".") as ToolRenderers) : undefined,
-      ),
+      resolveCompactToolRenderer(toolName, () => host.get(toolName)),
       ui,
       "/home/dev/repo",
     );
@@ -815,12 +825,38 @@ test("resolveCompactToolRenderer preserves compact suite tools and collapses bui
     "Retry in 5s",
   ]);
 
+  const readCard = makeCard("read", { path: "src/hello.ts" });
+  readCard.updateResult({
+    content: [{ type: "text", text: "const answer = 42;" }],
+    isError: false,
+  });
+  assert.ok(cardLines(readCard, true).includes("const answer = 42;"));
+
   // Verify width bounds, background SGR preservation, and control stripping across dark/light themes and narrow widths.
   for (const themeName of ["dark", "light"] as const) {
     initTheme(themeName);
+    const [keyword] = highlightCode("const", "javascript");
+    assert.ok(keyword && keyword !== "const");
+    for (const card of [writeCard, codeCard, readCard]) {
+      card.invalidate();
+      for (const expanded of [false, true, false, true]) {
+        card.setExpanded(expanded);
+        const rendered = card.render(120);
+        assertCardLines(rendered, 120);
+        assert.equal(rendered.join("").includes(keyword), expanded);
+      }
+    }
     for (const expanded of [false, true]) {
       for (const width of [20, 40, 80]) {
-        for (const card of [editCard, writeCard, bashCard, bgBashCard, codeCard, mcpCard]) {
+        for (const card of [
+          editCard,
+          writeCard,
+          readCard,
+          bashCard,
+          bgBashCard,
+          codeCard,
+          mcpCard,
+        ]) {
           card.invalidate();
           card.setExpanded(expanded);
           const rendered = card.render(width);
