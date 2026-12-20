@@ -140,6 +140,7 @@ test("statusline skips non-tui modes, renders prioritized inline statuses, cache
   }
 
   const getEntriesSpy = t.mock.method(runtime.session.sessionManager, "getEntries");
+  const getSessionNameSpy = t.mock.method(runtime.session.sessionManager, "getSessionName");
 
   initTheme();
   const { terminal, setColumns, clear, rawOutput, output } = createCaptureTerminal();
@@ -160,6 +161,7 @@ test("statusline skips non-tui modes, renders prioritized inline statuses, cache
 
   assert.ok(capturedCtx);
   getEntriesSpy.mock.resetCalls();
+  getSessionNameSpy.mock.resetCalls();
   clear();
   capturedCtx.ui.setStatus("background", "background: 1 running\u001b]52;c;YQ==\u0007");
   capturedCtx.ui.setStatus("subagents", "subagents: 2 running");
@@ -170,6 +172,7 @@ test("statusline skips non-tui modes, renders prioritized inline statuses, cache
     ),
   );
   assert.equal(getEntriesSpy.mock.callCount(), 0);
+  assert.equal(getSessionNameSpy.mock.callCount(), 0);
   assert.equal(rawOutput().includes("\u001b]52;"), false);
   assert.ok(!rendered.includes("\nswarm: 1 working"));
   assert.equal(rendered.includes("(sub)"), false);
@@ -184,6 +187,7 @@ test("statusline skips non-tui modes, renders prioritized inline statuses, cache
     text.includes("... · swarm: 1 working · subagents: 3 running · background: 1 running"),
   );
   assert.equal(getEntriesSpy.mock.callCount(), 0);
+  assert.equal(getSessionNameSpy.mock.callCount(), 0);
 
   // Side-branch entries followed by navigateTree back to initialLeafId refresh stats via session_tree.
   setColumns(140);
@@ -207,8 +211,10 @@ test("statusline skips non-tui modes, renders prioritized inline statuses, cache
   assert.ok(getEntriesSpy.mock.callCount() >= 1);
 
   getEntriesSpy.mock.resetCalls();
+  getSessionNameSpy.mock.resetCalls();
   clear();
   capturedCtx.ui.setStatus("swarm", "swarm: 1 working");
   await waitForOutput((text) => text.includes("swarm: 1 working"));
   assert.equal(getEntriesSpy.mock.callCount(), 0);
+  assert.equal(getSessionNameSpy.mock.callCount(), 0);
 });

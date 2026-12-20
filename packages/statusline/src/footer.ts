@@ -314,7 +314,7 @@ export function renderStatuslineRows(
   let modelText = modelName;
   if (state.model?.reasoning) {
     const level = sanitizePlainText(state.thinkingLevel) || "off";
-    modelText = level === "off" ? `${modelName} • thinking off` : `${modelName} • ${level}`;
+    modelText = `${modelName} • ${level}`;
   }
   const providerName = state.model ? sanitizeIdentifier(state.model.provider) : "";
   if (state.availableProviderCount > 1 && providerName.trim()) {
@@ -363,7 +363,10 @@ export function renderStatuslineRows(
   return [pwdLine, statsLine];
 }
 
-type StatsSnapshot = Pick<StatuslineState, "usageTotals" | "latestCacheHitRate" | "contextUsage">;
+type StatsSnapshot = Pick<
+  StatuslineState,
+  "sessionName" | "usageTotals" | "latestCacheHitRate" | "contextUsage"
+>;
 
 interface CachedStats {
   sessionId: string;
@@ -399,8 +402,10 @@ export function createStatuslineFooter(
     ) {
       return cached.snapshot;
     }
+    const sessionName = ctx.sessionManager.getSessionName();
     const contextUsage = ctx.getContextUsage();
     const snapshot: StatsSnapshot = {
+      ...(sessionName !== undefined ? { sessionName } : {}),
       ...accumulateSessionStats(ctx.sessionManager.getEntries()),
       ...(contextUsage !== undefined ? { contextUsage } : {}),
     };
@@ -417,13 +422,11 @@ export function createStatuslineFooter(
       const stats = readStats();
       const model = ctx.model;
       const home = process.env.HOME || process.env.USERPROFILE;
-      const sessionName = ctx.sessionManager.getSessionName();
       return renderStatuslineRows(
         {
           cwd: ctx.sessionManager.getCwd(),
           ...(home !== undefined ? { home } : {}),
           branch: footerData.getGitBranch(),
-          ...(sessionName !== undefined ? { sessionName } : {}),
           extensionStatuses: footerData.getExtensionStatuses(),
           ...stats,
           autoCompactEnabled: pi.getSettings().compaction?.enabled !== false,
