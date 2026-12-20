@@ -272,11 +272,12 @@ export default function background(pi: ExtensionAPI) {
       `${DEFAULT_MAX_LINES} lines or ${DEFAULT_MAX_BYTES / 1024}KB (whichever is hit first). If truncated, full output ` +
       "is saved to a temp file.\n\n" +
       "With background: true (tui/rpc modes only), returns a job_id immediately while the command keeps running, " +
-      "then notifies automatically with the exit status and output tail on completion.",
+      "then notifies automatically with the exit status and a bounded output tail on completion (no temp file; redirect stdout/stderr to a file when you need live logs or full output).",
     ...(builtin.promptSnippet ? { promptSnippet: builtin.promptSnippet } : {}),
     promptGuidelines: [
       ...(builtin.promptGuidelines ?? []),
-      "In tui/rpc modes, pass background: true for long-running commands or servers; in print/json modes, run commands in the foreground with timeout. Do not poll background jobs or launch duplicate copies; continue other work or end your turn and wait for the completion notification. Background notifications include only a bounded output tail—redirect stdout/stderr to a file in the command when you need live server logs or full output.",
+      "In tui/rpc modes, use background: true for long-running commands or servers instead of blocking the turn or detaching with shell '&'. In print/json modes, run in the foreground with timeout.",
+      "While background jobs run, continue independent work or end your turn and wait for notification. Do not poll or launch duplicates.",
     ],
     parameters,
     ...(builtin.outputSchema
@@ -309,9 +310,7 @@ export default function background(pi: ExtensionAPI) {
 
       if (!backgroundAllowed(ctx)) {
         throw new Error(
-          `Background execution is unavailable in ${ctx.mode} mode: the session ` +
-            "ends when the turn ends, which would kill the job. Run the command in the " +
-            "foreground; use timeout to bound it.",
+          `Background execution is unavailable in ${ctx.mode} mode (requires tui or rpc); run the command in the foreground with timeout.`,
         );
       }
       signal?.throwIfAborted();
@@ -344,9 +343,9 @@ export default function background(pi: ExtensionAPI) {
     name: CANCEL_TOOL_NAME,
     label: CANCEL_TOOL_NAME,
     description:
-      "Stop a running background bash job owned by this session (tui/rpc modes only) and wait for cleanup. " +
-      "Does not emit a completion notification.",
-    promptSnippet: "Stop a running background bash job owned by this session",
+      "Stop a running background bash job (tui/rpc modes only) and return its captured output tail without emitting a completion notification.",
+    promptSnippet: "Stop a running background bash job",
+    promptGuidelines: ["Stop temporary background servers with bash_cancel when no longer needed."],
     parameters: cancelParameters,
     outputSchema: bashCancelOutputSchema,
     prepareLoadout: () =>
@@ -358,8 +357,7 @@ export default function background(pi: ExtensionAPI) {
     async execute(_toolCallId, { job_id }, signal, _onUpdate, ctx) {
       if (!backgroundAllowed(ctx)) {
         throw new Error(
-          `Background execution is unavailable in ${ctx.mode} mode: the session ` +
-            "ends when the turn ends, so no background jobs run.",
+          `Background execution is unavailable in ${ctx.mode} mode (requires tui or rpc).`,
         );
       }
       signal?.throwIfAborted();
