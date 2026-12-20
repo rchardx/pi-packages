@@ -92,7 +92,9 @@ confirms the stop without waking the model.
 - **Print and JSON modes have no background execution.** `background: true` and
   `bash_cancel` calls fail closed, while `prepareLoadout` hides top-level
   `bash_cancel` declarations without removing `bash_cancel` from the session's
-  selected tools (preserving selection if resumed in `tui` or `rpc`). Both
+  selected tools (preserving selection if resumed in `tui` or `rpc`), and
+  `bash` switches its `<rules>` guidance to foreground-only in `print`/`json`
+  sessions (including headless subagent and swarm worker processes). Both
   `bash` and `bash_cancel` carry `tui`/`rpc`-only backgrounding descriptions,
   including when surfaced through Codemode.
 - **Session end kills jobs.** Quit, `/reload`, `/new`, resume, and fork all emit
