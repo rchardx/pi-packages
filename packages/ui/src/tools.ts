@@ -65,21 +65,31 @@ function oneLineText(body: string, theme: Pick<Theme, "fg">, prefix = "", suffix
   const full = prefix + cleanBody + suffix;
   const ellipsis = theme.fg("dim", "…");
   const ending = INLINE_SGR_RESET + ellipsis;
-  return {
-    invalidate() {},
-    render(width: number): string[] {
-      if (width <= 0) return [""];
-      if (visibleWidth(full) <= width) return [full];
-      const budget = width - visibleWidth(ellipsis);
-      if (budget <= 0) return [ellipsis];
-      if (suffix) {
-        const available = budget - visibleWidth(prefix) - visibleWidth(suffix);
-        if (available > 0) {
-          const preview = sliceByColumn(cleanBody, 0, available, true);
-          if (visibleWidth(preview) > 0) return [prefix + preview + ending + suffix];
-        }
+  function clip(width: number): string {
+    if (width <= 0) return "";
+    if (visibleWidth(full) <= width) return full;
+    const budget = width - visibleWidth(ellipsis);
+    if (budget <= 0) return ellipsis;
+    if (suffix) {
+      const available = budget - visibleWidth(prefix) - visibleWidth(suffix);
+      if (available > 0) {
+        const preview = sliceByColumn(cleanBody, 0, available, true);
+        if (visibleWidth(preview) > 0) return prefix + preview + ending + suffix;
       }
-      return [sliceByColumn(full, 0, budget, true) + ending];
+    }
+    return sliceByColumn(full, 0, budget, true) + ending;
+  }
+
+  // The component owns immutable styled text. Pi asks every child for its lines
+  // on each repaint, so retain only the current viewport's row.
+  let row: { width: number; lines: string[] } | undefined;
+  return {
+    invalidate() {
+      row = undefined;
+    },
+    render(width) {
+      if (row?.width !== width) row = { width, lines: [clip(width)] };
+      return row.lines;
     },
   };
 }

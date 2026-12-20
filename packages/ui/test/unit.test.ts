@@ -555,11 +555,14 @@ describe("compact tool cards", () => {
     ] as const) {
       const renderer = resolveCompactToolRenderer(name, () => undefined);
       assert.ok(renderer?.renderCall);
-      assertClippedTitle(
-        renderer.renderCall(args, ansiTheme, { expanded: false, state: {} } as Parameters<
-          typeof renderer.renderCall
-        >[2]),
-      );
+      const header = renderer.renderCall(args, ansiTheme, {
+        expanded: false,
+        state: {},
+      } as Parameters<typeof renderer.renderCall>[2]);
+      const narrow = header.render(36);
+      assert.equal(header.render(36), narrow);
+      assertClippedTitle(header);
+      assert.deepEqual(header.render(36), narrow);
       const tool = card(name, args);
       assert.match(compact(tool, 1, 36), /…/u);
       const full = expanded(tool, 36).replaceAll("\n", "");
