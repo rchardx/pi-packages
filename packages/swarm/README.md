@@ -46,15 +46,15 @@ argument completion for `stop`, `all`, and live worker names):
 /swarm stop
 ```
 
-- `/swarm stop <worker>` (or `@<worker>`) terminates that worker's process group
-  and awaits process cleanup while keeping swarm mode active.
+- `/swarm stop <worker>` (or `@<worker>`) waits for that worker's managed
+  cancellation while keeping swarm mode active.
 - `/swarm stop` (or `/swarm stop all`) runs a non-reentrant swarm teardown:
   concurrent stop calls share the same shutdown, new `/swarm <prompt>` starts
-  and `swarm` tool calls are rejected until every live or already-stopping
-  worker process group has exited, the in-memory board and `swarm` status
-  indicator clear, `swarm` is deactivated, and standalone `subagent*` tools are
-  restored for subsequent turns (use `Esc` in TUI or host `abort` in RPC to
-  interrupt an in-flight coordinator response itself).
+  and `swarm` tool calls are rejected until managed cleanup finishes for all
+  live and already-stopping workers. Exiting clears the in-memory board and
+  status indicator, deactivates `swarm`, and restores standalone `subagent*`
+  tools for subsequent turns. Use `Esc` in TUI or host `abort` in RPC to
+  interrupt an in-flight coordinator response itself.
 
 ### Shared board and `@` target routing
 
@@ -161,8 +161,10 @@ declarations and direct tool or command execution fails closed.
 
 - Exiting Pi, starting `/new`, `/resume`, `/fork`, or `/reload`, running
   `/swarm stop [<worker>|all]`, or calling `swarm({ action: "kill", name })`
-  terminates the targeted worker process group (`SIGTERM`, escalating to
-  `SIGKILL` after `2s`).
+  requests termination of the targeted worker process group (`SIGTERM`,
+  escalating to `SIGKILL` after `2s`). The subagent runner bounds its
+  post-kill checks, so cleanup can finish while the OS still reports a
+  descendant in the group.
 - Per-cycle execution deadlines run only while a worker is actively `working`,
   not while idle in `waiting`, and per-cycle turn budgets reset on each wakeup.
 

@@ -342,7 +342,8 @@ test("non-reentrant shutdown shares one close result, blocks new starts until wo
     {
       name: "bash",
       args: {
-        command: "trap '' TERM; echo $$ > child.pid.tmp && mv child.pid.tmp child.pid; sleep 60",
+        // Pi launches the tool shell separately; its parent is the managed worker.
+        command: 'echo "$PPID" > worker.pid.tmp && mv worker.pid.tmp worker.pid; sleep 60',
       },
     },
   ]);
@@ -363,7 +364,7 @@ test("non-reentrant shutdown shares one close result, blocks new starts until wo
   ];
   for (const [args, pattern] of invalid) await assert.rejects(execute(session, args), pattern);
 
-  const sleeper = { action: "add", name: "sleeper", brief: "Hold SIGTERM until SIGKILL." } as const;
+  const sleeper = { action: "add", name: "sleeper", brief: "Run a long bash task." } as const;
   await assert.rejects(execute(session, sleeper, AbortSignal.abort()), /abort|cancel/iu);
   await execute(session, sleeper);
   await assert.rejects(
@@ -371,29 +372,30 @@ test("non-reentrant shutdown shares one close result, blocks new starts until wo
     /At most 1 child agents may run in this session/u,
   );
 
-  const pidFile = join(dir, "child.pid");
-  await waitFor(() => existsSync(pidFile), "worker shell PID");
-  const pid = Number(await readFile(pidFile, "utf8"));
-  assert.ok(isPidAlive(pid));
+  async function workerPid() {
+    const pidFile = join(dir, "worker.pid");
+    await waitFor(() => existsSync(pidFile), "managed worker PID");
+    const pid = Number(await readFile(pidFile, "utf8"));
+    await rm(pidFile);
+    assert.ok(isPidAlive(pid));
+    return pid;
+  }
+  const pid = await workerPid();
 
   // Model-side kill("all") reaps workers while keeping swarm mode active (`swarm: idle`).
   await execute(session, { action: "kill", name: "all" });
-  await waitFor(() => !isPidAlive(pid), "worker shell exit after kill all");
+  assert.ok(!isPidAlive(pid));
   assert.equal(statuses.get("swarm"), "swarm: idle");
   await session.prompt("/swarm");
   assert.match(notices.at(-1) ?? "", /Workers: none active\./u);
 
-  // Spawn another SIGTERM-ignoring worker (~2s grace window) to exercise concurrent teardown.
-  await rm(pidFile, { force: true });
   await execute(session, sleeper);
-  await waitFor(() => existsSync(pidFile), "restarted worker shell PID");
-  const secondPid = Number(await readFile(pidFile, "utf8"));
-  assert.ok(isPidAlive(secondPid));
+  const secondPid = await workerPid();
 
   notices.length = 0;
   const firstStop = session.prompt("/swarm stop");
   const secondStop = session.prompt("/swarm stop all");
-  // While teardown is still awaiting SIGKILL escalation, starts and tool calls are blocked.
+  // Starts and tool calls are blocked while the concurrent stops await worker cleanup.
   await session.prompt("/swarm Premature restart during teardown");
   await assert.rejects(execute(session, { action: "status" }), /Swarm mode is not active/u);
   await Promise.all([firstStop, secondStop]);
