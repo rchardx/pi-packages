@@ -679,7 +679,7 @@ export default function subagents(pi: ExtensionAPI) {
     prepareLoadout: prepareRootLoadout("subagent_wait"),
     promptSnippet: "Wait for a subagent message or completion",
     description:
-      "Wait without polling for a subagent message or completion notification. Queued updates count; returns immediately if no targeted subagents are running.",
+      "Wait without polling for a subagent message or completion notification. Queued updates count; returns immediately if no targeted subagents are running or stopping.",
     parameters: Type.Object({
       timeoutSeconds: waitTimeoutParameter(MAX_ROOT_WAIT_SECONDS),
       all: Type.Optional(
