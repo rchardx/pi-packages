@@ -329,6 +329,17 @@ test("DeepSeek, Exa, and Parallel expose active-provider descriptions and schema
         });
   });
 
+  // Live routing changes before the registered DeepSeek schema refreshes.
+  const args = { query: "API", need_content: false };
+  const registered = session.getToolDefinition("web_search");
+  assert.ok(registered && Check(registered.parameters, args));
+  await writeFile(join(directory, "web-access.json"), configFor("parallel"));
+  await assert.rejects(
+    executeTool("web_search", "before-reload", args),
+    /Parallel Search .*does not support need_content/u,
+  );
+  assert.deepEqual(seenUrls, []);
+
   for (const spec of [
     {
       provider: "deepseek" as const,

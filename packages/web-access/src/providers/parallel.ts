@@ -225,7 +225,7 @@ export async function searchParallel(
     } else {
       mode = options.mode ?? DEFAULT_PARALLEL_SEARCH_MODE;
     }
-    if (args.need_content) {
+    if (args.need_content !== undefined) {
       throw new Error(
         "Parallel Search returns Markdown excerpts by default and does not support need_content; omit need_content (or use web_fetch for full page content).",
       );

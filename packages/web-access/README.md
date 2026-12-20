@@ -86,7 +86,7 @@ explicitly before reading credentials.
 | Search query length | Non-blank | `1`–`200` Unicode chars (trimmed) | `1`–`128` Unicode chars (supports search operators) |
 | Search `count` | `1`–`50` (default `10`) | `1`–`20` (default `10`) | `1`–`50` (default `10`) |
 | Search filters (`include_domains`, `exclude_domains`, `after_date`) | Domains and domain/path prefixes; `YYYY-MM-DD` | Domains, domain/path prefixes, and bare extensions (`.edu`); `turbo` rejects path prefixes; `YYYY-MM-DD` | Unsupported |
-| Search `need_content` | `false`: highlights; `true`: full text | Unsupported (`true` rejected; use `web_fetch`) | Supported (`false`: summaries/snippets; `true`: page content) |
+| Search `need_content` | `false`: highlights; `true`: full text | Unsupported (omit even if `false`; use `web_fetch` for full text) | Supported (`false`: summaries/snippets; `true`: page content) |
 | Fetch `objective` (`1`–`1,000` chars) | Supported (highlights) | Supported (excerpts) | Unsupported |
 | Fetch URL limit (normalized) | `2,048` chars | `8,192` chars | `8,192` chars |
 
