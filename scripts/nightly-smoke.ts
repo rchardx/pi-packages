@@ -211,7 +211,7 @@ async function verifyInstalled(
   console.log(
     `Installed smoke passed with Pi ${VERSION} on Node ${process.version}: ${extensionSources.length} package extensions and ${skillCount} skill(s) discovered/loaded; ` +
       "foreground bash; ask/background/subagent/swarm mode guards; empty subagent cancellation; " +
-      "web search/fetch consent guards; RPC swarm worker and board delivery with a loopback model. Statusline loading only.",
+      "web search/fetch consent guards; RPC swarm worker and board delivery with a loopback model. UI loading only.",
   );
 }
 

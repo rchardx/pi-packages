@@ -1,15 +1,32 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { before, test } from "node:test";
 import { stripVTControlCharacters } from "node:util";
-import type {
-  ContextUsage,
-  ExtensionAPI,
-  ExtensionContext,
-  ReadonlyFooterDataProvider,
-  SessionEntry,
-  Theme,
+import {
+  type ContextUsage,
+  type ExtensionAPI,
+  type ExtensionContext,
+  initTheme,
+  type ReadonlyFooterDataProvider,
+  type SessionEntry,
+  type Theme,
+  ToolExecutionComponent,
+  type ToolRenderers,
 } from "@earendil-works/pi-coding-agent";
-import { CURSOR_MARKER, type TUI } from "@earendil-works/pi-tui";
+import {
+  CURSOR_MARKER,
+  KeybindingsManager,
+  setKeybindings,
+  type Terminal,
+  Text,
+  type TUI,
+  TUI_KEYBINDINGS,
+  TuiMainScreen,
+} from "@earendil-works/pi-tui";
+import {
+  ansiTheme,
+  assertCardLines,
+  assertClippedTitle,
+} from "../../../scripts/card-assertions.ts";
 import {
   accumulateSessionStats,
   createStatuslineFooter,
@@ -22,10 +39,49 @@ import {
   sanitizePlainText,
   sanitizeStatusText,
 } from "../src/footer.ts";
+import {
+  countDiffLines,
+  createCompactToolRenderers,
+  resolveCompactToolRenderer,
+  sanitizeToolText,
+  singleLine,
+} from "../src/tools.ts";
 
 const ESC = "\u001b";
 const plainTheme = { fg: (_token: string, text: string) => text };
 const taggedTheme = { fg: (token: string, text: string) => `<${token}>${text}</${token}>` };
+
+const defaultBindings = new KeybindingsManager({
+  ...TUI_KEYBINDINGS,
+  "app.tools.expand": { defaultKeys: "ctrl+o" },
+});
+
+function createStubTui(): TuiMainScreen {
+  const terminal: Terminal = {
+    columns: 100,
+    rows: 24,
+    kittyProtocolActive: false,
+    start() {},
+    stop() {},
+    write() {},
+    moveBy() {},
+    hideCursor() {},
+    showCursor() {},
+    clearLine() {},
+    clearFromCursor() {},
+    clearScreen() {},
+    setTitle() {},
+    setProgress() {},
+    setProgramStatus() {},
+    async drainInput() {},
+  };
+  return new TuiMainScreen(terminal);
+}
+
+before(() => {
+  initTheme("dark");
+  setKeybindings(defaultBindings);
+});
 
 function baseState(overrides: Partial<StatuslineState> = {}): StatuslineState {
   return {
@@ -136,16 +192,20 @@ test("renderStatuslineRows sanitizes untrusted fields, preserves narrow statuses
   assert.deepEqual(
     renderStatuslineRows(
       baseState({
-        cwd: "/tmp/Project  A",
-        branch: "\u3000main",
-        model: { id: "Acme  XL", provider: "acme", reasoning: false, contextWindow: 128_000 },
-        availableProviderCount: 1,
+        cwd: "/home/dev/My  Project",
+        branch: "team  branch",
+        model: {
+          id: "custom  model",
+          provider: "local  proxy",
+          reasoning: false,
+          contextWindow: 128_000,
+        },
         usageTotals: idleUsage,
       }),
       120,
       plainTheme,
     ),
-    ["/tmp/Project  A (\u3000main)", "Acme  XL · 9.9%/1.0M (auto)"],
+    ["~/My  Project (team  branch)", "custom  model (local  proxy) · 9.9%/1.0M (auto)"],
   );
   assert.equal(
     renderStatuslineRows(
@@ -210,8 +270,8 @@ test("renderStatuslineRows sanitizes untrusted fields, preserves narrow statuses
   );
 
   const deepState = baseState({
-    cwd: "/home/dev/projects/pi-packages/packages/statusline",
-    branch: "feat/narrow-statusline",
+    cwd: "/home/dev/projects/pi-packages/packages/ui",
+    branch: "feat/narrow-ui",
     sessionName: "ui polish",
     extensionStatuses: new Map([
       ["subagents", "subagents: 2 running"],
@@ -400,4 +460,230 @@ test("accumulateSessionStats and createStatuslineFooter cache stats in O(1) per 
   assert.equal(renders, 1);
   footer.dispose();
   assert.equal(unsubscribed, true);
+});
+
+test("resolveCompactToolRenderer preserves compact suite tools and collapses built-in, codemode, and MCP tool calls by default", (t) => {
+  const customExpand = new KeybindingsManager(
+    { ...TUI_KEYBINDINGS, "app.tools.expand": { defaultKeys: "ctrl+o" } },
+    { "app.tools.expand": "ctrl+g" },
+  );
+  setKeybindings(customExpand);
+  t.after(() => setKeybindings(defaultBindings));
+
+  assert.equal(sanitizeToolText(`ok${ESC}[2J${CURSOR_MARKER}\u0000\u0007\r\nnext`), "ok\nnext");
+  assert.equal(singleLine("hello\n  world\t!", 10), "hello wor…");
+  assert.deepEqual(countDiffLines("--- a\n+++ b\n-1 old\n+1 new\n+2 added"), {
+    added: 2,
+    removed: 1,
+  });
+
+  // Suite tools and custom extension tools with own renderers pass through untouched.
+  const customRenderer: ToolRenderers = {
+    renderCall: () => new Text("custom-call", 0, 0),
+    renderResult: () => new Text("custom-result", 0, 0),
+  };
+  for (const name of ["ask", "subagent", "swarm", "web_search", "bash_cancel", "my_custom_tool"]) {
+    assert.equal(
+      resolveCompactToolRenderer(name, () => customRenderer),
+      customRenderer,
+    );
+  }
+  // Built-ins, codemode, MCP tools, and tools without custom renderers use compact renderers.
+  for (const name of ["edit", "write", "bash", "codemode", "mcp__docs__search", "unregistered"]) {
+    const resolved = resolveCompactToolRenderer(name, () =>
+      name === "unregistered" ? undefined : customRenderer,
+    );
+    assert.ok(resolved && resolved !== customRenderer);
+    assert.equal(resolved.renderShell, "default");
+  }
+
+  const ui = createStubTui();
+  t.after(() => ui.stop());
+  const makeCard = (toolName: string, args: unknown) =>
+    new ToolExecutionComponent(
+      toolName,
+      `call-${toolName}`,
+      args,
+      { outputPad: 0, showImages: false },
+      createCompactToolRenderers(toolName),
+      ui,
+      "/home/dev/repo",
+    );
+  const cardLines = (card: ToolExecutionComponent, expanded = false, width = 120) => {
+    card.setExpanded(expanded);
+    return card
+      .render(width)
+      .map((line) => stripVTControlCharacters(line).trimEnd())
+      .slice(2, -1);
+  };
+
+  for (const toolName of ["edit", "write", "read", "bash", "codemode", "grep", "find", "ls"]) {
+    const renderers = createCompactToolRenderers(toolName);
+    assert.ok(renderers.renderCall);
+    assertClippedTitle(
+      renderers.renderCall(
+        { path: "src/app.ts", command: "npm test", code: "return 1;", pattern: "foo" },
+        ansiTheme,
+        { cwd: "/home/dev/repo", expanded: false } as Parameters<typeof renderers.renderCall>[2],
+      ),
+    );
+  }
+
+  // 1. edit: collapsed single-row header + diff stats; expanded renders full diff via renderDiff.
+  const editCard = makeCard("edit", {
+    path: "src/index.ts",
+    edits: [
+      { oldText: "const a = 1;", newText: "const a = 2;" },
+      { oldText: "let b = 3;", newText: "const b = 3;\nconst c = 4;" },
+    ],
+  });
+  assert.deepEqual(cardLines(editCard, false), ["edit src/index.ts (2 edits)"]);
+  editCard.updateResult({
+    content: [{ type: "text", text: "Successfully replaced 2 block(s) in src/index.ts." }],
+    details: {
+      diff: " 1 import x from 'x';\n-2 const a = 1;\n+2 const a = 2;\n-3 let b = 3;\n+3 const b = 3;\n+4 const c = 4;",
+      firstChangedLine: 2,
+    },
+    isError: false,
+    durationMs: 420,
+  });
+  assert.deepEqual(cardLines(editCard, false), [
+    "edit src/index.ts (2 edits)",
+    "+3 / -2 · 0.4s · ctrl+g to expand",
+  ]);
+  const expandedEdit = cardLines(editCard, true);
+  assert.equal(expandedEdit[0], "edit src/index.ts (2 edits)");
+  assert.equal(expandedEdit[1], "+3 / -2 · 0.4s · ctrl+g to collapse");
+  assert.ok(expandedEdit.some((line) => line.includes("-2 const a = 1;")));
+  assert.ok(expandedEdit.some((line) => line.includes("+4 const c = 4;")));
+
+  // 2. write: collapsed hides file content; expanded shows highlighted source.
+  const writeCard = makeCard("write", {
+    path: "src/hello.ts",
+    content: "export const x = 1;\nexport const y = 2;\n",
+  });
+  assert.deepEqual(cardLines(writeCard, false), ["write src/hello.ts (2 lines)"]);
+  writeCard.updateResult({
+    content: [{ type: "text", text: "Successfully wrote to src/hello.ts" }],
+    isError: false,
+    durationMs: 110,
+  });
+  assert.deepEqual(cardLines(writeCard, false), [
+    "write src/hello.ts (2 lines)",
+    "Written · 0.1s · ctrl+g to expand",
+  ]);
+  const expandedWrite = cardLines(writeCard, true);
+  assert.ok(expandedWrite.some((line) => line.includes("export const x = 1;")));
+  assert.ok(expandedWrite.includes("Written · 0.1s · ctrl+g to collapse"));
+
+  // 3. bash: collapsed hides stdout preview, handles background job start, and expands full output.
+  const bashCard = makeCard("bash", { command: "echo one\necho two", timeout: 10 });
+  assert.deepEqual(cardLines(bashCard, false), ["$ echo one ⏎ echo two (timeout 10s)"]);
+  bashCard.updateResult({ content: [{ type: "text", text: "one\n" }], isError: false }, true);
+  assert.deepEqual(cardLines(bashCard, false), [
+    "$ echo one ⏎ echo two (timeout 10s)",
+    "Running (1 line) · ctrl+g to expand",
+  ]);
+  bashCard.updateResult({
+    content: [{ type: "text", text: "one\ntwo\nthree\n" }],
+    isError: false,
+    durationMs: 1500,
+  });
+  assert.deepEqual(cardLines(bashCard, false), [
+    "$ echo one ⏎ echo two (timeout 10s)",
+    "3 lines · 1.5s · ctrl+g to expand",
+  ]);
+  assert.deepEqual(cardLines(bashCard, true), [
+    "$ echo one",
+    "echo two (timeout 10s)",
+    "3 lines · 1.5s · ctrl+g to collapse",
+    "",
+    "one",
+    "two",
+    "three",
+  ]);
+
+  const bgBashCard = makeCard("bash", { command: "npm run dev", background: true });
+  bgBashCard.updateResult({
+    content: [{ type: "text", text: "Background job bg_1234abcd started." }],
+    details: { jobId: "bg_1234abcd" },
+    isError: false,
+    durationMs: 50,
+  });
+  assert.deepEqual(cardLines(bgBashCard, false), [
+    "$ npm run dev",
+    "Started background job bg_1234abcd · 0.1s",
+  ]);
+
+  // 4. codemode: collapsed hides script and nested calls; expanded shows script, calls, and output.
+  const codeCard = makeCard("codemode", {
+    code: "// @options: {\"timeout_ms\": 5000}\nconst out = await tools.read({ path: 'a.ts' });\nreturn out;",
+  });
+  assert.deepEqual(cardLines(codeCard, false), [
+    "codemode  const out = await tools.read({ path: 'a.ts' }); (3 lines)",
+  ]);
+  codeCard.updateResult({
+    content: [
+      { type: "text", text: "Script completed\nWall time 0.2 seconds\nOutput:\n" },
+      { type: "text", text: "line 1\nline 2" },
+    ],
+    details: {
+      calls: [{ name: "read", args: '{"path":"a.ts"}', status: "ok", durationMs: 18 }],
+    },
+    isError: false,
+    durationMs: 210,
+  });
+  assert.deepEqual(cardLines(codeCard, false), [
+    "codemode  const out = await tools.read({ path: 'a.ts' }); (3 lines)",
+    "1 call · 2 output lines · 0.2s · ctrl+g to expand",
+  ]);
+  const expandedCode = cardLines(codeCard, true);
+  assert.ok(expandedCode.some((line) => line.includes("await tools.read")));
+  assert.ok(expandedCode.some((line) => line.includes('✓ read {"path":"a.ts"} 18ms')));
+  assert.ok(expandedCode.includes("line 2"));
+
+  // 5. MCP / generic tool & multi-line errors: collapsed keeps single-line error preview; sanitizes controls.
+  const mcpCard = makeCard("mcp__docs__search", {
+    query: `pi${ESC}[2J\u0007 extensions`,
+    limit: 5,
+  });
+  assert.deepEqual(cardLines(mcpCard, false), ['docs/search  query="pi extensions" limit=5']);
+  mcpCard.updateResult({
+    content: [{ type: "text", text: `Connection refused${ESC}]52;c;YQ==\u0007\nRetry in 5s` }],
+    isError: true,
+    durationMs: 800,
+  });
+  assert.deepEqual(cardLines(mcpCard, false), [
+    'docs/search  query="pi extensions" limit=5',
+    "Connection refused · +1 lines · 0.8s · ctrl+g to expand",
+  ]);
+  assert.deepEqual(cardLines(mcpCard, true), [
+    "docs/search",
+    "  query: pi extensions",
+    "  limit: 5",
+    "Error · 0.8s · ctrl+g to collapse",
+    "",
+    "Connection refused",
+    "Retry in 5s",
+  ]);
+
+  // Verify width bounds, background SGR preservation, and control stripping across dark/light themes and narrow widths.
+  for (const themeName of ["dark", "light"] as const) {
+    initTheme(themeName);
+    for (const expanded of [false, true]) {
+      for (const width of [20, 40, 80]) {
+        for (const card of [editCard, writeCard, bashCard, bgBashCard, codeCard, mcpCard]) {
+          card.invalidate();
+          card.setExpanded(expanded);
+          const rendered = card.render(width);
+          assertCardLines(rendered, width);
+          const joined = rendered.join("\n");
+          for (const forbidden of [`${ESC}[2J`, `${ESC}]52;`, CURSOR_MARKER, "\u0000", "\u0007"]) {
+            assert.ok(!joined.includes(forbidden));
+          }
+        }
+      }
+    }
+  }
+  initTheme("dark");
 });

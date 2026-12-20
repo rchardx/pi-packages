@@ -18,9 +18,9 @@ body:
         - ask
         - background
         - skills
-        - statusline
         - subagents
         - swarm
+        - ui
         - web-access
         - New package proposal
         - Repository / CI / Docs

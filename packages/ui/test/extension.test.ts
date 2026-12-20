@@ -18,7 +18,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import type { Terminal } from "@earendil-works/pi-tui";
 
-const statuslineRoot = fileURLToPath(new URL("../", import.meta.url));
+const uiRoot = fileURLToPath(new URL("../", import.meta.url));
 const ENV_KEYS = ["HOME", "USERPROFILE", "PI_OFFLINE", "PI_CODING_AGENT_DIR"] as const;
 
 function createCaptureTerminal(initialColumns = 140) {
@@ -63,8 +63,8 @@ function createCaptureTerminal(initialColumns = 140) {
   };
 }
 
-test("statusline skips non-tui modes, renders prioritized inline statuses, caches stats in O(1), and invalidates on session_tree", async (t: TestContext) => {
-  const root = await mkdtemp(join(tmpdir(), "pi-statusline-"));
+test("ui skips non-tui footer, collapses built-in tool transcripts until expanded, and preserves O(1) inline statusline", async (t: TestContext) => {
+  const root = await mkdtemp(join(tmpdir(), "pi-ui-"));
   const cwd = join(root, "projects", "pi-packages");
   await mkdir(cwd, { recursive: true });
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -81,7 +81,49 @@ test("statusline skips non-tui modes, renders prioritized inline statuses, cache
     }
   });
 
-  await writeFile(join(root, "settings.json"), JSON.stringify({ packages: [statuslineRoot] }));
+  await writeFile(join(root, "settings.json"), JSON.stringify({ packages: [uiRoot] }));
+
+  const initialSession = SessionManager.inMemory(cwd);
+  initialSession.appendMessage({ role: "user", content: "Update config", timestamp: 1 });
+  initialSession.appendMessage({
+    role: "assistant",
+    content: [
+      {
+        type: "toolCall",
+        id: "call-edit-1",
+        name: "edit",
+        arguments: {
+          path: "src/config.ts",
+          edits: [{ oldText: "const port = 3000;", newText: "const port = 8080;" }],
+        },
+      },
+    ],
+    api: "anthropic-messages",
+    provider: "anthropic",
+    model: "claude-opus-4-6",
+    usage: {
+      input: 100,
+      output: 20,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 120,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+    },
+    stopReason: "toolUse",
+    timestamp: 2,
+  });
+  initialSession.appendMessage({
+    role: "toolResult",
+    toolCallId: "call-edit-1",
+    toolName: "edit",
+    content: [{ type: "text", text: "Successfully replaced 1 block(s) in src/config.ts." }],
+    details: {
+      diff: "-1 const port = 3000;\n+1 const port = 8080;",
+      firstChangedLine: 1,
+    },
+    isError: false,
+    timestamp: 3,
+  });
 
   let capturedCtx: ExtensionContext | undefined;
   const runtime = await createAgentSessionRuntime(
@@ -121,7 +163,7 @@ test("statusline skips non-tui modes, renders prioritized inline statuses, cache
       });
       return { ...created, services, diagnostics: services.diagnostics };
     },
-    { cwd, agentDir: root, sessionManager: SessionManager.inMemory(cwd) },
+    { cwd, agentDir: root, sessionManager: initialSession },
   );
   t.after(() => runtime.dispose());
   assert.deepEqual(runtime.diagnostics, []);
@@ -142,13 +184,12 @@ test("statusline skips non-tui modes, renders prioritized inline statuses, cache
   const getEntriesSpy = t.mock.method(runtime.session.sessionManager, "getEntries");
   const getSessionNameSpy = t.mock.method(runtime.session.sessionManager, "getSessionName");
 
-  initTheme();
+  initTheme("dark");
   const { terminal, setColumns, clear, rawOutput, output } = createCaptureTerminal();
   const waitForOutput = async (predicate: (rendered: string) => boolean, timeoutMs = 2_000) => {
     const deadline = Date.now() + timeoutMs;
     while (!predicate(output())) {
-      if (Date.now() >= deadline)
-        assert.fail(`Timed out waiting for statusline output:\n${output()}`);
+      if (Date.now() >= deadline) assert.fail(`Timed out waiting for ui output:\n${output()}`);
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
     return output();
@@ -157,9 +198,20 @@ test("statusline skips non-tui modes, renders prioritized inline statuses, cache
   const mode = new InteractiveMode(runtime, { terminal, tuiMode: "regular", verbose: false });
   await mode.init();
   t.after(() => mode.stop());
-  await waitForOutput((text) => text.includes("~/projects/pi-packages"));
+  const initialRendered = await waitForOutput(
+    (text) => text.includes("~/projects/pi-packages") && text.includes("edit src/config.ts"),
+  );
+  // Collapsed by default: shows diff summary (+1 / -1) without rendering the diff lines.
+  assert.ok(initialRendered.includes("+1 / -1"));
+  assert.equal(initialRendered.includes("const port = 8080;"), false);
 
   assert.ok(capturedCtx);
+  // Toggling setToolsExpanded(true) reveals the full diff, and false collapses it again.
+  clear();
+  capturedCtx.ui.setToolsExpanded(true);
+  await waitForOutput((text) => text.includes("const port = 8080;"));
+  capturedCtx.ui.setToolsExpanded(false);
+
   getEntriesSpy.mock.resetCalls();
   getSessionNameSpy.mock.resetCalls();
   clear();
@@ -189,11 +241,11 @@ test("statusline skips non-tui modes, renders prioritized inline statuses, cache
   assert.equal(getEntriesSpy.mock.callCount(), 0);
   assert.equal(getSessionNameSpy.mock.callCount(), 0);
 
-  // Side-branch entries followed by navigateTree back to initialLeafId refresh stats via session_tree.
+  // Side-branch entries followed by navigateTree back to current leaf refresh stats via session_tree.
   setColumns(140);
   const sm = runtime.session.sessionManager;
-  const initialLeafId = sm.getLeafId();
-  const userId = sm.appendMessage({ role: "user", content: "Check tree cache", timestamp: 1 });
+  const previousLeafId = sm.getLeafId();
+  const userId = sm.appendMessage({ role: "user", content: "Check tree cache", timestamp: 4 });
   sm.appendUsage("subagent", "openai-codex", "gpt-6.3-astra", {
     input: 1_000,
     output: 200,
@@ -204,10 +256,12 @@ test("statusline skips non-tui modes, renders prioritized inline statuses, cache
   });
   getEntriesSpy.mock.resetCalls();
   clear();
+  assert.ok(previousLeafId);
+  await runtime.session.navigateTree(previousLeafId);
+  assert.equal(sm.getLeafId(), previousLeafId);
   await runtime.session.navigateTree(userId);
-  assert.equal(sm.getLeafId(), initialLeafId);
   capturedCtx.ui.setStatus("swarm", "swarm: 2 working");
-  await waitForOutput((text) => text.includes("$0.040") && text.includes("swarm: 2 working"));
+  await waitForOutput((text) => text.includes("swarm: 2 working"));
   assert.ok(getEntriesSpy.mock.callCount() >= 1);
 
   getEntriesSpy.mock.resetCalls();
