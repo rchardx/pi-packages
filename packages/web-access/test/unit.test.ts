@@ -689,7 +689,7 @@ test("TUI call/result cards render normalized fetch URLs, wrap expanded headings
   setKeybindings(
     new KeybindingsManager(
       { ...TUI_KEYBINDINGS, "app.tools.expand": { defaultKeys: "ctrl+o" } },
-      { "app.tools.expand": "alt+o" },
+      { "app.tools.expand": "ctrl+g" },
     ),
   );
 
@@ -762,7 +762,7 @@ test("TUI call/result cards render normalized fetch URLs, wrap expanded headings
   assert.deepEqual(lines(fetchCard), [
     `web_fetch  ${url}#ignored-fragment`,
     longTitle,
-    "DeepSeek · 2.4s · alt+o to expand",
+    "DeepSeek · 2.4s · ctrl+g to expand",
   ]);
   const hint = keyHint("app.tools.expand", "to expand");
   const metadata = fetchCard.render(100).join("");
@@ -775,7 +775,7 @@ test("TUI call/result cards render normalized fetch URLs, wrap expanded headings
   assert.deepEqual(wideExpandedFetch.slice(0, 4), [
     `web_fetch  ${url}#ignored-fragment`,
     longTitle,
-    "DeepSeek · 2.4s · alt+o to collapse",
+    "DeepSeek · 2.4s · ctrl+g to collapse",
     url,
   ]);
   assert.match(wideExpandedFetch.join("\n"), /Body heading[\s\S]*A bold paragraph\./u);
@@ -834,7 +834,7 @@ test("TUI call/result cards render normalized fetch URLs, wrap expanded headings
   assert.deepEqual(lines(focusedCard), [
     `web_fetch  ${url}  authentication headers`,
     "Parallel auth",
-    "Parallel · excerpts · 0.4s · alt+o to expand",
+    "Parallel · excerpts · 0.4s · ctrl+g to expand",
   ]);
   assert.match(
     text(focusedCard, true),
@@ -873,7 +873,7 @@ test("TUI call/result cards render normalized fetch URLs, wrap expanded headings
   searchCard.updateResult({ ...exaSearched, isError: false, durationMs: 1400 });
   assert.deepEqual(lines(searchCard), [
     "web_search  release notes  nodejs.org, github.com +1 · -nodejs.org/dist · ≥2025-01-01",
-    "Exa · deep-lite · 1 result · 1.4s · alt+o to expand",
+    "Exa · deep-lite · 1 result · 1.4s · ctrl+g to expand",
   ]);
   assert.match(
     text(searchCard, true),
@@ -1003,7 +1003,7 @@ test("TUI call/result cards render normalized fetch URLs, wrap expanded headings
     content: [{ type: "text", text: `${"Legacy\n".repeat(12)}Last line` }],
     isError: false,
   });
-  assert.match(text(legacyCard, false), /alt\+o to expand/u);
+  assert.match(text(legacyCard, false), /ctrl\+g to expand/u);
   assert.doesNotMatch(text(legacyCard, false), /Last line/u);
   assert.match(text(legacyCard, true), /Last line/u);
 });

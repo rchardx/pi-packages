@@ -587,7 +587,7 @@ test("TUI component honors width bounds and remapped, conflicting, or disabled k
 test("renderAskCall and renderAskResult format headers, summaries, expand hints, and sanitized errors", (t) => {
   const customExpand = new KeybindingsManager(
     { ...TUI_KEYBINDINGS, "app.tools.expand": { defaultKeys: "ctrl+o" } },
-    { "app.tools.expand": "alt+o" },
+    { "app.tools.expand": "ctrl+g" },
   );
   setKeybindings(customExpand);
   t.after(() => setKeybindings(defaultBindings));
@@ -637,11 +637,11 @@ test("renderAskCall and renderAskResult format headers, summaries, expand hints,
   });
   assert.deepEqual(cardLines(single), [
     "ask  Which auth flow?",
-    "Answered: Device code · 1.8s · alt+o to expand",
+    "Answered: Device code · 1.8s · ctrl+g to expand",
   ]);
   assert.deepEqual(cardLines(single, true), [
     "ask  Which auth flow?",
-    "Answered 1 question · 1.8s · alt+o to collapse",
+    "Answered 1 question · 1.8s · ctrl+g to collapse",
     "",
     "Auth — Which auth flow?",
     "  → Device code",
@@ -667,15 +667,15 @@ test("renderAskCall and renderAskResult format headers, summaries, expand hints,
   });
   assert.deepEqual(cardLines(single, false, 120), [
     "ask  Which auth flow?",
-    `Answered: ${customAnswer} · 33.4s · alt+o to expand`,
+    `Answered: ${customAnswer} · 33.4s · ctrl+g to expand`,
   ]);
   const clippedLine = cardLines(single, false, 60)[1] ?? "";
-  assert.match(clippedLine, /^Answered: 你的按需生成.*… · 33\.4s · alt\+o to expand$/u);
+  assert.match(clippedLine, /^Answered: 你的按需生成.*… · 33\.4s · ctrl\+g to expand$/u);
   const hint = keyHint("app.tools.expand", "to expand");
   const styled = single.render(60).join("");
   assert.ok(styled.includes(activeTheme.fg("dim", " · ") + hint));
   // Keep metadata only if the first wide character fits.
-  const shortest = "Answered: 你… · 33.4s · alt+o to expand";
+  const shortest = "Answered: 你… · 33.4s · ctrl+g to expand";
   const width = visibleWidth(shortest);
   assert.match(cardLines(single, false, width - 1)[1] ?? "", /^Answered: 你的.*…$/u);
   assert.equal(cardLines(single, false, width)[1], shortest);
@@ -706,7 +706,7 @@ test("renderAskCall and renderAskResult format headers, summaries, expand hints,
   });
   assert.deepEqual(cardLines(multi), [
     "ask (2 questions)  Auth · scopes",
-    "Answered 2 questions · 3.2s · alt+o to expand",
+    "Answered 2 questions · 3.2s · ctrl+g to expand",
   ]);
 
   const payload = "check\x1b[2J\x1b]52;c;YQ==\x07\x00\x07中文问题";
