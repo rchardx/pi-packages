@@ -163,7 +163,7 @@ Children run headless, where messages steer directly into their active run.
   asynchronously without blocking on slower pending namespaces (connection
   failures surface on tool calls, not launch). See
   [Pi's MCP documentation](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/mcp.md).
-- **Usage attribution and privacy:** assistant response usage and
+- **Usage attribution and privacy:** assistant and compaction usage plus
   model-attributed child `UsageEntry` records stream over IPC into
   `pi.appendUsage({ kind: "subagent", note })` (preserving usage forwarded
   before failures or cancellation). No hosted fallback is used, tasks are piped

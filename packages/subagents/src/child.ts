@@ -297,12 +297,10 @@ export default async function child(pi: ExtensionAPI) {
     if (entries.length < scannedEntryCount) scannedEntryCount = 0;
     for (let i = scannedEntryCount; i < entries.length; i++) {
       const entry = entries[i];
-      if (entry?.type !== "usage") continue;
-      if (entry.provider && entry.model && hasNonZeroUsage(entry.usage)) {
-        send({
-          type: "usage",
-          usage: { provider: entry.provider, model: entry.model, usage: entry.usage },
-        });
+      if (entry?.type !== "usage" && entry?.type !== "compaction") continue;
+      const { provider, model } = entry.type === "usage" ? entry : config;
+      if (provider && model && entry.usage && hasNonZeroUsage(entry.usage)) {
+        send({ type: "usage", usage: { provider, model, usage: entry.usage } });
       }
     }
     scannedEntryCount = entries.length;

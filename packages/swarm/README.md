@@ -124,7 +124,7 @@ from `~/.pi/agent/subagents.json` (`provider`, `model`, `thinking`, `tools`,
 `instructions`, `maxRequests`, and `deadlineSeconds`, with `swarm_post` kept
 available even on restricted read-only roles).
 
-- **Usage attribution:** assistant response usage and model-attributed child
+- **Usage attribution:** assistant and compaction usage plus model-attributed child
   `UsageEntry` records are streamed over IPC and recorded on the coordinator
   session via `pi.appendUsage({ kind: "swarm", note })`, so `/session`,
   `get_session_stats`, Pi's built-in footer, and `@rchardx/pi-statusline`

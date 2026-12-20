@@ -3,7 +3,12 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
-import { buildSessionProjection, SessionManager } from "@earendil-works/pi-coding-agent";
+import {
+  type BoundaryState,
+  buildSessionProjection,
+  estimateTokens,
+  SessionManager,
+} from "@earendil-works/pi-coding-agent";
 import { completeAutocompactArgs, formatAutocompactStatus } from "../index.ts";
 import {
   formatTokenCount,
@@ -16,12 +21,7 @@ import {
   resolveModelCompactionSettings,
   saveConfig,
 } from "../src/config.ts";
-import {
-  estimateProjectedTokens,
-  findLastAssistantStopReason,
-  hasNonZeroUsage,
-  prepareBranchCompaction,
-} from "../src/prepare.ts";
+import { estimateProjectedTokens, prepareBranchCompaction } from "../src/prepare.ts";
 
 function makeUsage(input: number, output = 10, totalCost = 0.01) {
   return {
@@ -180,7 +180,48 @@ test("threshold resolution, completions, and status formatting compose with mode
   );
 });
 
-test("prepareBranchCompaction and estimateProjectedTokens preserve cut-point, split-turn, and file-op contracts", () => {
+function boundary(sm: SessionManager, entries: BoundaryState["entries"] = []): BoundaryState {
+  const projection = buildSessionProjection(sm.getBranch());
+  return {
+    entries,
+    continue: false,
+    outcome: "completed",
+    context: {
+      contextEntries: projection.entries,
+      contextMessages: projection.messages,
+      llmMessages: [],
+      pendingMessages: [],
+      canContinue: true,
+    },
+  };
+}
+
+test("draft edits invalidate provider usage and summaries use only edited messages and durable cut points", () => {
+  const sm = SessionManager.inMemory();
+  const system = { role: "system" as const, content: "a".repeat(800), timestamp: 0 };
+  sm.appendMessage(system);
+  const targetId = sm.appendMessage({ role: "user", content: "private", timestamp: 1 });
+  sm.appendMessage({ role: "system", content: "", sections: { extra: "more" }, timestamp: 2 });
+  const keptId = sm.appendMessage({ role: "user", content: "keep", timestamp: 3 });
+  const replacement = { content: "safe" };
+  sm.appendContextEdit(targetId, replacement);
+  sm.appendCustomMessageEntry("update", "pending".repeat(200), true);
+  const event = boundary(sm, [
+    { type: "context_edit", targetId, replacement },
+    { type: "custom_message", customType: "update", content: "pending".repeat(200), display: true },
+  ]);
+  const tokens = estimateProjectedTokens(event, 900_000);
+  assert.equal(tokens, estimateTokens(system) + 1 + 1 + 1 + 350);
+  const prep = prepareBranchCompaction(
+    event,
+    { enabled: true, reserveTokens: 100, keepRecentTokens: 1 },
+    tokens,
+  );
+  assert.equal(prep?.firstKeptEntryId, keptId);
+  assert.deepEqual(prep?.messagesToSummarize, [{ role: "user", content: "safe", timestamp: 1 }]);
+});
+
+test("compaction preserves cut points, split turns, and file operations across checkpoints", () => {
   const sm = SessionManager.inMemory("/tmp/compaction-prep");
 
   // Single short turn within keepRecentTokens has no summarizable prefix.
@@ -196,11 +237,15 @@ test("prepareBranchCompaction and estimateProjectedTokens preserve cut-point, sp
     timestamp: 2,
   });
   assert.equal(
-    prepareBranchCompaction(sm.getBranch(), {
-      enabled: true,
-      reserveTokens: 16_384,
-      keepRecentTokens: 20_000,
-    }),
+    prepareBranchCompaction(
+      boundary(sm),
+      {
+        enabled: true,
+        reserveTokens: 16_384,
+        keepRecentTokens: 20_000,
+      },
+      50_010,
+    ),
     undefined,
   );
 
@@ -251,19 +296,9 @@ test("prepareBranchCompaction and estimateProjectedTokens preserve cut-point, sp
     timestamp: 8,
   });
 
-  const branch = sm.getBranch();
-  const projection = buildSessionProjection(branch);
-  assert.equal(estimateProjectedTokens(projection.entries, projection.messages, branch), 410_500);
-  // Draft context_edit invalidates stale provider usage and falls back to char estimation.
-  assert.ok(
-    estimateProjectedTokens(projection.entries, projection.messages, branch, true) < 10_000,
-  );
-
-  const prep = prepareBranchCompaction(branch, {
-    enabled: true,
-    reserveTokens: 16_384,
-    keepRecentTokens: 800,
-  });
+  const settings = { enabled: true, reserveTokens: 16_384, keepRecentTokens: 800 };
+  const event = boundary(sm);
+  const prep = prepareBranchCompaction(event, settings, estimateProjectedTokens(event, 410_500));
   assert.ok(prep);
   assert.equal(prep.firstKeptEntryId, keptUserId);
   assert.equal(prep.isSplitTurn, false);
@@ -271,19 +306,10 @@ test("prepareBranchCompaction and estimateProjectedTokens preserve cut-point, sp
   assert.deepEqual([...prep.fileOps.read], ["src/read-only.ts"]);
   assert.deepEqual([...prep.fileOps.edited], ["src/edited.ts"]);
 
-  // After appending a compaction entry, prepareBranchCompaction returns undefined until new turns arrive.
   sm.appendCompaction("Summary checkpoint", prep.firstKeptEntryId, prep.tokensBefore, {
     readFiles: ["src/read-only.ts"],
     modifiedFiles: ["src/edited.ts"],
   });
-  assert.equal(
-    prepareBranchCompaction(sm.getBranch(), {
-      enabled: true,
-      reserveTokens: 16_384,
-      keepRecentTokens: 800,
-    }),
-    undefined,
-  );
 
   // Split-turn preparation when one multi-step user turn exceeds keepRecentTokens, preserving prior file details.
   sm.appendMessage({ role: "user", content: "Start long tool chain", timestamp: 9 });
@@ -316,11 +342,11 @@ test("prepareBranchCompaction and estimateProjectedTokens preserve cut-point, sp
     timestamp: 12,
   });
 
-  const splitPrep = prepareBranchCompaction(sm.getBranch(), {
-    enabled: true,
-    reserveTokens: 16_384,
-    keepRecentTokens: 500,
-  });
+  const splitPrep = prepareBranchCompaction(
+    boundary(sm),
+    { ...settings, keepRecentTokens: 500 },
+    440_010,
+  );
   assert.ok(splitPrep);
   assert.equal(splitPrep.firstKeptEntryId, splitKeptId);
   assert.equal(splitPrep.isSplitTurn, true);
@@ -329,8 +355,4 @@ test("prepareBranchCompaction and estimateProjectedTokens preserve cut-point, sp
   assert.deepEqual([...splitPrep.fileOps.read], ["src/read-only.ts"]);
   assert.deepEqual([...splitPrep.fileOps.edited], ["src/edited.ts"]);
   assert.deepEqual([...splitPrep.fileOps.written], ["src/new.ts"]);
-
-  assert.equal(findLastAssistantStopReason(sm.getBranch()), "stop");
-  assert.equal(hasNonZeroUsage(makeUsage(0, 0, 0)), false);
-  assert.equal(hasNonZeroUsage(makeUsage(10, 0, 0)), true);
 });

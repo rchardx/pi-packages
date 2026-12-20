@@ -48,26 +48,24 @@ and updates from `/autocompact` notify `@rchardx/pi-statusline` in place.
 
 ## Lifecycle and mode coverage
 
-- **Mid-turn step boundaries (`turn_end`):** across `tui`, `rpc`, `print`,
-  `json`, `@rchardx/pi-subagents`, and `@rchardx/pi-swarm`, whenever a completed
-  turn will continue into another model request (for example after tool results
-  or queued messages) and projected context exceeds the global threshold, the
-  extension summarizes the prefix via Pi's `compact()` and commits a boundary
-  `CompactionEntryDraft` before the next request without aborting the active run.
-- **Persistent swarm workers (`agent_before_settle`):** workers compact before
-  entering `waiting` so the next `@worker` board turn starts with compacted
-  context; summarization usage in child processes is attributed through
-  `pi.appendUsage({ kind: "compaction", ... })`.
-- **Idle settlement (`agent_settled` in `tui`/`rpc`):** if a final non-tool
-  assistant reply pushes context past the threshold, the extension triggers Pi's
-  native `ctx.compact()` once idle (after deferred settlement wakeups), reusing
-  Pi's interactive progress indicator, `Escape` compaction cancellation, and
-  input queue buffering. One-shot `subagent`, `print`, and `json` runs skip
-  post-final-reply compaction on exit.
-- **Loop and failure guards:** skips empty/non-compactable prefixes, avoids
-  re-triggering on the same session leaf after cancellation, and trips a
-  3-failure circuit breaker until a subsequent compaction succeeds or `/autocompact`
-  is updated.
+- **Continuing turns:** in every mode, the extension checks the projected
+  context at `turn_end` when tool results, queued messages, or an earlier
+  extension request another model response. It uses Pi's `compact()` and
+  commits a boundary draft before the next request. Edits already in the
+  boundary preview apply to both the token estimate and the summary.
+- **Final replies:** `tui`, `rpc`, and persistent swarm workers also compact
+  at `turn_end`, before later handlers can continue the run or announce a
+  waiting worker. One-shot subagents, `print`, and `json` skip final replies
+  with no visible continuation. Managed children forward committed compaction
+  usage to the parent alongside ordinary assistant usage.
+- **Cancellation and hooks:** boundary summaries use the active run's abort
+  signal and provider retry and timeout settings. Cancelling stops the run
+  and discards the pending summary. These summaries do not enter Pi's
+  standalone compaction UI or invoke `session_before_compact`. Pi retains
+  control of manual, native-threshold, and overflow compaction.
+- **Failure guards:** skips empty or non-compactable prefixes and pauses
+  threshold summaries after three consecutive failures until a successful
+  native compaction, a new session, or an `/autocompact` update.
 
 ## Platform and requirements
 

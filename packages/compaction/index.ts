@@ -1,9 +1,8 @@
 import {
-  type BoundaryState,
   type CompactionEntryDraft,
   compact,
   type ExtensionAPI,
-  type ExtensionContext,
+  SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 import type { AutocompleteItem } from "@earendil-works/pi-tui";
 import {
@@ -17,14 +16,7 @@ import {
   resolveModelCompactionSettings,
   saveConfig,
 } from "./src/config.ts";
-import {
-  estimateProjectedTokens,
-  findLastAssistantStopReason,
-  hasNonZeroUsage,
-  prepareBranchCompaction,
-  SUBAGENT_CHILD_ENV,
-  SWARM_WORKER_ENV,
-} from "./src/prepare.ts";
+import { estimateProjectedTokens, prepareBranchCompaction } from "./src/prepare.ts";
 
 export const MAX_CONSECUTIVE_FAILURES = 3;
 
@@ -89,252 +81,103 @@ export function formatAutocompactStatus(options: {
   return `Autocompact threshold: ${configuredDisplay} (${detail}${currentNote})${disabledNote}`;
 }
 
-function isPersistentInteractiveMode(mode: ExtensionContext["mode"]): boolean {
-  return mode === "tui" || mode === "rpc";
-}
-
 export default function compactionExtension(pi: ExtensionAPI) {
-  let disposed = false;
   let consecutiveFailures = 0;
-  let lastAttemptedLeafId: string | null | undefined;
-  let pendingManualLeafId: string | null | undefined;
-
-  const resetSessionGuards = () => {
+  const resetFailures = () => {
     consecutiveFailures = 0;
-    lastAttemptedLeafId = undefined;
-    pendingManualLeafId = undefined;
   };
+  pi.on("session_start", resetFailures);
+  pi.on("session_compact", resetFailures);
 
-  pi.on("session_start", () => {
-    disposed = false;
-    resetSessionGuards();
-  });
-
-  pi.on("session_shutdown", () => {
-    disposed = true;
-    pendingManualLeafId = undefined;
-  });
-
-  pi.on("session_compact", () => {
-    consecutiveFailures = 0;
-    pendingManualLeafId = undefined;
-  });
-
-  pi.on("session_compact_failed", (event) => {
-    if (pendingManualLeafId !== undefined) {
-      pendingManualLeafId = undefined;
-      if (!event.aborted) {
-        consecutiveFailures++;
-      }
-    }
-  });
-
-  const tryBoundaryCompaction = async (
-    event: BoundaryState,
-    ctx: ExtensionContext,
-  ): Promise<{ entries: BoundaryState["entries"] } | undefined> => {
+  // Only turn_end has the active run's abort signal. Persistent sessions must
+  // also handle final replies: a later handler can continue or wait for work.
+  pi.on("turn_end", async (event, ctx) => {
+    const { model, signal } = ctx;
+    const interactive = ctx.mode === "tui" || ctx.mode === "rpc";
     if (
-      disposed ||
+      !model ||
+      !signal ||
+      signal.aborted ||
       event.outcome !== "completed" ||
-      ctx.signal?.aborted ||
       consecutiveFailures >= MAX_CONSECUTIVE_FAILURES ||
+      (!interactive &&
+        !process.env.PI_SWARM_WORKER &&
+        !event.continue &&
+        !event.context.canContinue) ||
       event.entries.some((entry) => entry.type === "compaction")
-    ) {
-      return undefined;
-    }
-
-    const model = ctx.model;
-    if (!model) return undefined;
-
-    const leafId = ctx.sessionManager.getLeafId();
-    if (leafId !== null && leafId === lastAttemptedLeafId) return undefined;
-
-    const settings = pi.getSettings();
-    const compactionSettings = resolveModelCompactionSettings(settings, model);
-    if (!compactionSettings.enabled) return undefined;
+    )
+      return;
 
     let thresholdTokens: number | null;
     try {
-      thresholdTokens = (await loadConfig()).thresholdTokens;
+      ({ thresholdTokens } = await loadConfig());
     } catch {
-      return undefined;
+      return;
     }
-    if (thresholdTokens === null || disposed || ctx.signal?.aborted) return undefined;
+    if (thresholdTokens === null || signal.aborted) return;
 
-    const contextWindow = ctx.getContextUsage()?.contextWindow ?? model.contextWindow ?? 0;
-    const cappedThreshold = resolveCappedThresholdTokens(
-      contextWindow,
-      compactionSettings.reserveTokens,
-      thresholdTokens,
-    );
-    if (cappedThreshold === null) return undefined;
+    const settings = pi.getSettings();
+    const compactionSettings = resolveModelCompactionSettings(settings, model);
+    if (!compactionSettings.enabled) return;
+    const usage = ctx.getContextUsage();
+    const contextWindow = usage?.contextWindow ?? model.contextWindow;
+    const { reserveTokens } = compactionSettings;
+    const cap = resolveCappedThresholdTokens(contextWindow, reserveTokens, thresholdTokens);
+    if (cap === null) return;
 
-    const persistedBranch = ctx.sessionManager.getBranch();
-    const hasDraftContextEdit = event.entries.some((entry) => entry.type === "context_edit");
-    const currentTokens = estimateProjectedTokens(
-      event.context.contextEntries,
-      event.context.contextMessages,
-      persistedBranch,
-      hasDraftContextEdit,
-    );
-    if (currentTokens <= cappedThreshold) return undefined;
+    const tokens = estimateProjectedTokens(event, usage?.tokens ?? null);
+    // Leave native threshold and overflow recovery (including cancellation) to Pi.
+    if (tokens <= cap || tokens > contextWindow - reserveTokens) return;
+    const preparation = prepareBranchCompaction(event, compactionSettings, tokens);
+    if (!preparation) return;
 
-    const preparation = prepareBranchCompaction(persistedBranch, compactionSettings);
-    if (!preparation) return undefined;
-
-    lastAttemptedLeafId = leafId;
-    const retry = settings.retry
-      ? {
-          enabled: settings.retry.enabled ?? true,
-          maxRetries: settings.retry.maxRetries ?? 3,
-          baseDelayMs: settings.retry.baseDelayMs ?? 2000,
-          ...(settings.retry.maxAgentDelayMs !== undefined
-            ? { maxAgentDelayMs: settings.retry.maxAgentDelayMs }
-            : {}),
-        }
-      : { enabled: true, maxRetries: 3, baseDelayMs: 2000 };
-
-    if (ctx.mode === "tui") {
-      ctx.ui.setWorkingMessage("Auto-compacting context...");
-    }
+    if (ctx.mode === "tui") ctx.ui.setWorkingMessage("Auto-compacting context...");
     try {
-      const thinkingLevel = ctx.thinkingLevel ?? pi.getThinkingLevel();
+      const policy = SettingsManager.inMemory(settings);
+      const provider = policy.getProviderRetrySettings();
+      const idleTimeout = policy.getHttpIdleTimeoutMs();
+      const websocketConnectTimeoutMs = policy.getWebSocketConnectTimeoutMs();
       const result = await compact(
         preparation,
         model,
         undefined,
         undefined,
         undefined,
-        ctx.signal,
-        thinkingLevel,
+        signal,
+        ctx.thinkingLevel ?? pi.getThinkingLevel(),
         (targetModel, context, options) =>
-          ctx.modelRegistry.streamSimple(targetModel, context, options),
+          ctx.modelRegistry.streamSimple(targetModel, context, {
+            ...options,
+            timeoutMs: provider.timeoutMs ?? (idleTimeout === 0 ? 2147483647 : idleTimeout),
+            ...(websocketConnectTimeoutMs !== undefined ? { websocketConnectTimeoutMs } : {}),
+            ...(provider.maxRetries !== undefined ? { maxRetries: provider.maxRetries } : {}),
+            maxRetryDelayMs: provider.maxRetryDelayMs,
+          }),
         undefined,
-        retry,
+        policy.getRetrySettings(),
       );
-      if (ctx.signal?.aborted || disposed) return undefined;
+      if (signal.aborted) return;
 
-      consecutiveFailures = 0;
-      if (
-        process.env[SUBAGENT_CHILD_ENV] === "1" &&
-        result.usage &&
-        hasNonZeroUsage(result.usage)
-      ) {
-        const lastAssistant = [...persistedBranch]
-          .reverse()
-          .find((entry) => entry.type === "message" && entry.message.role === "assistant");
-        const usageProvider =
-          lastAssistant?.type === "message" && lastAssistant.message.role === "assistant"
-            ? lastAssistant.message.provider
-            : model.provider;
-        const usageModel =
-          lastAssistant?.type === "message" && lastAssistant.message.role === "assistant"
-            ? (lastAssistant.message.responseModel ?? lastAssistant.message.model)
-            : model.id;
-        pi.appendUsage({
-          kind: "compaction",
-          provider: usageProvider,
-          model: usageModel,
-          usage: result.usage,
-        });
-      }
-
+      resetFailures();
       const draft: CompactionEntryDraft = {
         type: "compaction",
         summary: result.summary,
         firstKeptEntryId: result.firstKeptEntryId,
-        ...(result.details !== undefined ? { details: result.details } : {}),
+        details: result.details,
         ...(result.usage !== undefined ? { usage: result.usage } : {}),
       };
       return { entries: [...event.entries, draft] };
     } catch (error) {
-      if (ctx.signal?.aborted || disposed) return undefined;
+      if (signal.aborted) return;
       consecutiveFailures++;
-      if (isPersistentInteractiveMode(ctx.mode)) {
+      if (interactive) {
         const message = error instanceof Error ? error.message : String(error);
         ctx.ui.notify(`Auto-compaction failed: ${message}`, "error");
       }
-      return undefined;
+      return;
     } finally {
-      if (ctx.mode === "tui") {
-        ctx.ui.setWorkingMessage();
-      }
+      if (ctx.mode === "tui") ctx.ui.setWorkingMessage();
     }
-  };
-
-  // Mid-turn compaction between tool-loop steps (covers tui, rpc, print, json, subagents, swarm).
-  pi.on("turn_end", async (event, ctx) => {
-    if (!event.continue && !event.context.canContinue) return undefined;
-    return await tryBoundaryCompaction(event, ctx);
-  });
-
-  // Pre-settle compaction when another handler continues the run or in persistent swarm workers.
-  pi.on("agent_before_settle", async (event, ctx) => {
-    if (!event.continue && !process.env[SWARM_WORKER_ENV]) return undefined;
-    return await tryBoundaryCompaction(event, ctx);
-  });
-
-  // Idle post-run compaction in persistent tui/rpc sessions via Pi's native compaction UI/pipeline.
-  pi.on("agent_settled", (event, ctx) => {
-    if (event.aborted || !isPersistentInteractiveMode(ctx.mode)) return;
-    const sessionId = ctx.sessionManager.getSessionId();
-    setImmediate(() => {
-      void (async () => {
-        if (
-          disposed ||
-          !ctx.isIdle() ||
-          ctx.hasPendingMessages() ||
-          ctx.sessionManager.getSessionId() !== sessionId ||
-          consecutiveFailures >= MAX_CONSECUTIVE_FAILURES
-        ) {
-          return;
-        }
-        const model = ctx.model;
-        if (!model) return;
-
-        const leafId = ctx.sessionManager.getLeafId();
-        if (leafId !== null && leafId === lastAttemptedLeafId) return;
-
-        const compactionSettings = resolveModelCompactionSettings(pi.getSettings(), model);
-        if (!compactionSettings.enabled) return;
-
-        let thresholdTokens: number | null;
-        try {
-          thresholdTokens = (await loadConfig()).thresholdTokens;
-        } catch {
-          return;
-        }
-        if (
-          thresholdTokens === null ||
-          disposed ||
-          !ctx.isIdle() ||
-          ctx.hasPendingMessages() ||
-          ctx.sessionManager.getSessionId() !== sessionId ||
-          ctx.sessionManager.getLeafId() !== leafId
-        ) {
-          return;
-        }
-
-        const usage = ctx.getContextUsage();
-        if (!usage || usage.tokens === null) return;
-
-        const cappedThreshold = resolveCappedThresholdTokens(
-          usage.contextWindow,
-          compactionSettings.reserveTokens,
-          thresholdTokens,
-        );
-        if (cappedThreshold === null || usage.tokens <= cappedThreshold) return;
-
-        const branch = ctx.sessionManager.getBranch();
-        const lastStopReason = findLastAssistantStopReason(branch);
-        if (lastStopReason === "error" || lastStopReason === "aborted") return;
-        if (!prepareBranchCompaction(branch, compactionSettings)) return;
-
-        lastAttemptedLeafId = leafId;
-        pendingManualLeafId = leafId;
-        ctx.compact();
-      })();
-    });
   });
 
   pi.registerCommand("autocompact", {
@@ -344,42 +187,15 @@ export default function compactionExtension(pi: ExtensionAPI) {
       const trimmed = args.trim();
       const configPath = getCompactionConfigPath();
 
-      if (trimmed === "") {
-        try {
-          const config = await loadConfig(configPath);
-          const compactionSettings = resolveModelCompactionSettings(pi.getSettings(), ctx.model);
-          const usage = ctx.getContextUsage();
-          const contextWindow = usage?.contextWindow ?? ctx.model?.contextWindow;
-          ctx.ui.notify(
-            formatAutocompactStatus({
-              thresholdTokens: config.thresholdTokens,
-              autoCompactEnabled: compactionSettings.enabled,
-              reserveTokens: compactionSettings.reserveTokens,
-              ...(contextWindow !== undefined ? { contextWindow } : {}),
-              ...(usage !== undefined ? { currentTokens: usage.tokens } : {}),
-            }),
-            "info",
-          );
-        } catch (error) {
-          const message = error instanceof Error ? error.message : String(error);
-          ctx.ui.notify(message, "error");
+      try {
+        const saved =
+          trimmed === ""
+            ? await loadConfig(configPath)
+            : await saveConfig(parseThresholdInput(trimmed), configPath);
+        if (trimmed !== "") {
+          resetFailures();
+          pi.events.emit(COMPACTION_CONFIG_CHANGED_EVENT, saved);
         }
-        return;
-      }
-
-      let nextConfig: { thresholdTokens: number | null };
-      try {
-        nextConfig = parseThresholdInput(trimmed);
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        ctx.ui.notify(message, "error");
-        return;
-      }
-
-      try {
-        const saved = await saveConfig(nextConfig, configPath);
-        resetSessionGuards();
-        pi.events.emit(COMPACTION_CONFIG_CHANGED_EVENT, saved);
         const compactionSettings = resolveModelCompactionSettings(pi.getSettings(), ctx.model);
         const usage = ctx.getContextUsage();
         const contextWindow = usage?.contextWindow ?? ctx.model?.contextWindow;

@@ -28,7 +28,7 @@ const ENV_KEYS = [
   "USERPROFILE",
   "PI_OFFLINE",
   "PI_CODING_AGENT_DIR",
-  "PI_SUBAGENT_CHILD",
+  "PI_SUBAGENTS_CHILD",
   "PI_SWARM_WORKER",
 ] as const;
 
@@ -48,6 +48,7 @@ type MockReply =
       promptTokens?: number;
       completionTokens?: number;
     }
+  | { kind: "stall" }
   | { kind: "error"; status?: number; message: string };
 
 async function waitFor(condition: () => boolean, description: string, timeoutMs = 20_000) {
@@ -86,6 +87,7 @@ async function startCompactionMockServer(respond: (req: RecordedRequest) => Mock
     requests.push(recorded);
 
     const decision = respond(recorded);
+    if (decision.kind === "stall") return;
     if (decision.kind === "error") {
       res.writeHead(decision.status ?? 500, { "content-type": "application/json" });
       res.end(JSON.stringify({ error: { message: decision.message } }));
@@ -200,7 +202,7 @@ async function createTestEnv(
   process.env.USERPROFILE = home;
   process.env.PI_OFFLINE = "1";
   process.env.PI_CODING_AGENT_DIR = agentDir;
-  delete process.env.PI_SUBAGENT_CHILD;
+  delete process.env.PI_SUBAGENTS_CHILD;
   delete process.env.PI_SWARM_WORKER;
   t.after(() => {
     for (const [key, value] of previous) {
@@ -213,7 +215,7 @@ async function createTestEnv(
     join(agentDir, "settings.json"),
     JSON.stringify({
       packages: options.packages ?? [compactionRoot],
-      retry: { enabled: false },
+      retry: { enabled: false, provider: { maxRetries: 0 } },
       ...(options.compactionSettings ? { compaction: options.compactionSettings } : {}),
     }),
   );
@@ -278,7 +280,7 @@ async function createTestEnv(
   };
 }
 
-test("/autocompact command, default null behavior, mid-turn compaction, idle compaction, small-model safety, and circuit breaker", async (t: TestContext) => {
+test("/autocompact command, final and continuing turn boundaries, model switches, and circuit breaker", async (t: TestContext) => {
   let failSummarization = false;
   let nextPromptTokens = 450_000;
   let toolStepPending = false;
@@ -354,7 +356,6 @@ test("/autocompact command, default null behavior, mid-turn compaction, idle com
 
   // 1. Unset by default: 450k usage on 1M model does NOT auto-compact.
   await env.runtime.session.prompt("First turn with unset threshold");
-  await delay(60);
   assert.equal(
     env.runtime.session.sessionManager.getBranch().some((entry) => entry.type === "compaction"),
     false,
@@ -379,20 +380,11 @@ test("/autocompact command, default null behavior, mid-turn compaction, idle com
   });
   assert.deepEqual(changedEvents.at(-1), { thresholdTokens: 400_000 });
 
-  // 3. Idle post-run compaction (`agent_settled` -> native `ctx.compact()`):
-  // A non-tool final reply exceeding 400k triggers native compaction once settled.
-  await env.runtime.session.prompt("Second turn triggers idle compaction");
-  await waitFor(
-    () =>
-      env.runtime.session.isIdle &&
-      env.runtime.session.sessionManager.getBranch().some((entry) => entry.type === "compaction"),
-    "idle post-run compaction",
-  );
-  const idleCompaction = env.runtime.session.sessionManager
-    .getBranch()
-    .find((entry) => entry.type === "compaction");
-  assert.ok(idleCompaction?.type === "compaction");
-  assert.match(idleCompaction.summary, /Compacted summary checkpoint/u);
+  // 3. A final reply is compacted within the cancellable turn, before settlement.
+  await env.runtime.session.prompt("Second turn triggers compaction");
+  const finalCompaction = env.runtime.session.sessionManager.getBranch().at(-1);
+  assert.ok(finalCompaction?.type === "compaction");
+  assert.match(finalCompaction.summary, /Compacted summary checkpoint/u);
 
   // 4. Mid-turn boundary compaction (`turn_end`):
   // During a multi-step tool loop, crossing 400k after Step 1 compacts BEFORE Step 2 hits the model.
@@ -424,7 +416,6 @@ test("/autocompact command, default null behavior, mid-turn compaction, idle com
     .getBranch()
     .filter((entry) => entry.type === "compaction").length;
   await env.runtime.session.prompt("Small model turn below native 184k ceiling");
-  await delay(60);
   assert.equal(
     env.runtime.session.sessionManager.getBranch().filter((entry) => entry.type === "compaction")
       .length,
@@ -441,8 +432,6 @@ test("/autocompact command, default null behavior, mid-turn compaction, idle com
   const sumAttemptsBefore = mock.requests.filter((req) => req.isSummarization).length;
   for (let i = 1; i <= 4; i++) {
     await env.runtime.session.prompt(`Failing compaction turn ${i}`);
-    await waitFor(() => env.runtime.session.isIdle, `failing turn ${i} idle`);
-    await delay(60);
   }
   const sumAttemptsAfter = mock.requests.filter((req) => req.isSummarization).length;
   assert.equal(
@@ -458,6 +447,41 @@ test("/autocompact command, default null behavior, mid-turn compaction, idle com
     thresholdTokens: null,
   });
   assert.deepEqual(runtimeErrors, []);
+});
+
+test("cancelling a boundary or native summary never retries it on settlement", {
+  timeout: 15_000,
+}, async (t) => {
+  let promptTokens = 450_000;
+  const mock = await startCompactionMockServer((req) =>
+    req.isSummarization ? { kind: "stall" } : { kind: "text", text: "r".repeat(600), promptTokens },
+  );
+  t.after(() => mock.close());
+  const env = await createTestEnv(t, {
+    modelsJson: mock.modelsJson,
+    compactionSettings: { keepRecentTokens: 100 },
+  });
+  const { session } = env.runtime;
+  await session.bindExtensions({ mode: "rpc" });
+  await session.prompt("/autocompact 400k");
+  const attempts = () => mock.requests.filter((req) => req.isSummarization).length;
+  const first = session.prompt("Cancel boundary summary");
+  await waitFor(() => attempts() === 1, "boundary summary");
+  assert.equal(session.isCompacting, false);
+  await session.abort();
+  await first;
+
+  promptTokens = 990_000;
+  const second = session.prompt("Cancel native summary");
+  await waitFor(() => attempts() === 2, "native summary");
+  assert.equal(session.isCompacting, true);
+  session.abortCompaction();
+  await second;
+  assert.equal(attempts(), 2);
+  assert.equal(
+    session.sessionManager.getBranch().some((entry) => entry.type === "compaction"),
+    false,
+  );
 });
 
 test("global threshold compacts mid-turn in subagents and before waiting in persistent swarm workers", {
@@ -497,7 +521,7 @@ test("global threshold compacts mid-turn in subagents and before waiting in pers
       };
     }
     // Swarm worker (has swarm_post): Wave 1 tool step stays at 350k (< 400k), then final reply
-    // crosses 450k so `agent_before_settle` compacts right before entering `waiting`.
+    // crosses 450k so `turn_end` compacts right before entering `waiting`.
     if (req.tools.includes("swarm_post")) {
       const isSecondWave = req.text.includes("Second wave check");
       if (req.results.length === 0) {
@@ -584,15 +608,20 @@ test("global threshold compacts mid-turn in subagents and before waiting in pers
     subagentReport?.type === "custom_message" && typeof subagentReport.content === "string",
   );
   assert.match(subagentReport.content, /Subagent saw compacted context/u);
-  assert.ok(
+  const summaryUsage = (kind: string) =>
     session.sessionManager
       .getEntries()
-      .some((entry) => entry.type === "usage" && entry.kind === "subagent"),
-    "Expected subagent usage (including compaction) attributed on root session",
-  );
+      .filter(
+        (entry) =>
+          entry.type === "usage" &&
+          entry.kind === kind &&
+          entry.provider === "mock" &&
+          entry.model === "big-1m" &&
+          entry.usage.totalTokens === 580,
+      );
+  assert.equal(summaryUsage("subagent").length, 1);
 
-  // 2. Swarm persistent worker compacts in `agent_before_settle` before sleeping in `waiting`,
-  // so Wave 2 starts with the compacted summary immediately.
+  // 2. The first cycle must pay for its own summary, before any wake-up.
   session.setActiveToolsByName([...session.getActiveToolNames(), "swarm"]);
   await executeTool("swarm", {
     action: "add",
@@ -614,6 +643,7 @@ test("global threshold compacts mid-turn in subagents and before waiting in pers
     "swarm wave 1 completion",
   );
 
+  await waitFor(() => summaryUsage("swarm").length === 1, "swarm summary usage before wake-up");
   await executeTool("swarm", {
     action: "post",
     to: ["worker1"],
@@ -635,5 +665,6 @@ test("global threshold compacts mid-turn in subagents and before waiting in pers
   );
 
   await executeTool("swarm", { action: "kill", name: "all" });
+  assert.equal(summaryUsage("swarm").length, 1);
   assert.deepEqual(runtimeErrors, []);
 });
