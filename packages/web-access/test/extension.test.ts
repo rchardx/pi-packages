@@ -17,6 +17,7 @@ import {
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 import { Check } from "typebox/value";
+import { WEB_ACCESS_GUIDELINE } from "../index.ts";
 
 const nativeFetch = globalThis.fetch;
 const packagePath = fileURLToPath(new URL("../", import.meta.url));
@@ -194,8 +195,10 @@ test("default visibility, independent search/fetch consent, live revocation, API
   assert.equal(session.getActiveToolNames().includes("web_search"), false);
   assert.match(
     session.systemPrompt,
-    /Active fetch provider is DeepSeek \(omit objective and max_age_hours\)\./u,
+    /- web_fetch: Fetch a public web page through a hosted provider/u,
   );
+  assert.doesNotMatch(session.systemPrompt, /- web_search:/u);
+  assert.equal(session.systemPrompt.split(WEB_ACCESS_GUIDELINE).length - 1, 1);
 
   session.setActiveToolsByName(["web_fetch", "web_search"]);
 
@@ -237,11 +240,11 @@ test("default visibility, independent search/fetch consent, live revocation, API
   assert.equal(calls, 2);
 });
 
-test("DeepSeek, Exa, and Parallel expose active-provider prompt guidelines, ignore Pi ModelRegistry credentials, and never fall back across providers", async (t) => {
+test("DeepSeek, Exa, and Parallel expose active-provider descriptions and schemas, deduplicate guidelines, ignore Pi ModelRegistry credentials, and never fall back across providers", async (t) => {
   const configFor = (defaultProvider: "deepseek" | "exa" | "parallel") =>
     JSON.stringify({
       search: {
-        providers: { deepseek: {}, exa: { mode: "auto", maxAgeHours: 24 }, parallel: {} },
+        providers: { deepseek: {}, exa: { mode: "deep", maxAgeHours: 24 }, parallel: {} },
         defaultProvider,
       },
       fetch: {
@@ -326,6 +329,17 @@ test("DeepSeek, Exa, and Parallel expose active-provider prompt guidelines, igno
         });
   });
 
+  // Live routing changes before the registered DeepSeek schema refreshes.
+  const args = { query: "API", need_content: false };
+  const registered = session.getToolDefinition("web_search");
+  assert.ok(registered && Check(registered.parameters, args));
+  await writeFile(join(directory, "web-access.json"), configFor("parallel"));
+  await assert.rejects(
+    executeTool("web_search", "before-reload", args),
+    /Parallel Search .*does not support need_content/u,
+  );
+  assert.deepEqual(seenUrls, []);
+
   for (const spec of [
     {
       provider: "deepseek" as const,
@@ -333,9 +347,10 @@ test("DeepSeek, Exa, and Parallel expose active-provider prompt guidelines, igno
       envValue: "env-deepseek-key",
       searchEndpoint: "https://api.deepseek.com/v1/tools/search",
       fetchEndpoint: "https://api.deepseek.com/v1/tools/fetch",
-      searchGuideline:
-        /Active search provider is DeepSeek \(queries: 1–128 characters; omit mode, max_age_hours, include_domains, exclude_domains, and after_date; use inline operators such as site: when needed\)\./u,
-      fetchGuideline: /Active fetch provider is DeepSeek \(omit objective and max_age_hours\)\./u,
+      searchDescription: /via DeepSeek/u,
+      fetchDescription: /via DeepSeek/u,
+      searchKeys: ["count", "need_content", "query"],
+      fetchKeys: ["url"],
       rateLimitPattern: /DeepSeek Search HTTP 429/u,
     },
     {
@@ -344,10 +359,22 @@ test("DeepSeek, Exa, and Parallel expose active-provider prompt guidelines, igno
       envValue: "env-exa-key",
       searchEndpoint: "https://api.exa.ai/search",
       fetchEndpoint: "https://api.exa.ai/contents",
-      searchGuideline:
-        /Active search provider is Exa \(defaults: mode="auto", maxAgeHours=24h; mode="lite" cannot be combined with max_age_hours\)\./u,
-      fetchGuideline:
-        /Active fetch provider is Exa \(default maxAgeHours=12h\)\. Pass objective on large pages to extract focused excerpts\./u,
+      searchDescription: /via Exa/u,
+      fetchDescription: /via Exa/u,
+      searchKeys: [
+        "after_date",
+        "count",
+        "exclude_domains",
+        "include_domains",
+        "max_age_hours",
+        "mode",
+        "need_content",
+        "query",
+      ],
+      fetchKeys: ["max_age_hours", "objective", "url"],
+      searchMode: "deep",
+      searchAge: "24h",
+      fetchAge: "12h",
       rateLimitPattern: /Exa Search HTTP 429/u,
     },
     {
@@ -356,10 +383,21 @@ test("DeepSeek, Exa, and Parallel expose active-provider prompt guidelines, igno
       envValue: "env-parallel-key",
       searchEndpoint: "https://api.parallel.ai/v1/search",
       fetchEndpoint: "https://api.parallel.ai/v1/extract",
-      searchGuideline:
-        /Active search provider is Parallel \(defaults: mode="fast", maxAgeHours=index cache; omit need_content; domain\/path prefixes require mode "fast", "basic", or "advanced", not "turbo"\)\./u,
-      fetchGuideline:
-        /Active fetch provider is Parallel \(default maxAgeHours=6h\)\. Pass objective on large pages to extract focused excerpts\./u,
+      searchDescription: /via Parallel/u,
+      fetchDescription: /via Parallel/u,
+      searchKeys: [
+        "after_date",
+        "count",
+        "exclude_domains",
+        "include_domains",
+        "max_age_hours",
+        "mode",
+        "query",
+      ],
+      fetchKeys: ["max_age_hours", "objective", "url"],
+      searchMode: "fast",
+      searchAge: "index cache",
+      fetchAge: "6h",
       rateLimitPattern: /Parallel Search HTTP 429/u,
     },
   ]) {
@@ -372,14 +410,33 @@ test("DeepSeek, Exa, and Parallel expose active-provider prompt guidelines, igno
     await session.reload();
     if (spec.provider !== "deepseek")
       assert.equal(modelRuntime.getProvider(spec.provider), undefined);
-    assert.match(session.systemPrompt, spec.searchGuideline);
-    assert.match(session.systemPrompt, spec.fetchGuideline);
-    assert.doesNotMatch(session.systemPrompt, /web-access\.json/u);
+    assert.equal(session.systemPrompt.split(WEB_ACCESS_GUIDELINE).length - 1, 1);
+    assert.doesNotMatch(
+      session.systemPrompt,
+      /Active search provider|Active fetch provider|web-access\.json/u,
+    );
 
     const tools = session.getAllTools();
-    const searchSchema = tools.find((tool) => tool.name === "web_search")?.outputSchema;
-    const fetchSchema = tools.find((tool) => tool.name === "web_fetch")?.outputSchema;
-    assert.ok(searchSchema && fetchSchema);
+    const searchTool = tools.find((tool) => tool.name === "web_search");
+    const fetchTool = tools.find((tool) => tool.name === "web_fetch");
+    assert.ok(searchTool?.outputSchema && fetchTool?.outputSchema);
+    const searchSchema = searchTool.outputSchema;
+    const fetchSchema = fetchTool.outputSchema;
+    assert.match(searchTool.description, spec.searchDescription);
+    assert.match(fetchTool.description, spec.fetchDescription);
+    type ToolSchema = { properties: Record<string, { description: string }> };
+    const search = (searchTool.parameters as ToolSchema).properties;
+    const fetch = (fetchTool.parameters as ToolSchema).properties;
+    assert.deepEqual(Object.keys(search).sort(), spec.searchKeys);
+    assert.deepEqual(Object.keys(fetch).sort(), spec.fetchKeys);
+    if (spec.provider === "exa") {
+      assert.match(fetch.url?.description ?? "", /2048 characters after normalization/u);
+    }
+    if (spec.provider !== "deepseek") {
+      assert.ok(search.mode?.description.includes(`default: "${spec.searchMode}"`));
+      assert.ok(search.max_age_hours?.description.includes(`default: ${spec.searchAge}`));
+      assert.ok(fetch.max_age_hours?.description.includes(`default: ${spec.fetchAge}`));
+    }
 
     seenUrls.length = 0;
     await assert.rejects(

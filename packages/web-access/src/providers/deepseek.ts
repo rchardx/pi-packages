@@ -131,7 +131,6 @@ export async function searchDeepSeek(
         "DeepSeek Search does not support include_domains, exclude_domains, or after_date; omit structured filters or use query operators such as site:.",
       );
     }
-    // This is a backend constraint, not a universal limit on the public tool schema.
     if (!args.query.trim() || [...args.query].length > DEEPSEEK_MAX_QUERY_CHARACTERS) {
       throw new Error(
         `DeepSeek Search requires 1–${DEEPSEEK_MAX_QUERY_CHARACTERS} Unicode characters; shorten the search terms.`,

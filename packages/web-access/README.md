@@ -66,7 +66,7 @@ Enable the capabilities and providers you want in `~/.pi/agent/web-access.json`
   multiple providers are enabled. Routing is independent of `ctx.model`, with no
   cross-provider fallback.
 - **Reload and validation:** run `/reload` after changing `web-access.json` so
-  tool visibility and active-provider prompt guidelines refresh. Consent,
+  tool visibility, descriptions, and active-provider parameter schemas refresh. Consent,
   routing, and API keys are rechecked on every call (in-flight calls retain
   starting consent). Malformed JSON, unknown fields, empty `providers` maps, or
   invalid settings fail closed.
@@ -84,9 +84,9 @@ explicitly before reading credentials.
 | Search `mode` | `"lite"`, `"auto"` (default), `"deep-lite"`, `"deep"` | `"turbo"`, `"fast"` (default), `"basic"`, `"advanced"` | Unsupported |
 | Freshness (`maxAgeHours` / `max_age_hours`) | `-1`..`720` (incompatible with search `mode: "lite"`) | Search: `-1`..`720`; Fetch: `0`..`720` (`-1` rejected) | Unsupported |
 | Search query length | Non-blank | `1`–`200` Unicode chars (trimmed) | `1`–`128` Unicode chars (supports search operators) |
-| Search `count` | `1`–`50` (default `10`) | `1`–`20` returned (default `10`) | `1`–`50` (default `10`) |
+| Search `count` | `1`–`50` (default `10`) | `1`–`20` (default `10`) | `1`–`50` (default `10`) |
 | Search filters (`include_domains`, `exclude_domains`, `after_date`) | Domains and domain/path prefixes; `YYYY-MM-DD` | Domains, domain/path prefixes, and bare extensions (`.edu`); `turbo` rejects path prefixes; `YYYY-MM-DD` | Unsupported |
-| Search `need_content` | `false`: highlights; `true`: full text | Unsupported (`true` rejected; use `web_fetch`) | Supported (`false`: summaries/snippets; `true`: page content) |
+| Search `need_content` | `false`: highlights; `true`: full text | Unsupported (omit even if `false`; use `web_fetch` for full text) | Supported (`false`: summaries/snippets; `true`: page content) |
 | Fetch `objective` (`1`–`1,000` chars) | Supported (highlights) | Supported (excerpts) | Unsupported |
 | Fetch URL limit (normalized) | `2,048` chars | `8,192` chars | `8,192` chars |
 

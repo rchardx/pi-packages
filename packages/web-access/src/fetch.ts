@@ -1,43 +1,77 @@
-import { type Static, Type } from "typebox";
+import { Type } from "typebox";
 import { resolveDeepSeekHeaders, resolveExaHeaders, resolveParallelHeaders } from "./auth.ts";
 import { MAX_MAX_AGE_HOURS, MIN_MAX_AGE_HOURS, type ResolvedFetchTarget } from "./config.ts";
 import { fetchDeepSeek } from "./providers/deepseek.ts";
-import { fetchExa } from "./providers/exa.ts";
-import { fetchParallel } from "./providers/parallel.ts";
+import { EXA_MAX_FETCH_URL_CHARACTERS, fetchExa } from "./providers/exa.ts";
+import { fetchParallel, PARALLEL_MIN_MAX_AGE_SECONDS } from "./providers/parallel.ts";
 import { MAX_FETCH_URL_CHARACTERS } from "./url.ts";
 
 export const MAX_FETCH_OBJECTIVE_CHARACTERS = 1000;
 
-export const FetchParameters = Type.Object(
-  {
-    url: Type.String({
-      minLength: 1,
-      maxLength: MAX_FETCH_URL_CHARACTERS,
-      description: "Absolute public HTTP(S) URL",
-    }),
-    objective: Type.Optional(
-      Type.String({
-        minLength: 1,
-        maxLength: MAX_FETCH_OBJECTIVE_CHARACTERS,
-        description:
-          "Optional natural-language focus to extract relevant excerpts instead of full page content (Exa and Parallel)",
-      }),
-    ),
-    max_age_hours: Type.Optional(
-      Type.Integer({
-        minimum: MIN_MAX_AGE_HOURS,
-        maximum: MAX_MAX_AGE_HOURS,
-        description:
-          "Optional content freshness target in hours when supported (0 requests a live fetch on Exa or a 600-second freshness window on Parallel, -1 uses Exa cache only and is unsupported on Parallel, 1–720 sets target max cache age)",
-      }),
-    ),
-  },
-  { additionalProperties: false },
-);
+export interface FetchInput {
+  url: string;
+  objective?: string;
+  max_age_hours?: number;
+}
+
+export function fetchDescription(target?: ResolvedFetchTarget): string {
+  switch (target?.provider) {
+    case "exa":
+      return "Fetch a public web page via Exa and return its title and text (or targeted highlights when objective is set). Localhost and private-network URLs are unreachable.";
+    case "parallel":
+      return "Fetch a public web page via Parallel and return its title and Markdown (or targeted excerpts when objective is set). Localhost and private-network URLs are unreachable.";
+    case "deepseek":
+      return "Fetch a public web page via DeepSeek and return its title and Markdown or text content. Localhost and private-network URLs are unreachable.";
+    default:
+      return "Fetch a public web page through a hosted provider. Localhost and private-network URLs are unreachable.";
+  }
+}
+
+export function fetchParameters(target?: ResolvedFetchTarget) {
+  const url = Type.String({
+    minLength: 1,
+    maxLength: MAX_FETCH_URL_CHARACTERS,
+    description:
+      target?.provider === "exa"
+        ? `Absolute public HTTP(S) URL; at most ${EXA_MAX_FETCH_URL_CHARACTERS} characters after normalization.`
+        : "Absolute public HTTP(S) URL.",
+  });
+
+  if (!target || target.provider === "deepseek") {
+    return Type.Object({ url }, { additionalProperties: false });
+  }
+
+  const parallel = target.provider === "parallel";
+  const defaultMaxAge =
+    target.options.maxAgeHours !== undefined ? `${target.options.maxAgeHours}h` : "provider policy";
+
+  return Type.Object(
+    {
+      url,
+      objective: Type.Optional(
+        Type.String({
+          minLength: 1,
+          maxLength: MAX_FETCH_OBJECTIVE_CHARACTERS,
+          description: `Natural-language focus to extract relevant ${parallel ? "excerpts" : "highlights"} instead of full page content; prefer on large pages.`,
+        }),
+      ),
+      max_age_hours: Type.Optional(
+        Type.Integer({
+          minimum: parallel ? 0 : MIN_MAX_AGE_HOURS,
+          maximum: MAX_MAX_AGE_HOURS,
+          description: parallel
+            ? `Content freshness in hours (default: ${defaultMaxAge}; 0 uses a ${PARALLEL_MIN_MAX_AGE_SECONDS}-second live window).`
+            : `Content freshness in hours (default: ${defaultMaxAge}; 0 requests a live fetch, -1 uses cache only).`,
+        }),
+      ),
+    },
+    { additionalProperties: false },
+  );
+}
 
 export function executeFetch(
   target: ResolvedFetchTarget,
-  args: Static<typeof FetchParameters>,
+  args: FetchInput,
   signal?: AbortSignal,
   request: typeof fetch = globalThis.fetch,
 ) {
