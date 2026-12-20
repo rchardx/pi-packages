@@ -45,7 +45,6 @@ import {
   isToolReachable,
   type Launch,
   MANAGEMENT_TOOLS,
-  MAX_MESSAGE_BYTES,
   MAX_ROOT_WAIT_SECONDS,
   MAX_TASK_BYTES,
   type ManagedChildHandle,
@@ -329,9 +328,9 @@ export default function subagents(pi: ExtensionAPI) {
     ctx.ui.setStatus("subagents", count > 0 ? `subagents: ${count} running` : undefined);
   }
 
-  async function getRolesPrompt(target?: string): Promise<string | undefined> {
+  async function getRolesPrompt(): Promise<string | undefined> {
     const config = await loadConfig().catch(() => undefined);
-    return config ? formatRolesPrompt(config.roles, target) : undefined;
+    return config ? formatRolesPrompt(config.roles) : undefined;
   }
 
   const delivery = installRootDelivery(pi, {
@@ -552,7 +551,7 @@ export default function subagents(pi: ExtensionAPI) {
   const parameters = Type.Object({
     task: Type.String({
       description:
-        "Objective, necessary background, constraints, and expected outcome. The child cannot see the conversation history.",
+        "Self-contained objective, constraints, relevant file paths, and expected outcome.",
     }),
     role: Type.Optional(
       Type.String({
@@ -567,6 +566,7 @@ export default function subagents(pi: ExtensionAPI) {
     parameters,
     outputSchema: SubagentLaunchOutputSchema,
     prepareLoadout: prepareRootLoadout("subagent"),
+    promptSnippet: "Delegate an independent task to a background subagent",
     description:
       "Start a background child agent with fresh conversation context. Unless narrowed by a role, it can edit files and run commands in the shared working directory. Returns an agent ID; its final report is delivered automatically.",
     promptGuidelines: [
@@ -594,7 +594,9 @@ export default function subagents(pi: ExtensionAPI) {
   pi.registerTool({
     name: "subagent_cancel",
     label: "subagent_cancel",
-    description: "Cancel a running subagent. File changes are not reverted.",
+    promptSnippet: "Cancel a running subagent without emitting a completion notification",
+    description:
+      "Cancel a running subagent without emitting a completion notification. File changes are not reverted.",
     parameters: Type.Object({
       id: Type.String({ description: "Full agent UUID returned by subagent" }),
     }),
@@ -621,6 +623,7 @@ export default function subagents(pi: ExtensionAPI) {
   pi.registerTool({
     name: "subagent_list",
     label: "subagent_list",
+    promptSnippet: "List running subagents",
     description: "List running subagents.",
     parameters: Type.Object({}),
     outputSchema: SubagentListOutputSchema,
@@ -641,12 +644,13 @@ export default function subagents(pi: ExtensionAPI) {
   pi.registerTool({
     name: "subagent_send",
     label: "subagent_send",
+    promptSnippet: "Queue a message for a running subagent's next turn",
     description:
       "Send a message to a running subagent to supplement or correct its task. It is queued for the subagent's next turn; this does not wait for a reply.",
     parameters: Type.Object({
       to: Type.String({ description: "Full agent UUID returned by subagent" }),
       message: Type.String({
-        description: `Message text (at most ${MAX_MESSAGE_BYTES / 1024} KiB).`,
+        description: "Message text.",
       }),
     }),
     outputSchema: SubagentSendOutputSchema,
@@ -675,16 +679,15 @@ export default function subagents(pi: ExtensionAPI) {
     label: "subagent_wait",
     exposure: "model-only",
     prepareLoadout: prepareRootLoadout("subagent_wait"),
+    promptSnippet: "Wait for a subagent message or completion",
     description:
-      "Wait for a subagent message or completion notification. " +
-      "Returns immediately if matching updates are queued or no targeted subagents are running. " +
-      "With all: true, waits for all targeted subagents to finish while still waking early on messages.",
+      "Wait without polling for a subagent message or completion notification; returns immediately if matching updates are queued or no targeted subagents are running.",
     parameters: Type.Object({
       timeoutSeconds: waitTimeoutParameter(MAX_ROOT_WAIT_SECONDS),
       all: Type.Optional(
         Type.Boolean({
           description:
-            "Wait for every targeted subagent to finish instead of the first completion.",
+            "Wait for every targeted subagent to finish instead of the first completion; messages still wake early.",
         }),
       ),
       ids: Type.Optional(

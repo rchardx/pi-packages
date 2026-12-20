@@ -486,10 +486,15 @@ test("headless resume hides and rejects delegation without losing the persistent
     if (mode === "tui") {
       assert.match(
         session.systemPrompt,
+        /- subagent: Delegate an independent task to a background subagent/u,
+      );
+      assert.match(
+        session.systemPrompt,
         /Proactively identify a natural division of responsibilities/u,
       );
       continue;
     }
+    assert.doesNotMatch(session.systemPrompt, /- subagent:/u);
     assert.doesNotMatch(
       session.systemPrompt,
       /Proactively identify a natural division of responsibilities/u,
@@ -617,6 +622,11 @@ test(
     const child = requests.find((request) => request.isChild);
     assert.ok(child);
     assert.equal(child.model, "reader-model");
+    assert.equal(child.text.includes(id), false);
+    assert.match(
+      child.text,
+      /Messages from the parent \(\\"main\\"\) refine or redirect your assignment\./u,
+    );
     assert.match(child.text, /Cite exact lines\./u);
     assert.deepEqual(child.tools, ["read", "grep"]);
     const usage = session.sessionManager
@@ -869,6 +879,8 @@ test(
     const first = requests[0];
     assert.ok(first);
     assert.deepEqual(first.tools, ["subagent_wait", "codemode"]);
+    assert.match(first.text, /- subagent_wait: Wait for a message from the parent session/u);
+    assert.doesNotMatch(first.text, /- subagent_send:/u);
     assert.match(first.text, /<codemode>[\s\S]*subagent_send/u);
     assert.match(first.text, /<codemode>[\s\S]*lab/u);
     assert.match(

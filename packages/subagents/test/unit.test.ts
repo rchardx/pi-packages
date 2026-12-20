@@ -230,14 +230,12 @@ test("parseConfig, resolveRole, formatRolesPrompt, and loadConfig enforce role a
   });
   assert.equal(resolveRole(configured, " explorer ")?.name, "explorer");
   assert.throws(() => resolveRole(configured, "missing"), /Configured roles: explorer, solver\./u);
-  for (const target of [undefined, "`swarm` `add`"]) {
-    assert.equal(
-      formatRolesPrompt(configured.roles, target),
-      `Configured subagent roles (pass \`role\` to ${target ?? "`subagent`"}, or omit \`role\` for a general-purpose child):\n` +
-        "- explorer (anthropic/claude-haiku-4-5; thinking: low; tools: read, grep): Fast read-only navigation.\n" +
-        "- solver (tools: none)",
-    );
-  }
+  assert.equal(
+    formatRolesPrompt(configured.roles),
+    "Configured subagent roles:\n" +
+      "- explorer (anthropic/claude-haiku-4-5; thinking: low; tools: read, grep): Fast read-only navigation.\n" +
+      "- solver (tools: none)",
+  );
 
   for (const [invalid, pattern] of [
     [null, /JSON object/u],
@@ -298,16 +296,22 @@ test("child instructions respect direct, indirect and hidden communication tools
     ),
   );
 
-  const sendOnly = childInstructions(CHILD_ID, { canSend: true, canWait: false }, "reporter");
+  const readOnly = childInstructions({ canSend: false, canWait: false }, "explorer");
+  assert.match(
+    readOnly,
+    /Messages from the parent \("main"\) refine or redirect your assignment\./u,
+  );
+  assert.doesNotMatch(readOnly, /Your agent ID|subagent_send|subagent_wait/u);
+
+  const sendOnly = childInstructions({ canSend: true, canWait: false }, "reporter");
   assert.match(sendOnly, /subagent_send/u);
   assert.doesNotMatch(sendOnly, /subagent_wait/u);
 
-  const waitOnly = childInstructions(CHILD_ID, { canSend: false, canWait: true });
+  const waitOnly = childInstructions({ canSend: false, canWait: true });
   assert.match(waitOnly, /subagent_wait/u);
   assert.doesNotMatch(waitOnly, /subagent_send/u);
 
   const managed = childInstructions(
-    CHILD_ID,
     { canSend: true, canWait: true },
     "worker",
     "Stay scoped.",
@@ -315,7 +319,7 @@ test("child instructions respect direct, indirect and hidden communication tools
   );
   assert.doesNotMatch(
     managed,
-    /You are a subagent|Finish with a concise report|Your agent ID|subagent_send|subagent_wait/u,
+    /You are a subagent|Messages from the parent|Finish with a concise report|subagent_send|subagent_wait/u,
   );
   assert.match(managed, /Role instructions \(worker\):\nStay scoped\./u);
 });
