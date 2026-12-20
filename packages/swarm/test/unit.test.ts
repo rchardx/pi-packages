@@ -9,7 +9,6 @@ import type {
   ManagedSpawnRequest,
   SubagentHostBridge,
 } from "@rchardx/pi-subagents/protocol";
-import { ansiKeyHint, ansiTheme, assertCardLines } from "../../../scripts/card-assertions.ts";
 import { formatRosterSection, formatStatusReport, SwarmBoard } from "../src/board.ts";
 import {
   MAX_AUTONOMOUS_POSTS,
@@ -28,6 +27,8 @@ import {
   renderSwarmCall,
   renderSwarmResult,
 } from "../src/render.ts";
+
+import { ansiKeyHint, ansiTheme, assertCardLines } from "../../../scripts/card-assertions.ts";
 
 function gate() {
   let release!: () => void;
@@ -466,6 +467,40 @@ test("roster excludes briefs and tool cards display results rather than raw argu
     ),
   );
   assert.equal(kill.trim(), "Killed @parser · 0.1s");
+
+  const call = renderSwarmCall(
+    { action: "add", name: "parser", brief: "Inspect ".repeat(20) },
+    ansiTheme,
+  );
+  assertCardLines(call.render(36), 36);
+  const statusExpanded = renderSwarmResult(
+    {
+      content: [],
+      details: {
+        action: "status",
+        workers: [
+          {
+            name: "parser",
+            role: "explorer",
+            state: "working",
+            elapsedMs: 4000,
+            briefSummary: "Inspect parser spans and end_marker_token",
+          },
+        ],
+        posts: [],
+      },
+    },
+    ctx,
+    ansiTheme,
+    { ...ctx, keyHint: ansiKeyHint },
+  );
+  const header = statusExpanded.render(100)[0];
+  assert.ok(header?.includes(ansiTheme.fg("dim", " · ") + ansiKeyHint("", "to collapse")));
+  assert.ok(
+    stripVTControlCharacters(statusExpanded.render(40).join(""))
+      .replaceAll(/\s+/gu, " ")
+      .includes("end_marker_token"),
+  );
 });
 
 test("notifications preview the latest post and isolate unclosed Markdown across board posts", async () => {
@@ -504,39 +539,7 @@ test("notifications preview the latest post and isolate unclosed Markdown across
     assert.notEqual(cursor, -1, `Missing or out of order: ${expected}`);
   }
 
-  for (const card of [
-    renderBoardNotification(message, options, ansiTheme),
-    renderSwarmCall({ action: "add", name: "parser", brief: "Inspect ".repeat(20) }, ansiTheme),
-  ]) {
-    assert.ok(card);
-    assertCardLines(card.render(36), 36);
-  }
-  const statusExpanded = renderSwarmResult(
-    {
-      content: [],
-      details: {
-        action: "status",
-        workers: [
-          {
-            name: "parser",
-            role: "explorer",
-            state: "working",
-            elapsedMs: 4000,
-            briefSummary: "Inspect parser spans and end_marker_token",
-          },
-        ],
-        posts: [],
-      },
-    },
-    { expanded: true, isPartial: false },
-    ansiTheme,
-    { ...keys, keyHint: ansiKeyHint, isError: false, durationMs: 50 },
-  );
-  const header = statusExpanded.render(100)[0];
-  assert.ok(header?.includes(ansiTheme.fg("dim", " · ") + ansiKeyHint("", "to collapse")));
-  assert.ok(
-    stripVTControlCharacters(statusExpanded.render(40).join(""))
-      .replaceAll(/\s+/gu, " ")
-      .includes("end_marker_token"),
-  );
+  const collapsed = renderBoardNotification(message, options, ansiTheme);
+  assert.ok(collapsed);
+  assertCardLines(collapsed.render(36), 36);
 });
