@@ -276,8 +276,8 @@ export default function background(pi: ExtensionAPI) {
     ...(builtin.promptSnippet ? { promptSnippet: builtin.promptSnippet } : {}),
     promptGuidelines: [
       ...(builtin.promptGuidelines ?? []),
-      "Use background: true (in tui/rpc modes) for long-running commands or servers rather than blocking the turn or detaching raw shell '&' processes; otherwise bound foreground commands with timeout.",
-      "Continue independent work while background jobs run—never poll or launch duplicates—and stop temporary background servers with bash_cancel once no longer needed.",
+      "In tui/rpc modes, use background: true for long-running commands or servers instead of blocking the turn or detaching with shell '&'. In print/json modes, run in the foreground with timeout.",
+      "While background jobs run, continue independent work or end your turn and wait for notification. Do not poll or launch duplicates.",
     ],
     parameters,
     ...(builtin.outputSchema
@@ -345,6 +345,7 @@ export default function background(pi: ExtensionAPI) {
     description:
       "Stop a running background bash job (tui/rpc modes only) and return its captured output tail without emitting a completion notification.",
     promptSnippet: "Stop a running background bash job",
+    promptGuidelines: ["Stop temporary background servers with bash_cancel when no longer needed."],
     parameters: cancelParameters,
     outputSchema: bashCancelOutputSchema,
     prepareLoadout: () =>

@@ -338,7 +338,7 @@ export class SessionJobs {
     if (this.jobs.size >= MAX_JOBS) {
       throw new Error(
         `${this.jobs.size} background jobs are already active (max ${MAX_JOBS}). ` +
-          "Wait for a job to finish or stop unneeded jobs with bash_cancel.",
+          "Wait for a job to finish or stop an unneeded job.",
       );
     }
     const controller = new AbortController();

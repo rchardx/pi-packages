@@ -271,7 +271,7 @@ test("foreground and background bash share Pi spawn context while enforcing outc
     bashInfo.description,
     /With background: true \(tui\/rpc modes only\), returns a job_id immediately/u,
   );
-  assert.match(session.systemPrompt, /never poll or launch duplicates/u);
+  assert.match(session.systemPrompt, /Do not poll or launch duplicates/u);
 
   const touchesBefore = statusTouches;
   const probe =
@@ -553,7 +553,7 @@ test("headless modes hide bash_cancel declarations, preserve persisted selection
     sessionManager: initialManager,
   });
   assert.ok(tui1.session.getActiveToolNames().includes("bash_cancel"));
-  assert.match(tui1.session.systemPrompt, /- bash_cancel:/u);
+  assert.match(tui1.session.systemPrompt, /Stop temporary background servers with bash_cancel/u);
   assert.match(
     tui1.session.getAllTools().find((tool) => tool.name === "bash_cancel")?.description ?? "",
     /\(tui\/rpc modes only\)/u,
@@ -576,10 +576,10 @@ test("headless modes hide bash_cancel declarations, preserve persisted selection
     const headless = await createTestSession(t, { directory, mode, sessionManager: reopened });
     assert.equal(headless.session.sessionId, initialId);
     assert.ok(headless.session.getActiveToolNames().includes("bash_cancel"));
-    assert.doesNotMatch(headless.session.systemPrompt, /- bash_cancel:/u);
+    assert.doesNotMatch(headless.session.systemPrompt, /bash_cancel/u);
     assert.match(
       headless.session.systemPrompt,
-      /otherwise bound foreground commands with timeout/u,
+      /In print\/json modes, run in the foreground with timeout/u,
     );
     await assert.rejects(
       headless.executeBash(`bg-${mode}`, { command: "true", background: true }),
