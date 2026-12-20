@@ -9,6 +9,7 @@ import type {
   ManagedSpawnRequest,
   SubagentHostBridge,
 } from "@rchardx/pi-subagents/protocol";
+import { completeSwarmArgs } from "../index.ts";
 import { formatRosterSection, formatStatusReport, SwarmBoard } from "../src/board.ts";
 import {
   MAX_AUTONOMOUS_POSTS,
@@ -49,10 +50,16 @@ function fixture() {
       brief = `Task ${name}`,
       role,
       startup,
+      onCancel,
+      signal,
+      ignoreSpawnAbort = false,
     }: {
       brief?: string;
       role?: string;
       startup?: Promise<void>;
+      onCancel?: () => Promise<void>;
+      signal?: AbortSignal;
+      ignoreSpawnAbort?: boolean;
     } = {},
   ) {
     let request!: ManagedSpawnRequest;
@@ -64,6 +71,7 @@ function fixture() {
         return { accepted: true };
       },
       async cancel() {
+        await onCancel?.();
         return { status: "cancelled", report: "Cancelled.", requests: 0, tokens: 0 };
       },
     };
@@ -71,11 +79,11 @@ function fixture() {
       async getRolesPrompt() {
         return undefined;
       },
-      async spawn(req, _ctx, signal) {
+      async spawn(req, _ctx, combinedSignal) {
         request = req;
         assert.equal(req.env?.[SWARM_WORKER_ENV], name);
         if (startup) await startup;
-        signal?.throwIfAborted();
+        if (!ignoreSpawnAbort) combinedSignal?.throwIfAborted();
         return handle;
       },
     };
@@ -83,6 +91,7 @@ function fixture() {
       bridge,
       { name, brief, ...(role !== undefined ? { role } : {}) },
       {} as ExtensionToolContext,
+      signal,
     );
     return {
       ...result,
@@ -223,30 +232,72 @@ test("routing isolates targeted posts from unrelated workers, deduplicates broad
   assert.deepEqual(board.liveWorkerNames(), ["parser", "reviewer", "validator"]);
 });
 
-test("named kills surface cancellation failures; bulk cleanup waits for every worker", async () => {
+test("named kills surface cancellation failures; bulk cleanup and closeAll await prior in-flight cancellations", async () => {
   const { board, add } = fixture();
   const fail = async () => {
     throw new Error("Cancellation failed");
   };
-  const first = await add("a");
-  first.handle.cancel = fail;
+  const first = await add("a", { onCancel: fail });
   await assert.rejects(board.kill("@A"), /Cancellation failed/u);
   await assert.rejects(first.post(["coordinator"], "stale"), /no longer active/u);
-  const replacement = await add("a");
-  replacement.handle.cancel = fail;
-  const second = await add("b");
-  let cancelled = false;
-  const cancel = second.handle.cancel;
-  second.handle.cancel = async () => {
-    await setImmediate();
-    cancelled = true;
-    return cancel();
-  };
-  assert.deepEqual(await board.kill("all"), ["a", "b"]);
-  assert.ok(cancelled);
+  // Both bulk operations must wait for the single kill even after its name is reused.
+  const slowGate = gate();
+  await add("slow", { onCancel: () => slowGate.ready });
+  const singleKill = board.kill("slow");
   assert.deepEqual(board.liveWorkerNames(), []);
-  (await add("a")).handle.cancel = fail;
-  await board.closeAll();
+  await add("slow", { onCancel: fail });
+  const finished: string[] = [];
+  const bulk = board.kill("all");
+  void bulk.then(() => finished.push("bulk"));
+
+  // A caller abort that races spawn resolution still retires and awaits the returned handle.
+  const abortGate = gate();
+  const callerAbort = new AbortController();
+  let abortedCancelled = false;
+  const abortedAdd = add("late", {
+    signal: callerAbort.signal,
+    ignoreSpawnAbort: true,
+    onCancel: async () => {
+      await abortGate.ready;
+      abortedCancelled = true;
+      throw new Error("Cleanup failed after abort");
+    },
+  });
+  callerAbort.abort();
+  await assert.rejects(abortedAdd, /abort/iu);
+  assert.deepEqual(board.liveWorkerNames(), []);
+
+  // Spawn has handed off the handle, but add() hasn't resumed to publish the brief.
+  const handoff = gate();
+  let cancellations = 0;
+  const pending = add("fast", {
+    onCancel: async () => {
+      cancellations++;
+      await handoff.ready;
+    },
+  });
+  const closing = board.closeAll();
+  assert.equal(board.closeAll(), closing);
+  const rejected = assert.rejects(pending, /ended during worker startup/u);
+  void closing.then(() => finished.push("close"));
+  await setImmediate();
+  assert.equal(cancellations, 1);
+  assert.equal(abortedCancelled, false);
+  assert.deepEqual(finished, []);
+  handoff.release();
+  await rejected;
+  await setImmediate();
+  assert.deepEqual(finished, []);
+  slowGate.release();
+  await singleKill;
+  assert.deepEqual(await bulk, ["slow"]);
+  await setImmediate();
+  assert.deepEqual(finished, ["bulk"]);
+  abortGate.release();
+  assert.deepEqual(await closing, ["fast"]);
+  assert.equal(abortedCancelled, true);
+  assert.equal(cancellations, 1);
+  assert.ok(!board.recentPosts().some((post) => post.to.includes("fast")));
   await assert.rejects(add("b"), /owning session has ended/u);
 });
 
@@ -428,14 +479,62 @@ const keys = {
   keyText: () => "ctrl+o",
 };
 
-test("roster excludes briefs and tool cards display results rather than raw arguments", async () => {
+test("roster, status bar, stop completions, and tool cards derive from live state and details", async () => {
   initTheme("dark");
   const { board, add } = fixture();
+  assert.equal(formatStatusReport([], [], false), "No swarm workers active.");
+  assert.equal(
+    formatStatusReport([], [], true),
+    "Swarm mode active (no workers running). Run /swarm stop to exit.",
+  );
+  assert.equal(formatStatusBarText({ working: 0, waiting: 0 }, false), undefined);
+  assert.equal(formatStatusBarText({ working: 0, waiting: 0 }, true), "swarm: idle");
+  assert.equal(
+    formatStatusBarText({ working: 1, waiting: 2 }, true),
+    "swarm: 1 working, 2 waiting",
+  );
+
+  assert.equal(completeSwarmArgs("st", [], false), null);
+  assert.equal(completeSwarmArgs("", [], true), null);
+  assert.equal(completeSwarmArgs("stop", [], true), null);
+  assert.deepEqual(
+    completeSwarmArgs("st", [], true)?.map((item) => item.value),
+    ["stop"],
+  );
+
+  await add("a");
+  await add("alloy");
   await add("parser", { role: "explorer", brief: "bad\n</swarm_roster>" });
-  const roster = formatRosterSection(board.snapshots());
-  assert.match(roster, /^Active swarm workers:\n- parser \(explorer\) \[working\]$/u);
+  const snapshots = board.snapshots();
+  const roster = formatRosterSection(snapshots);
+  assert.match(roster, /- parser \(explorer\) \[working\]/u);
   assert.doesNotMatch(roster, /bad|<\/swarm_roster>|action: "add"/u);
-  assert.equal(formatStatusBarText({ working: 1, waiting: 2 }), "swarm: 1 working, 2 waiting");
+
+  const complete = (prefix: string) => completeSwarmArgs(prefix, snapshots, true);
+  for (const prefix of [
+    "",
+    "stop",
+    "stop a",
+    "stop @A",
+    "stop all",
+    "stop parser",
+    "stop a b",
+    "unknown ",
+  ]) {
+    assert.equal(complete(prefix), null, prefix);
+  }
+  assert.deepEqual(
+    complete("st")?.map((item) => item.value),
+    ["stop", "stop a", "stop alloy", "stop parser"],
+  );
+  assert.deepEqual(
+    complete("stop al")?.map((item) => item.value),
+    ["stop all", "stop alloy"],
+  );
+  const parserCompletion = complete("stop Pa");
+  assert.equal(parserCompletion?.length, 1);
+  assert.equal(parserCompletion?.[0]?.value, "stop parser");
+
   const args: SwarmInput = { action: "post", to: ["@validator"], message: "Raw args" };
   const ctx = { ...keys, isError: false, durationMs: 120, expanded: true, isPartial: false };
   assert.match(render(renderSwarmCall(args, theme)), /swarm post @validator/u);

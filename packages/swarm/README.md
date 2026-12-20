@@ -13,27 +13,48 @@ Installed together with `@rchardx/pi-subagents` as part of the `pi-packages`
 suite; see [Installation and Nightly Snapshots](../../docs/installation.md) for
 local checkout and nightly snapshot setup.
 
-### Start and inspect a swarm
+### Start, inspect, and stop a swarm
 
-Start a swarm from the interactive editor with `/swarm <prompt>`:
+Start a swarm from an idle interactive editor with `/swarm <prompt>`:
 
 ```text
 /swarm Refactor AST spans in src/parser.ts and align src/validator.ts in parallel.
 ```
 
 `/swarm <prompt>` activates the `swarm` tool (`exposure: "model-only"`) for the
-current session and submits the request to the coordinator. Before activation,
-`swarm` has `defaultActive: false` so everyday single-agent chats and normal
-`subagent` usage are unaffected. While `swarm` is active, `prepareLoadout` hides
-standalone `subagent*` declarations so the coordinator sees a single,
-unambiguous multi-agent tool surface, and `before_agent_start` maintains a
-sanitized `<swarm_roster>` system-prompt section listing active worker names,
-roles, and states (`starting`, `working`, `waiting`).
+current session and submits the initial request to the coordinator (`ctx.isIdle()`
+is required; while a run or compaction is active, `/swarm <prompt>` declines
+without queuing). Before activation, `swarm` has `defaultActive: false` so
+everyday single-agent chats and normal `subagent` usage are unaffected. While
+`swarm` is active, Pi's status area shows `swarm: idle` (or live `working` /
+`waiting` counts once workers are spawned), `prepareLoadout` hides standalone
+`subagent*` declarations so the coordinator sees a single, unambiguous
+multi-agent tool surface, and `before_agent_start` maintains a sanitized
+`<swarm_roster>` system-prompt section listing active worker names, roles, and
+states (`starting`, `working`, `waiting`).
 
-Continue chatting directly with the coordinator in Pi's main editor on follow-up
-turns without repeating `/swarm`. Enter `/swarm` with no arguments at any time
-to inspect a read-only summary of active workers and recent board posts without
-starting a model turn.
+Continue chatting or steering the coordinator directly in Pi's main editor on
+follow-up turns without repeating `/swarm`. Enter `/swarm` with no arguments at
+any time to inspect a read-only summary of active workers and recent board posts
+without starting a model turn.
+
+To stop one active worker or exit swarm mode directly from the prompt (with TUI
+argument completion for `stop`, `all`, and live worker names):
+
+```text
+/swarm stop parser
+/swarm stop
+```
+
+- `/swarm stop <worker>` (or `@<worker>`) waits for that worker's managed
+  cancellation while keeping swarm mode active.
+- `/swarm stop` (or `/swarm stop all`) runs a non-reentrant swarm teardown:
+  concurrent stop calls share the same shutdown, new `/swarm <prompt>` starts
+  and `swarm` tool calls are rejected until managed cleanup finishes for all
+  live and already-stopping workers. Exiting clears the in-memory board and
+  status indicator, deactivates `swarm`, and restores standalone `subagent*`
+  tools for subsequent turns. Use `Esc` in TUI or host `abort` in RPC to
+  interrupt an in-flight coordinator response itself.
 
 ### Shared board and `@` target routing
 
@@ -138,9 +159,12 @@ Swarm workers require `tui` or `rpc` mode in the parent session on Linux or
 macOS. In `print` and `json` sessions, `prepareLoadout` hides `swarm`
 declarations and direct tool or command execution fails closed.
 
-- Exiting Pi, starting `/new`, `/resume`, `/fork`, or `/reload`, or calling
-  `swarm({ action: "kill", name })` terminates the worker process group
-  (`SIGTERM`, escalating to `SIGKILL` after `2s`).
+- Exiting Pi, starting `/new`, `/resume`, `/fork`, or `/reload`, running
+  `/swarm stop [<worker>|all]`, or calling `swarm({ action: "kill", name })`
+  requests termination of the targeted worker process group (`SIGTERM`,
+  escalating to `SIGKILL` after `2s`). The subagent runner bounds its
+  post-kill checks, so cleanup can finish while the OS still reports a
+  descendant in the group.
 - Per-cycle execution deadlines run only while a worker is actively `working`,
   not while idle in `waiting`, and per-cycle turn budgets reset on each wakeup.
 

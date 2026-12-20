@@ -62,6 +62,7 @@ export function formatPostBlock(post: BoardPost): string {
 
 export class SwarmBoard {
   private readonly workers = new Map<string, WorkerRecord>();
+  private readonly stopping = new Set<Promise<void>>();
   private readonly posts: BoardPost[] = [];
   private readonly options: SwarmBoardOptions;
   private readonly maxConcurrent: number;
@@ -70,6 +71,7 @@ export class SwarmBoard {
   private autonomousPosts = 0;
   private peerWakePaused = false;
   private closed = false;
+  private closePromise?: Promise<string[]>;
 
   constructor(options: SwarmBoardOptions) {
     this.options = options;
@@ -231,19 +233,20 @@ export class SwarmBoard {
         ctx,
         combinedSignal,
       );
+      // Retirement waits for startupDone and owns cancellation, even across spawn handoff.
+      worker.handle = handle;
       if (this.closed || worker.state === "killed") {
-        await handle.cancel();
-        if (this.workers.get(name) === worker) {
-          this.workers.delete(name);
-        }
         throw new Error(
           this.closed
             ? "The owning session ended during worker startup."
             : `Worker "${name}" was killed during startup.`,
         );
       }
+      if (signal?.aborted) {
+        void this.retireWorker(worker).catch(() => {});
+        signal.throwIfAborted();
+      }
       this.retainPost(briefPost);
-      worker.handle = handle;
       if (handle.role) worker.role = handle.role;
       worker.state = "working";
       worker.cycleStartedAt = Date.now();
@@ -290,20 +293,30 @@ export class SwarmBoard {
     }
   }
 
-  private async stopWorker(worker: WorkerRecord): Promise<void> {
+  private retireWorker(worker: WorkerRecord): Promise<void> {
     worker.state = "killed";
-    this.workers.delete(worker.name);
+    if (this.workers.get(worker.name) === worker) {
+      this.workers.delete(worker.name);
+    }
+    const stopping = worker.startupDone.then(async () => {
+      await worker.handle?.cancel();
+    });
+    const settled = stopping
+      .catch(() => {})
+      .finally(() => {
+        this.stopping.delete(settled);
+      });
+    this.stopping.add(settled);
     worker.startupAbort.abort();
-    await worker.startupDone;
-    await worker.handle?.cancel();
+    return stopping;
   }
 
   private async stopAll(): Promise<string[]> {
-    const targets = [...this.workers.values()];
-    const stopping = targets.map((worker) => this.stopWorker(worker));
+    const names = this.liveWorkerNames();
+    for (const worker of this.workers.values()) void this.retireWorker(worker).catch(() => {});
     if (!this.closed) this.options.onUpdate();
-    await Promise.allSettled(stopping);
-    return targets.map((worker) => worker.name);
+    await Promise.all(this.stopping);
+    return names;
   }
 
   async kill(rawName: string | undefined): Promise<string[]> {
@@ -322,17 +335,22 @@ export class SwarmBoard {
     const name = validateWorkerName(normalized);
     const worker = this.workers.get(name);
     if (!worker) throw new Error(`Unknown worker "${name}".`);
-    const stopping = this.stopWorker(worker);
+    const stopping = this.retireWorker(worker);
     this.options.onUpdate();
-    await stopping;
-    this.checkQuiescence();
+    try {
+      await stopping;
+    } finally {
+      this.checkQuiescence();
+    }
     return [name];
   }
 
-  async closeAll(): Promise<void> {
-    this.closed = true;
-    await this.stopAll();
-    this.options.onUpdate();
+  closeAll(): Promise<string[]> {
+    if (!this.closePromise) {
+      this.closed = true;
+      this.closePromise = this.stopAll().finally(() => this.options.onUpdate());
+    }
+    return this.closePromise;
   }
 
   hasPendingCoordinatorUpdate(options?: { requireQuiescence?: boolean }): boolean {
@@ -654,9 +672,12 @@ export class SwarmBoard {
 export function formatStatusReport(
   snapshots: readonly WorkerSnapshot[],
   posts: readonly BoardPost[],
+  active = false,
 ): string {
   if (snapshots.length === 0 && posts.length === 0) {
-    return "No swarm workers active.";
+    return active
+      ? "Swarm mode active (no workers running). Run /swarm stop to exit."
+      : "No swarm workers active.";
   }
   const sections: string[] = [];
   if (snapshots.length === 0) {

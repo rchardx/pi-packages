@@ -1,5 +1,6 @@
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { AutocompleteItem } from "@earendil-works/pi-tui";
 import {
   CHILD_ENV,
   installRootDelivery,
@@ -7,6 +8,7 @@ import {
   isToolReachable,
   SUBAGENT_TOOL_NAMES,
   type SubagentChildBridge,
+  singleLine,
   subagentChildBridge,
   subagentHostBridge,
 } from "@rchardx/pi-subagents/protocol";
@@ -29,8 +31,10 @@ import {
   SwarmPostOutputSchema,
   SwarmPostParameters,
   validateWorkerName,
+  type WorkerSnapshot,
 } from "./src/protocol.ts";
 import {
+  formatDuration,
   formatStatusBarText,
   renderBoardNotification,
   renderSwarmCall,
@@ -43,6 +47,51 @@ function assertPersistentHostMode(ctx: ExtensionContext): void {
   if (!isPersistentHostMode(ctx.mode)) {
     throw new Error("Swarm workers require tui or rpc mode; print/json sessions cannot own them.");
   }
+}
+
+export function completeSwarmArgs(
+  prefix: string,
+  workers: readonly WorkerSnapshot[],
+  active: boolean,
+): AutocompleteItem[] | null {
+  if (!active && workers.length === 0) return null;
+  const [subcommand, target, ...rest] = prefix.trimStart().split(/\s+/u);
+  const completingStop = target === undefined;
+  if (completingStop) {
+    if (!subcommand || subcommand === "stop" || !"stop".startsWith(subcommand)) return null;
+  } else if (subcommand !== "stop" || rest.length > 0) {
+    return null;
+  }
+
+  const needle = normalizeTargetName(target ?? "");
+  // Enter accepts the highlighted suggestion; never redirect a complete command.
+  if (needle === "all" || workers.some((worker) => worker.name === needle)) return null;
+
+  const items: AutocompleteItem[] = [];
+  if ("all".startsWith(needle)) {
+    const summary = workers.length
+      ? `${workers.length} active worker${workers.length === 1 ? "" : "s"}`
+      : "idle";
+    items.push({
+      value: completingStop ? "stop" : "stop all",
+      label: completingStop ? "stop" : "all",
+      description: `Stop all workers and exit swarm mode (${summary})`,
+    });
+  }
+  for (const worker of workers) {
+    if (!worker.name.startsWith(needle)) continue;
+    items.push({
+      value: `stop ${worker.name}`,
+      label: completingStop ? `stop ${worker.name}` : worker.name,
+      description: [
+        ...(worker.role ? [worker.role] : []),
+        worker.state,
+        formatDuration(worker.elapsedMs),
+        worker.briefSummary,
+      ].join(" · "),
+    });
+  }
+  return items.length > 0 ? items : null;
 }
 
 function registerWorkerMode(pi: ExtensionAPI, rawWorkerName: string): void {
@@ -98,6 +147,7 @@ export default function swarm(pi: ExtensionAPI) {
   }
 
   let board: SwarmBoard | undefined;
+  let closing: Promise<string[]> | undefined;
   let currentCtx: ExtensionContext | undefined;
   let persistentModeAvailable = false;
   let sessionClosed = false;
@@ -112,10 +162,14 @@ export default function swarm(pi: ExtensionAPI) {
     },
   });
 
+  function isSwarmActive(): boolean {
+    return persistentModeAvailable && !closing && pi.getActiveTools().includes(SWARM_TOOL_NAME);
+  }
+
   function updateStatus(ctx = currentCtx): void {
     if (!ctx || sessionClosed) return;
     const counts = board?.counts() ?? { working: 0, waiting: 0 };
-    ctx.ui.setStatus("swarm", formatStatusBarText(counts));
+    ctx.ui.setStatus("swarm", formatStatusBarText(counts, isSwarmActive()));
   }
 
   function ensureBoard(): SwarmBoard {
@@ -129,11 +183,35 @@ export default function swarm(pi: ExtensionAPI) {
     return board;
   }
 
-  function activateSwarmTool(): void {
+  function activateSwarmTool(): boolean {
     const active = pi.getActiveTools();
     if (!active.includes(SWARM_TOOL_NAME)) {
       pi.setActiveTools([...active, SWARM_TOOL_NAME]);
     }
+    return isSwarmActive();
+  }
+
+  function deactivateSwarmTool(): boolean {
+    const active = pi.getActiveTools();
+    if (!active.includes(SWARM_TOOL_NAME)) return false;
+    pi.setActiveTools(active.filter((name) => name !== SWARM_TOOL_NAME));
+    return true;
+  }
+
+  function closeSwarm(ctx: ExtensionContext): Promise<string[]> | undefined {
+    if (closing) return closing;
+    const wasActive = deactivateSwarmTool();
+    if (!wasActive && !board) return undefined;
+
+    const target = board;
+    board = undefined;
+    closing = (target?.closeAll() ?? Promise.resolve([])).finally(() => {
+      closing = undefined;
+      deactivateSwarmTool();
+      updateStatus(ctx);
+    });
+    updateStatus(ctx);
+    return closing;
   }
 
   pi.on("session_start", (_event, ctx) => {
@@ -146,8 +224,9 @@ export default function swarm(pi: ExtensionAPI) {
     updateStatus(ctx);
   });
 
-  pi.on("before_agent_start", async (event) => {
-    if (persistentModeAvailable && isToolReachable(SWARM_TOOL_NAME, event.systemPromptOptions)) {
+  pi.on("before_agent_start", async (event, ctx) => {
+    updateStatus(ctx);
+    if (isSwarmActive() && isToolReachable(SWARM_TOOL_NAME, event.systemPromptOptions)) {
       const rolesPrompt = await subagentHostBridge.tryAcquire(pi)?.getRolesPrompt();
       event.systemPromptOptions.sections.swarm_roster = formatRosterSection(
         board?.snapshots() ?? [],
@@ -159,11 +238,16 @@ export default function swarm(pi: ExtensionAPI) {
     return undefined;
   });
 
+  pi.on("session_tree", (_event, ctx) => {
+    currentCtx = ctx;
+    updateStatus(ctx);
+  });
+
   pi.on("session_shutdown", async (_event, ctx) => {
     sessionClosed = true;
     delivery.close();
     try {
-      await board?.closeAll();
+      await Promise.allSettled([closing, board?.closeAll()]);
     } finally {
       ctx.ui.setStatus("swarm", undefined);
     }
@@ -172,27 +256,89 @@ export default function swarm(pi: ExtensionAPI) {
   pi.registerMessageRenderer<BoardUpdateDetails>(SWARM_NOTIFICATION_TYPE, renderBoardNotification);
 
   pi.registerCommand("swarm", {
-    description: "Start or steer a swarm with <prompt>, or inspect active workers and board posts",
+    description:
+      "Start a swarm when idle with <prompt>, inspect active workers, or stop [<worker>|all]",
+    getArgumentCompletions: (prefix) =>
+      persistentModeAvailable && !closing
+        ? completeSwarmArgs(prefix, board?.snapshots() ?? [], isSwarmActive())
+        : null,
     handler: async (args, ctx) => {
       assertPersistentHostMode(ctx);
       const prompt = args.trim();
       if (!prompt) {
+        if (closing) {
+          ctx.ui.notify("Swarm is stopping.", "info");
+          return;
+        }
         ctx.ui.notify(
-          formatStatusReport(board?.snapshots() ?? [], board?.recentPosts() ?? []),
+          formatStatusReport(board?.snapshots() ?? [], board?.recentPosts() ?? [], isSwarmActive()),
           "info",
         );
         return;
       }
 
-      subagentHostBridge.acquire(pi);
-      activateSwarmTool();
-      updateStatus(ctx);
-      const userMessage = `/swarm ${prompt}`;
-      if (ctx.isIdle()) {
-        pi.sendUserMessage(userMessage);
-      } else {
-        pi.sendUserMessage(userMessage, { deliverAs: "steer" });
+      const [subcommand, target, ...rest] = prompt.split(/\s+/u);
+      if (subcommand === "stop") {
+        const name = target === undefined ? "all" : normalizeTargetName(target);
+        if (rest.length > 0 || !name) {
+          ctx.ui.notify("Usage: /swarm stop [<worker>|all]", "error");
+          return;
+        }
+        if (name === "all") {
+          const killed = await closeSwarm(ctx);
+          if (sessionClosed) return;
+          if (!killed) {
+            ctx.ui.notify("Swarm mode is not active.", "info");
+            return;
+          }
+          const note = killed.length
+            ? ` (stopped ${killed.map((worker) => `@${worker}`).join(", ")})`
+            : "";
+          ctx.ui.notify(`Exited swarm mode${note}.`, "info");
+          return;
+        }
+        if (closing) {
+          ctx.ui.notify("Swarm is already stopping.", "info");
+          return;
+        }
+        if (!board?.liveWorkerNames().includes(name)) {
+          ctx.ui.notify(
+            `No active swarm worker "@${singleLine(name, 64)}" in this session.`,
+            "error",
+          );
+          return;
+        }
+        await board.kill(name);
+        if (sessionClosed) return;
+        updateStatus(ctx);
+        ctx.ui.notify(`Stopped swarm worker @${name}.`, "info");
+        return;
       }
+
+      if (closing) {
+        ctx.ui.notify(
+          "Swarm is stopping; wait for cleanup to finish before restarting.",
+          "warning",
+        );
+        return;
+      }
+      if (!ctx.isIdle()) {
+        ctx.ui.notify(
+          isSwarmActive()
+            ? "Swarm is active; send follow-up instructions directly in chat, or run /swarm stop."
+            : "Session is busy; wait until Pi is idle before starting /swarm.",
+          "warning",
+        );
+        return;
+      }
+
+      subagentHostBridge.acquire(pi);
+      if (!activateSwarmTool()) {
+        ctx.ui.notify("The swarm tool is unavailable in this session.", "error");
+        return;
+      }
+      updateStatus(ctx);
+      pi.sendUserMessage(`/swarm ${prompt}`);
     },
   });
 
@@ -218,6 +364,9 @@ export default function swarm(pi: ExtensionAPI) {
     renderResult: renderSwarmResult,
     async execute(_toolCallId, params, signal, _onUpdate, ctx) {
       assertPersistentHostMode(ctx);
+      if (!isSwarmActive()) {
+        throw new Error("Swarm mode is not active; start a swarm with /swarm <prompt>.");
+      }
       signal?.throwIfAborted();
       const activeBoard = ensureBoard();
 

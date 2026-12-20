@@ -23,14 +23,18 @@ type RenderContext = Pick<
   "durationMs" | "isError" | "keyHint"
 >;
 
-export function formatStatusBarText(counts: {
-  working: number;
-  waiting: number;
-}): string | undefined {
+export function formatStatusBarText(
+  counts: {
+    working: number;
+    waiting: number;
+  },
+  active = false,
+): string | undefined {
   const parts: string[] = [];
   if (counts.working > 0) parts.push(`${counts.working} working`);
   if (counts.waiting > 0) parts.push(`${counts.waiting} waiting`);
-  return parts.length > 0 ? `swarm: ${parts.join(", ")}` : undefined;
+  if (parts.length > 0) return `swarm: ${parts.join(", ")}`;
+  return active ? "swarm: idle" : undefined;
 }
 
 export function renderSwarmCall(args: Partial<SwarmInput> | undefined, theme: Theme) {
