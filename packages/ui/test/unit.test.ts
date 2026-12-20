@@ -478,14 +478,23 @@ test("resolveCompactToolRenderer preserves compact suite tools and collapses bui
   });
 
   // Suite tools and custom extension tools with own renderers pass through untouched.
-  const customRenderer: ToolRenderers = {
+  const customRenderer = {
     renderCall: () => new Text("custom-call", 0, 0),
     renderResult: () => new Text("custom-result", 0, 0),
-  };
+  } satisfies ToolRenderers;
   for (const name of ["ask", "subagent", "swarm", "web_search", "bash_cancel", "my_custom_tool"]) {
     assert.equal(
       resolveCompactToolRenderer(name, () => customRenderer),
       customRenderer,
+    );
+  }
+  for (const renderer of [
+    { renderCall: customRenderer.renderCall },
+    { renderResult: customRenderer.renderResult },
+  ]) {
+    assert.equal(
+      resolveCompactToolRenderer("custom", () => renderer),
+      renderer,
     );
   }
   // Built-ins, codemode, MCP tools, and tools without custom renderers use compact renderers.
@@ -603,6 +612,15 @@ test("resolveCompactToolRenderer preserves compact suite tools and collapses bui
     "three",
   ]);
 
+  for (const shell of ["bash", "powershell"]) {
+    const command = `echo 'a   b' ${"x".repeat(80)} END`;
+    const card = makeCard(shell, { command });
+    assert.equal(cardLines(card, false, 32).length, 1);
+    const expanded = cardLines(card, true, 32);
+    assert.ok(expanded[0]?.includes("'a   b'"));
+    assert.ok(expanded.join("").endsWith("END"));
+  }
+
   const bgBashCard = makeCard("bash", { command: "npm run dev", background: true });
   bgBashCard.updateResult({
     content: [{ type: "text", text: "Background job bg_1234abcd started." }],
@@ -614,6 +632,35 @@ test("resolveCompactToolRenderer preserves compact suite tools and collapses bui
     "$ npm run dev",
     "Started background job bg_1234abcd · 0.1s",
   ]);
+
+  // Report output lines, not inferred search hits or directory entries.
+  for (const [name, text] of [
+    ["grep", "No matches found"],
+    ["find", "No files found matching pattern"],
+    ["ls", "(empty directory)"],
+  ] as const) {
+    const card = makeCard(name, {});
+    card.updateResult({ content: [{ type: "text", text }], isError: false });
+    assert.match(cardLines(card)[1] ?? "", /^1 line ·/u);
+    assert.ok(cardLines(card, true).includes(text));
+  }
+
+  for (const name of ["read", "codemode", "mcp__docs__image"]) {
+    const card = makeCard(name, {});
+    card.updateResult({
+      content: [{ type: "image", data: "AA==", mimeType: "image/png" }],
+      details: name === "read" ? { imageUnsupportedByModel: "text-only" } : undefined,
+      isError: false,
+    });
+    const collapsed = cardLines(card);
+    assert.equal(collapsed.length, 2);
+    const expanded = cardLines(card, true).join("\n");
+    assert.match(expanded, /image\/png/u);
+    if (name === "read") {
+      assert.match(collapsed[1] ?? "", /model saw placeholder/u);
+      assert.match(expanded, /text-only does not support images/u);
+    }
+  }
 
   // 4. codemode: collapsed hides script and nested calls; expanded shows script, calls, and output.
   const codeCard = makeCard("codemode", {

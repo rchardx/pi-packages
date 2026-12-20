@@ -18,7 +18,7 @@ collapsing built-in, `codemode`, and MCP tool rows into compact cards:
 
 - **Collapsed (`expanded: false`, default):** renders a single-line call header
   and a single-line result summary (`+added / -removed` diff counts for `edit`,
-  line/file/match/entry counts, background job start notices, or single-line
+  output line counts, background job start notices, or single-line
   error summaries) with an expand shortcut hint.
 - **Expanded (`Ctrl+O` globally or left-click on an individual card):** renders
   full syntax-highlighted file content (`write`/`read`), full intra-line diffs
@@ -26,7 +26,7 @@ collapsing built-in, `codemode`, and MCP tool rows into compact cards:
   and full command or MCP output.
 - **Suite passthrough:** compact renderers owned by sibling suite packages
   (`ask`, `bash_cancel`, `subagent*`, `swarm`, `web_fetch`, `web_search`) and
-  custom extension tools that supply their own `renderCall` and `renderResult`
+  custom extension tools that supply their own `renderCall` or `renderResult`
   pass through unchanged.
 
 ### Two-line inline statusline footer

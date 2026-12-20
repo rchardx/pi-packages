@@ -20,11 +20,13 @@ import {
   type TruncationResult,
 } from "@earendil-works/pi-coding-agent";
 import {
-  CURSOR_MARKER,
   type Component,
   Container,
+  CURSOR_MARKER,
   getCapabilities,
+  getImageDimensions,
   hyperlink,
+  imageFallback,
   Spacer,
   sliceByColumn,
   stripTerminalSequences,
@@ -166,9 +168,22 @@ function joinSummaryRow(
   return items.join(sep);
 }
 
-function extractTextOutput(result: AgentToolResult<unknown>): string {
+function extractOutput(
+  result: AgentToolResult<unknown>,
+  showImages: boolean,
+  codemode: boolean,
+): string {
+  const inlineImages = showImages && getCapabilities().images;
   return result.content
-    .flatMap((block) => (block.type === "text" ? [sanitizeToolText(block.text)] : []))
+    .flatMap((block, index) => {
+      if (block.type === "text") {
+        if (codemode && index === 0 && CODEMODE_SCRIPT_HEADER.test(block.text)) return [];
+        return [sanitizeToolText(block.text)];
+      }
+      if (inlineImages) return [];
+      const dimensions = getImageDimensions(block.data, block.mimeType) ?? undefined;
+      return [sanitizeToolText(imageFallback(block.mimeType, dimensions))];
+    })
     .join("\n");
 }
 
@@ -347,8 +362,8 @@ function renderCompactCall(
       typeof record?.timeout === "number" && Number.isFinite(record.timeout)
         ? theme.fg("muted", ` (timeout ${record.timeout}s)`)
         : "";
-    if (context.expanded && typeof rawCmd === "string" && rawCmd.includes("\n")) {
-      const cleanCmd = sanitizeToolText(rawCmd).trim().replaceAll("\t", "   ");
+    if (context.expanded && typeof rawCmd === "string" && rawCmd.length > 0) {
+      const cleanCmd = sanitizeToolText(rawCmd).replaceAll("\t", "   ");
       return new Text(theme.fg("toolTitle", theme.bold(`${prompt} ${cleanCmd}`)) + timeout, 0, 0);
     }
     const prefix = `${theme.fg("toolTitle", theme.bold(prompt))} `;
@@ -514,16 +529,6 @@ function formatCodemodeCalls(
   });
 }
 
-function stripCodemodeHeader(result: AgentToolResult<unknown>): string {
-  const [first, ...rest] = result.content;
-  const blocks =
-    first?.type === "text" && CODEMODE_SCRIPT_HEADER.test(first.text) ? rest : result.content;
-  return blocks
-    .flatMap((block) => (block.type === "text" ? [sanitizeToolText(block.text)] : []))
-    .join("\n")
-    .trim();
-}
-
 function renderCompactResult(
   toolName: string,
   result: AgentToolResult<unknown>,
@@ -538,71 +543,41 @@ function renderCompactResult(
       ? context.keyHint("app.tools.expand", expanded ? "to collapse" : "to expand")
       : undefined;
 
+  const getOutput = () => extractOutput(result, context.showImages, toolName === "codemode");
+
   if (context.isError) {
-    const rawError =
-      toolName === "codemode"
-        ? stripCodemodeHeader(result) || extractTextOutput(result).trim()
-        : extractTextOutput(result).trim();
-    const message = rawError || "Tool execution failed";
-    const lines = trimTrailingBlankLines(message.split("\n"));
-    const record = isRecord(context.args) ? context.args : undefined;
-    const errorExpandable =
-      lines.length > 1 ||
-      (toolName === "write" && typeof record?.content === "string" && record.content.length > 0) ||
-      (toolName === "codemode" &&
-        (typeof record?.code === "string" ||
-          ((result.details as CodemodeToolDetails | undefined)?.calls?.length ?? 0) > 0)) ||
-      ((toolName === "bash" || toolName === "powershell") &&
-        typeof record?.command === "string" &&
-        record.command.includes("\n")) ||
-      (!(
-        toolName === "edit" ||
-        toolName === "write" ||
-        toolName === "read" ||
-        toolName === "bash" ||
-        toolName === "powershell" ||
-        toolName === "codemode" ||
-        toolName === "find" ||
-        toolName === "grep" ||
-        toolName === "ls"
-      ) &&
-        record !== undefined &&
-        Object.keys(record).length > 0);
+    const message = getOutput().trimEnd() || "Tool execution failed";
+    const lines = message.split("\n");
     if (!expanded) {
       const firstLine = singleLine(lines[0] ?? message, 120);
       const more = lines.length > 1 ? [theme.fg("dim", `+${lines.length - 1} lines`)] : [];
       const durPart = duration ? [theme.fg("dim", duration)] : [];
-      const tailParts = [
-        ...more,
-        ...durPart,
-        ...(errorExpandable ? [hint(true) ?? ""] : []),
-      ].filter(Boolean);
+      const tailParts = [...more, ...durPart, hint(true)].filter(Boolean);
       const sep = theme.fg("dim", " · ");
       const suffix = tailParts.length > 0 ? `${sep}${tailParts.join(sep)}` : "";
       return oneLineText(theme.fg("error", firstLine), theme, "", suffix);
     }
     const view = new Container();
-    if (duration || hint(true)) {
-      view.addChild(
-        new Text(
-          joinSummaryRow(
-            [theme.fg("error", "Error"), ...(duration ? [theme.fg("dim", duration)] : [])],
-            theme,
-            hint(true),
-          ),
-          0,
-          0,
+
+    view.addChild(
+      new Text(
+        joinSummaryRow(
+          [theme.fg("error", "Error"), ...(duration ? [theme.fg("dim", duration)] : [])],
+          theme,
+          hint(true),
         ),
-      );
-      if (toolName === "codemode") {
-        const calls = (result.details as CodemodeToolDetails | undefined)?.calls ?? [];
-        if (calls.length > 0) {
-          view.addChild(new Spacer(1));
-          view.addChild(new Text(formatCodemodeCalls(calls, true, theme).join("\n"), 0, 0));
-        }
+        0,
+        0,
+      ),
+    );
+    if (toolName === "codemode") {
+      const calls = (result.details as CodemodeToolDetails | undefined)?.calls ?? [];
+      if (calls.length > 0) {
+        view.addChild(new Spacer(1));
+        view.addChild(new Text(formatCodemodeCalls(calls, true, theme).join("\n"), 0, 0));
       }
-      view.addChild(new Spacer(1));
     }
+    view.addChild(new Spacer(1));
     view.addChild(new Text(theme.fg("error", message.replaceAll("\t", "   ")), 0, 0));
     return view;
   }
@@ -638,7 +613,7 @@ function renderCompactResult(
       }
       return view;
     }
-    const text = extractTextOutput(result);
+    const text = getOutput();
     const lines = countNonEmptyLines(text);
     const label = lines > 0 ? `Running (${lines} ${lines === 1 ? "line" : "lines"})` : "Running…";
     if (!expanded || lines === 0) {
@@ -647,7 +622,7 @@ function renderCompactResult(
     const view = new Container();
     view.addChild(new Text(joinSummaryRow([theme.fg("dim", label)], theme, hint(true)), 0, 0));
     view.addChild(new Spacer(1));
-    view.addChild(new Text(theme.fg("toolOutput", text.trim().replaceAll("\t", "   ")), 0, 0));
+    view.addChild(new Text(theme.fg("toolOutput", text.trimEnd().replaceAll("\t", "   ")), 0, 0));
     return view;
   }
 
@@ -688,20 +663,21 @@ function renderCompactResult(
   }
 
   if (toolName === "read") {
-    const text = extractTextOutput(result);
+    const text = getOutput();
     const hasImage = result.content.some((block) => block.type === "image");
     const unsupportedModel =
       isRecord(result.details) && typeof result.details.imageUnsupportedByModel === "string"
         ? sanitizeToolText(result.details.imageUnsupportedByModel)
         : undefined;
-    const lineCount = hasImage && !text.trim() ? 0 : countNonEmptyLines(text);
+    const lineCount = countNonEmptyLines(text);
     const truncation = getTruncation(result.details);
-    const parts: string[] = [];
-    if (hasImage && lineCount === 0) {
-      parts.push(theme.fg("dim", "Image loaded"));
-    } else {
-      parts.push(theme.fg("dim", `${lineCount} ${lineCount === 1 ? "line" : "lines"}`));
-    }
+    const parts = [
+      theme.fg(
+        "dim",
+        hasImage ? "Image loaded" : `${lineCount} ${lineCount === 1 ? "line" : "lines"}`,
+      ),
+    ];
+    if (!expanded && unsupportedModel) parts.push(theme.fg("warning", "model saw placeholder"));
     if (truncation?.truncated) {
       parts.push(
         theme.fg(
@@ -713,25 +689,12 @@ function renderCompactResult(
       );
     }
     if (duration) parts.push(theme.fg("dim", duration));
-    const hasExpandable = lineCount > 0 || Boolean(truncation?.truncated);
-    const header = joinSummaryRow(parts, theme, hint(hasExpandable));
-
-    if (!expanded) {
-      if (!unsupportedModel) return oneLineText(header, theme);
-      const view = new Container();
-      view.addChild(oneLineText(header, theme));
-      view.addChild(
-        new Text(
-          theme.fg(
-            "warning",
-            `[${unsupportedModel} does not support images; it saw a placeholder instead]`,
-          ),
-          0,
-          0,
-        ),
-      );
-      return view;
-    }
+    const header = joinSummaryRow(
+      parts,
+      theme,
+      hint(lineCount > 0 || Boolean(truncation || unsupportedModel)),
+    );
+    if (!expanded) return oneLineText(header, theme);
 
     const view = new Container();
     view.addChild(new Text(header, 0, 0));
@@ -769,7 +732,7 @@ function renderCompactResult(
   if (toolName === "codemode") {
     const details = result.details as CodemodeToolDetails | undefined;
     const calls = details?.calls ?? [];
-    const output = stripCodemodeHeader(result);
+    const output = getOutput().trimEnd();
     const outputLines = countNonEmptyLines(output);
     const failedCalls = calls.filter((c) => c.status === "error").length;
     const parts: string[] = [];
@@ -829,7 +792,7 @@ function renderCompactResult(
   }
 
   // bash, powershell, find, grep, ls, tool_search, MCP tools, and generic custom tools.
-  let rawText = extractTextOutput(result).trim();
+  let rawText = getOutput().trimEnd();
   const truncation = getTruncation(result.details);
   const fullPath = getFullOutputPath(result.details);
   const fullError = getFullOutputError(result.details);
@@ -841,22 +804,7 @@ function renderCompactResult(
     }
   }
   const lineCount = countNonEmptyLines(rawText);
-  const noun =
-    toolName === "find"
-      ? lineCount === 1
-        ? "file"
-        : "files"
-      : toolName === "grep"
-        ? lineCount === 1
-          ? "match"
-          : "matches"
-        : toolName === "ls"
-          ? lineCount === 1
-            ? "entry"
-            : "entries"
-          : lineCount === 1
-            ? "line"
-            : "lines";
+  const noun = lineCount === 1 ? "line" : "lines";
   const parts: string[] = [];
   if (lineCount > 0) {
     parts.push(theme.fg("dim", `${lineCount} ${noun}`));
@@ -878,20 +826,8 @@ function renderCompactResult(
   if (duration) parts.push(theme.fg("dim", duration));
 
   const record = isRecord(context.args) ? context.args : undefined;
-  const multiLineCall =
-    ((toolName === "bash" || toolName === "powershell") &&
-      typeof record?.command === "string" &&
-      record.command.includes("\n")) ||
-    (!(
-      toolName === "bash" ||
-      toolName === "powershell" ||
-      toolName === "find" ||
-      toolName === "grep" ||
-      toolName === "ls"
-    ) &&
-      record !== undefined &&
-      Object.keys(record).length > 0);
-  const hasExpandable = lineCount > 0 || wasTruncated || multiLineCall;
+  const hasExpandable =
+    lineCount > 0 || wasTruncated || (record !== undefined && Object.keys(record).length > 0);
   const header = joinSummaryRow(parts, theme, hint(hasExpandable));
 
   if (!expanded) return oneLineText(header, theme);
@@ -952,7 +888,7 @@ export const resolveCompactToolRenderer: ToolRendererResolver = (toolName, next)
     toolName === "list_mcp_resource_templates" ||
     toolName === "read_mcp_resource" ||
     toolName.startsWith("mcp__");
-  if (!isBuiltInOrVerbose && base?.renderCall && base?.renderResult) {
+  if (!isBuiltInOrVerbose && (base?.renderCall || base?.renderResult)) {
     return base;
   }
   return createCompactToolRenderers(toolName);
