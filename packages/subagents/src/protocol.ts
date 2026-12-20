@@ -405,7 +405,9 @@ export function childInstructions(
       lines.push("Use subagent_send to message the parent.");
     }
     if (communication.canWait) {
-      lines.push("Ending a turn without calling subagent_wait finishes your task permanently.");
+      lines.push(
+        "If you need a reply from the parent, call subagent_wait instead of giving a final answer. A final answer ends your task unless a message is already queued.",
+      );
     }
   }
   const base = lines.join("\n");
