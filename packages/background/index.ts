@@ -177,10 +177,11 @@ export default function background(pi: ExtensionAPI) {
 
   pi.on("session_start", (_event, ctx) => {
     currentCtx = ctx;
-    // createAgentSession evaluates prepareLoadout before bindExtensions sets ctx.mode;
-    // re-apply active tools so session.systemPrompt and before_agent_start reflect the bound mode.
+    // Re-register bash and re-apply active tools once ctx.mode is bound so promptGuidelines and
+    // bash_cancel's prepareLoadout reflect the active session mode.
     const active = pi.getActiveTools();
-    if (active.includes(CANCEL_TOOL_NAME)) pi.setActiveTools(active);
+    pi.registerTool(bashTool);
+    pi.setActiveTools(active);
     updateStatus();
   });
 
@@ -263,7 +264,7 @@ export default function background(pi: ExtensionAPI) {
     },
   });
 
-  pi.registerTool({
+  const bashTool: ToolDefinition<typeof parameters, BashDetails, BashRenderState> = {
     name: "bash",
     label: builtin.label,
     description:
@@ -274,11 +275,19 @@ export default function background(pi: ExtensionAPI) {
       "With background: true (tui/rpc modes only), returns a job_id immediately while the command keeps running, " +
       "then notifies automatically with the exit status and a bounded output tail on completion (no temp file; redirect stdout/stderr to a file when you need live logs or full output).",
     ...(builtin.promptSnippet ? { promptSnippet: builtin.promptSnippet } : {}),
-    promptGuidelines: [
-      ...(builtin.promptGuidelines ?? []),
-      "In tui/rpc modes, use background: true for long-running commands or servers instead of blocking the turn or detaching with shell '&'. In print/json modes, run in the foreground with timeout.",
-      "While background jobs run, continue independent work or end your turn and wait for notification. Do not poll or launch duplicates.",
-    ],
+    get promptGuidelines() {
+      return [
+        ...(builtin.promptGuidelines ?? []),
+        ...(currentCtx && backgroundAllowed(currentCtx)
+          ? [
+              "Use background: true for long-running commands or servers instead of blocking the turn or detaching with shell '&'.",
+              "While background jobs run, continue independent work or end your turn and wait for notification. Do not poll or launch duplicates.",
+            ]
+          : [
+              "Background bash execution is unavailable in this session; run commands in the foreground with timeout.",
+            ]),
+      ];
+    },
     parameters,
     ...(builtin.outputSchema
       ? { outputSchema: Type.Union([builtin.outputSchema, backgroundOutputSchema]) }
@@ -337,7 +346,8 @@ export default function background(pi: ExtensionAPI) {
         structuredContent: { job_id: job.id },
       };
     },
-  });
+  };
+  pi.registerTool(bashTool);
 
   pi.registerTool({
     name: CANCEL_TOOL_NAME,

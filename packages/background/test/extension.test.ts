@@ -553,6 +553,14 @@ test("headless modes hide bash_cancel declarations, preserve persisted selection
     sessionManager: initialManager,
   });
   assert.ok(tui1.session.getActiveToolNames().includes("bash_cancel"));
+  assert.match(
+    tui1.session.systemPrompt,
+    /Use background: true for long-running commands or servers/u,
+  );
+  assert.doesNotMatch(
+    tui1.session.systemPrompt,
+    /Background bash execution is unavailable in this session/u,
+  );
   assert.match(tui1.session.systemPrompt, /Stop temporary background servers with bash_cancel/u);
   assert.match(
     tui1.session.getAllTools().find((tool) => tool.name === "bash_cancel")?.description ?? "",
@@ -576,10 +584,13 @@ test("headless modes hide bash_cancel declarations, preserve persisted selection
     const headless = await createTestSession(t, { directory, mode, sessionManager: reopened });
     assert.equal(headless.session.sessionId, initialId);
     assert.ok(headless.session.getActiveToolNames().includes("bash_cancel"));
-    assert.doesNotMatch(headless.session.systemPrompt, /bash_cancel/u);
+    assert.doesNotMatch(
+      headless.session.systemPrompt,
+      /bash_cancel|While background jobs run|Use background: true/u,
+    );
     assert.match(
       headless.session.systemPrompt,
-      /In print\/json modes, run in the foreground with timeout/u,
+      /Background bash execution is unavailable in this session; run commands in the foreground with timeout\./u,
     );
     await assert.rejects(
       headless.executeBash(`bg-${mode}`, { command: "true", background: true }),
@@ -600,4 +611,9 @@ test("headless modes hide bash_cancel declarations, preserve persisted selection
   assert.equal(tui2.session.sessionId, initialId);
   assert.ok(tui2.session.getActiveToolNames().includes("bash_cancel"));
   assert.match(tui2.session.systemPrompt, /- bash_cancel:/u);
+  assert.match(tui2.session.systemPrompt, /While background jobs run/u);
+  assert.doesNotMatch(
+    tui2.session.systemPrompt,
+    /Background bash execution is unavailable in this session/u,
+  );
 });
