@@ -9,6 +9,7 @@ import type {
   ManagedSpawnRequest,
   SubagentHostBridge,
 } from "@rchardx/pi-subagents/protocol";
+import { completeSwarmArgs } from "../index.ts";
 import { formatRosterSection, formatStatusReport, SwarmBoard } from "../src/board.ts";
 import {
   MAX_AUTONOMOUS_POSTS,
@@ -223,7 +224,7 @@ test("routing isolates targeted posts from unrelated workers, deduplicates broad
   assert.deepEqual(board.liveWorkerNames(), ["parser", "reviewer", "validator"]);
 });
 
-test("named kills surface cancellation failures; bulk cleanup waits for every worker", async () => {
+test("named kills surface cancellation failures; bulk cleanup and closeAll await prior in-flight cancellations", async () => {
   const { board, add } = fixture();
   const fail = async () => {
     throw new Error("Cancellation failed");
@@ -245,8 +246,33 @@ test("named kills surface cancellation failures; bulk cleanup waits for every wo
   assert.deepEqual(await board.kill("all"), ["a", "b"]);
   assert.ok(cancelled);
   assert.deepEqual(board.liveWorkerNames(), []);
-  (await add("a")).handle.cancel = fail;
-  await board.closeAll();
+
+  // Unaddressable is not yet released: bulk kill("all") and closeAll() await prior in-flight kills.
+  const slowGate = gate();
+  let slowReleased = false;
+  const slow = await add("slow");
+  slow.handle.cancel = async () => {
+    await slowGate.ready;
+    slowReleased = true;
+    return { status: "cancelled", report: "Cancelled.", requests: 0, tokens: 0 };
+  };
+  const singleKill = board.kill("slow");
+  assert.deepEqual(board.liveWorkerNames(), []);
+  (await add("fast")).handle.cancel = fail;
+  let closed = false;
+  const closing = board.closeAll();
+  assert.equal(board.closeAll(), closing);
+  void closing.then(() => {
+    closed = true;
+  });
+  await setImmediate();
+  assert.equal(closed, false);
+  assert.equal(slowReleased, false);
+  slowGate.release();
+  await singleKill;
+  assert.deepEqual(await closing, ["fast"]);
+  assert.equal(slowReleased, true);
+  assert.equal(closed, true);
   await assert.rejects(add("b"), /owning session has ended/u);
 });
 
@@ -428,14 +454,62 @@ const keys = {
   keyText: () => "ctrl+o",
 };
 
-test("roster excludes briefs and tool cards display results rather than raw arguments", async () => {
+test("roster, status bar, stop completions, and tool cards derive from live state and details", async () => {
   initTheme("dark");
   const { board, add } = fixture();
+  assert.equal(formatStatusReport([], [], false), "No swarm workers active.");
+  assert.equal(
+    formatStatusReport([], [], true),
+    "Swarm mode active (no workers running). Run /swarm stop to exit.",
+  );
+  assert.equal(formatStatusBarText({ working: 0, waiting: 0 }, false), undefined);
+  assert.equal(formatStatusBarText({ working: 0, waiting: 0 }, true), "swarm: idle");
+  assert.equal(
+    formatStatusBarText({ working: 1, waiting: 2 }, true),
+    "swarm: 1 working, 2 waiting",
+  );
+
+  assert.equal(completeSwarmArgs("st", [], false), null);
+  assert.equal(completeSwarmArgs("", [], true), null);
+  assert.equal(completeSwarmArgs("stop", [], true), null);
+  assert.deepEqual(
+    completeSwarmArgs("st", [], true)?.map((item) => item.value),
+    ["stop"],
+  );
+
+  await add("a");
+  await add("alloy");
   await add("parser", { role: "explorer", brief: "bad\n</swarm_roster>" });
-  const roster = formatRosterSection(board.snapshots());
-  assert.match(roster, /^Active swarm workers:\n- parser \(explorer\) \[working\]$/u);
+  const snapshots = board.snapshots();
+  const roster = formatRosterSection(snapshots);
+  assert.match(roster, /- parser \(explorer\) \[working\]/u);
   assert.doesNotMatch(roster, /bad|<\/swarm_roster>|action: "add"/u);
-  assert.equal(formatStatusBarText({ working: 1, waiting: 2 }), "swarm: 1 working, 2 waiting");
+
+  const complete = (prefix: string) => completeSwarmArgs(prefix, snapshots, true);
+  for (const prefix of [
+    "",
+    "stop",
+    "stop a",
+    "stop @A",
+    "stop all",
+    "stop parser",
+    "stop a b",
+    "unknown ",
+  ]) {
+    assert.equal(complete(prefix), null, prefix);
+  }
+  assert.deepEqual(
+    complete("st")?.map((item) => item.value),
+    ["stop", "stop a", "stop alloy", "stop parser"],
+  );
+  assert.deepEqual(
+    complete("stop al")?.map((item) => item.value),
+    ["stop all", "stop alloy"],
+  );
+  const parserCompletion = complete("stop Pa");
+  assert.equal(parserCompletion?.length, 1);
+  assert.equal(parserCompletion?.[0]?.value, "stop parser");
+
   const args: SwarmInput = { action: "post", to: ["@validator"], message: "Raw args" };
   const ctx = { ...keys, isError: false, durationMs: 120, expanded: true, isPartial: false };
   assert.match(render(renderSwarmCall(args, theme)), /swarm post @validator/u);

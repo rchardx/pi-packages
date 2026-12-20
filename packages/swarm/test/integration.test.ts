@@ -39,6 +39,12 @@ function post(target: string, message: string) {
   return [{ name: "swarm_post", args: { to: [target], message } }];
 }
 
+interface HostOptions {
+  mode?: "rpc" | "print";
+  codemode?: boolean;
+  excludeTools?: string[];
+}
+
 async function setup(t: TestContext, respond: (turn: Turn) => Reply) {
   const dir = await mkdtemp(join(tmpdir(), "pi-swarm-int-"));
   const env = process.env;
@@ -54,7 +60,7 @@ async function setup(t: TestContext, respond: (turn: Turn) => Reply) {
   t.after(mock.close);
   await writeFile(join(dir, "models.json"), mock.modelsJson);
 
-  async function host(mode: "rpc" | "print" = "rpc", codemode = false) {
+  async function host({ mode = "rpc", codemode = false, excludeTools }: HostOptions = {}) {
     const runtime = await createAgentSessionRuntime(
       async ({ cwd, agentDir, sessionManager }) => {
         const modelRuntime = await ModelRuntime.create({
@@ -83,7 +89,12 @@ async function setup(t: TestContext, respond: (turn: Turn) => Reply) {
               : [subagentsPath, swarmPath],
           },
         });
-        const created = await createAgentSessionFromServices({ services, sessionManager, model });
+        const created = await createAgentSessionFromServices({
+          services,
+          sessionManager,
+          model,
+          ...(excludeTools ? { excludeTools } : {}),
+        });
         return { ...created, services, diagnostics: services.diagnostics };
       },
       { cwd: dir, agentDir: dir, sessionManager: SessionManager.inMemory(dir) },
@@ -113,27 +124,31 @@ function execute(session: AgentSession, args: SwarmInput, signal?: AbortSignal) 
   return tool.execute("call", args, signal, undefined, ctx);
 }
 
-function hasUpdate(session: AgentSession, text: string) {
+function boardUpdates(session: AgentSession): string[] {
   return session.sessionManager
     .getEntries()
-    .some(
-      (entry) =>
-        entry.type === "custom_message" &&
-        entry.customType === SWARM_NOTIFICATION_TYPE &&
-        typeof entry.content === "string" &&
-        entry.content.includes(text),
+    .flatMap((entry) =>
+      entry.type === "custom_message" &&
+      entry.customType === SWARM_NOTIFICATION_TYPE &&
+      typeof entry.content === "string"
+        ? [entry.content]
+        : [],
     );
 }
 
-test("coordinator and warm role workers exchange board posts and attribute child usage", async (t) => {
-  let coordinator: Turn | undefined;
+test("swarm lifecycle covers idle start, native chat follow-ups, single-worker stop, full exit, and clean restart", async (t) => {
+  let firstCoordinator: Turn | undefined;
+  let latestRoot: Turn | undefined;
   let parser: Turn | undefined;
   let validator: Turn | undefined;
+  let secondWaveAuditor: Turn | undefined;
+
   const { dir, host } = await setup(t, (turn) => {
     const { text, results } = turn;
     if (text.includes("<swarm_roster>")) {
-      coordinator ??= turn;
-      if (!results.length) {
+      firstCoordinator ??= turn;
+      latestRoot = turn;
+      if (text.includes("/swarm Coordinate parser and validator") && !results.length) {
         return [
           swarm({
             action: "add",
@@ -149,10 +164,18 @@ test("coordinator and warm role workers exchange board posts and attribute child
           }),
         ];
       }
-      if (text.includes("Ask parser to confirm clamping")) {
-        if (results.length === 2) return [swarm({ action: "kill", name: "validator" })];
-        if (results.length === 3)
-          return [swarm({ action: "post", to: ["@parser"], message: "Confirm negative offsets." })];
+      if (text.includes("/swarm Audit fresh board") && results.length === 3) {
+        return [
+          swarm({
+            action: "add",
+            name: "auditor",
+            role: "explorer",
+            brief: "Verify fresh board numbering.",
+          }),
+        ];
+      }
+      if (text.includes("Ask parser to confirm clamping") && results.length === 2) {
+        return [swarm({ action: "post", to: ["@parser"], message: "Confirm negative offsets." })];
       }
     } else if (text.includes('You are swarm worker "@parser"')) {
       parser = turn;
@@ -170,9 +193,15 @@ test("coordinator and warm role workers exchange board posts and attribute child
         return post("@coordinator", "Validator aligned with Span.");
       }
       if (!results.length) return post("parser", "Validator ready for Span contract.");
+    } else if (text.includes('You are swarm worker "@auditor"')) {
+      secondWaveAuditor = turn;
+      if (!results.length) return post("coordinator", "Fresh board ready.");
+    } else {
+      latestRoot = turn;
     }
     return "Done.";
   });
+
   await writeFile(
     join(dir, "subagents.json"),
     JSON.stringify({
@@ -182,25 +211,39 @@ test("coordinator and warm role workers exchange board posts and attribute child
       },
     }),
   );
+
   const { session, statuses, notices } = await host();
   assert.ok(session.getActiveToolNames().includes("subagent"));
   await session.prompt("/swarm");
   assert.deepEqual(notices, ["No swarm workers active."]);
+  await session.prompt("/swarm stop");
+  assert.equal(notices.at(-1), "Swarm mode is not active.");
   assert.ok(!session.getActiveToolNames().includes("swarm"));
+  assert.equal(statuses.get("swarm"), undefined);
 
+  // 1. Start from idle and decline /swarm <prompt> while a run is active.
+  let busyStartPromise: Promise<void> | undefined;
+  const unsubBusy = session.subscribe((event) => {
+    if (event.type === "message_start" && event.message.role === "assistant" && !busyStartPromise) {
+      busyStartPromise = session.prompt("/swarm Do not queue while busy");
+    }
+  });
   await session.prompt("/swarm Coordinate parser and validator");
   await waitFor(
     () =>
-      hasUpdate(session, "Validator aligned with Span.") &&
+      boardUpdates(session).some((content) => content.includes("Validator aligned with Span.")) &&
       statuses.get("swarm") === "swarm: 2 waiting" &&
       !session.isStreaming,
     "validator handoff and idle workers",
   );
-  assert.ok(coordinator && parser && validator);
-  assert.ok(coordinator.tools.includes("swarm"));
-  assert.ok(!coordinator.tools.includes("subagent"));
-  assert.match(coordinator.text, /Configured subagent roles:\n- explorer/u);
-  assert.doesNotMatch(coordinator.text, /<subagent_roles>/u);
+  unsubBusy();
+  await busyStartPromise;
+  assert.match(notices.at(-1) ?? "", /send follow-up instructions directly in chat/u);
+  assert.ok(firstCoordinator && parser && validator);
+  assert.ok(firstCoordinator.tools.includes("swarm"));
+  assert.ok(!firstCoordinator.tools.includes("subagent"));
+  assert.match(firstCoordinator.text, /Configured subagent roles:\n- explorer/u);
+  assert.doesNotMatch(firstCoordinator.text, /<subagent_roles>/u);
   assert.deepEqual(parser.tools, ["read", "swarm_post"]);
   assert.match(parser.text, /- swarm_post: Post a message on the shared swarm board/u);
   assert.match(parser.text, /<subagent_child>[\s\S]*Operate strictly within your assigned scope/u);
@@ -209,12 +252,23 @@ test("coordinator and warm role workers exchange board posts and attribute child
   assert.ok(!validator.tools.includes("write"));
   assert.equal(statuses.get("subagents"), undefined);
 
+  // 2. Inspect and stop a single worker without leaving swarm mode.
   await session.prompt("/swarm");
   assert.match(notices.at(-1) ?? "", /parser \[waiting, role: explorer\][\s\S]*HANDOFF:/u);
+  await session.prompt("/swarm stop extra arg");
+  assert.equal(notices.at(-1), "Usage: /swarm stop [<worker>|all]");
+  await session.prompt("/swarm stop ghost");
+  assert.equal(notices.at(-1), 'No active swarm worker "@ghost" in this session.');
+  await session.prompt("/swarm stop @Validator");
+  assert.equal(notices.at(-1), "Stopped swarm worker @validator.");
+  assert.equal(statuses.get("swarm"), "swarm: 1 waiting");
+  assert.ok(session.getActiveToolNames().includes("swarm"));
+
+  // 3. Continue via native chat turn in Pi without repeating /swarm.
   await session.prompt("Ask parser to confirm clamping");
   await waitFor(
     () =>
-      hasUpdate(session, "Clamped negative offsets") &&
+      boardUpdates(session).some((content) => content.includes("Clamped negative offsets")) &&
       statuses.get("swarm") === "swarm: 1 waiting" &&
       !session.isStreaming,
     "warm parser follow-up",
@@ -226,11 +280,40 @@ test("coordinator and warm role workers exchange board posts and attribute child
     /Posted #\d+ to @coordinator\. Active targets: @coordinator \(or "all"\)\./u,
   );
 
+  // 4. Full /swarm stop exits swarm mode, clears status, and restores standalone subagent tools.
+  await session.prompt("/swarm stop");
+  assert.equal(notices.at(-1), "Exited swarm mode (stopped @parser).");
+  assert.equal(statuses.get("swarm"), undefined);
+  assert.ok(!session.getActiveToolNames().includes("swarm"));
+  await session.prompt("/swarm");
+  assert.equal(notices.at(-1), "No swarm workers active.");
+
+  await session.prompt("Ordinary chat after exiting swarm");
+  assert.ok(latestRoot?.tools.includes("subagent"));
+  assert.ok(!latestRoot?.tools.includes("swarm"));
+  assert.doesNotMatch(latestRoot?.text ?? "", /<swarm_roster>/u);
+  assert.match(latestRoot?.text ?? "", /<subagent_roles>/u);
+
+  // 5. Restarting /swarm opens a fresh board starting at post #1 with no stale history.
+  await session.prompt("/swarm Audit fresh board");
+  await waitFor(
+    () =>
+      boardUpdates(session).some((content) => content.includes("Fresh board ready.")) &&
+      statuses.get("swarm") === "swarm: 1 waiting" &&
+      !session.isStreaming,
+    "restarted swarm wave",
+  );
+  assert.match(secondWaveAuditor?.text ?? "", /#1 \[coordinator -> @auditor\]/u);
+  assert.doesNotMatch(secondWaveAuditor?.text ?? "", /HANDOFF:|Clamped negative offsets/u);
+  await session.prompt("/swarm stop all");
+  assert.equal(notices.at(-1), "Exited swarm mode (stopped @auditor).");
+  assert.equal(statuses.get("swarm"), undefined);
+
   const usage = session.sessionManager.getEntries().filter((entry) => entry.type === "usage");
-  assert.ok(usage.length >= 4);
+  assert.ok(usage.length >= 5);
   assert.deepEqual(
     new Set(usage.map((entry) => entry.note)),
-    new Set(["parser (explorer)", "validator (focused)"]),
+    new Set(["parser (explorer)", "validator (focused)", "auditor (explorer)"]),
   );
   assert.ok(
     usage.every(
@@ -244,7 +327,79 @@ test("coordinator and warm role workers exchange board posts and attribute child
   assert.ok(session.getSessionStats().cost > 0);
 });
 
-test("print and ordinary child sessions cannot own workers; codemode and deactivation respect the active loadout", async (t) => {
+test("non-reentrant shutdown shares one close result, blocks new starts until workers exit, and fails closed", async (t) => {
+  const { dir, host } = await setup(t, () => [
+    {
+      name: "bash",
+      args: {
+        command: "trap '' TERM; echo $$ > child.pid.tmp && mv child.pid.tmp child.pid; sleep 60",
+      },
+    },
+  ]);
+  await writeFile(join(dir, "subagents.json"), JSON.stringify({ maxConcurrent: 1 }));
+  const { session, statuses, notices } = await host();
+  await assert.rejects(execute(session, { action: "status" }), /Swarm mode is not active/u);
+
+  session.setActiveToolsByName([...session.getActiveToolNames(), "swarm"]);
+  const invalid: [SwarmInput, RegExp][] = [
+    [{ action: "add", name: "w1", message: "wrong" }, /pass 'brief' instead of 'message'/u],
+    [{ action: "add", name: "w1", to: ["w2"], brief: "x" }, /Parameter 'to' is not used/u],
+    [
+      { action: "post", name: "@Sleeper", message: "hi" },
+      /pass to: \["sleeper"\] instead of 'name'/u,
+    ],
+    [{ action: "post", to: ["sleeper"], brief: "hi" }, /pass 'message' instead of 'brief'/u],
+    [{ action: "kill", to: ["@Sleeper"] }, /pass name: "sleeper" instead of 'to'/u],
+  ];
+  for (const [args, pattern] of invalid) await assert.rejects(execute(session, args), pattern);
+
+  const sleeper = { action: "add", name: "sleeper", brief: "Hold SIGTERM until SIGKILL." } as const;
+  await assert.rejects(execute(session, sleeper, AbortSignal.abort()), /abort|cancel/iu);
+  await execute(session, sleeper);
+  await assert.rejects(
+    execute(session, { ...sleeper, name: "second" }),
+    /At most 1 child agents may run in this session/u,
+  );
+
+  const pidFile = join(dir, "child.pid");
+  await waitFor(() => existsSync(pidFile), "worker shell PID");
+  const pid = Number(await readFile(pidFile, "utf8"));
+  assert.ok(isPidAlive(pid));
+
+  // Model-side kill("all") reaps workers while keeping swarm mode active (`swarm: idle`).
+  await execute(session, { action: "kill", name: "all" });
+  await waitFor(() => !isPidAlive(pid), "worker shell exit after kill all");
+  assert.equal(statuses.get("swarm"), "swarm: idle");
+  await session.prompt("/swarm");
+  assert.match(notices.at(-1) ?? "", /Workers: none active\./u);
+
+  // Spawn another SIGTERM-ignoring worker (~2s grace window) to exercise concurrent teardown.
+  await rm(pidFile, { force: true });
+  await execute(session, sleeper);
+  await waitFor(() => existsSync(pidFile), "restarted worker shell PID");
+  const secondPid = Number(await readFile(pidFile, "utf8"));
+  assert.ok(isPidAlive(secondPid));
+
+  notices.length = 0;
+  const firstStop = session.prompt("/swarm stop");
+  const secondStop = session.prompt("/swarm stop all");
+  // While teardown is still awaiting SIGKILL escalation, starts and tool calls are blocked.
+  await session.prompt("/swarm Premature restart during teardown");
+  await assert.rejects(execute(session, { action: "status" }), /Swarm mode is not active/u);
+  await Promise.all([firstStop, secondStop]);
+
+  assert.ok(!isPidAlive(secondPid));
+  assert.equal(statuses.get("swarm"), undefined);
+  assert.ok(!session.getActiveToolNames().includes("swarm"));
+  assert.ok(session.isIdle);
+  assert.deepEqual(notices, [
+    "Swarm is stopping; wait for cleanup to finish before restarting.",
+    "Exited swarm mode (stopped @sleeper).",
+    "Exited swarm mode (stopped @sleeper).",
+  ]);
+});
+
+test("print, excluded-tool, and ordinary child sessions cannot own workers; codemode respects active loadouts", async (t) => {
   let latest: Turn | undefined;
   const { dir, host } = await setup(t, (turn) => {
     latest = turn;
@@ -256,7 +411,14 @@ test("print and ordinary child sessions cannot own workers; codemode and deactiv
       roles: { explorer: { description: "Read-only codebase explorer", tools: ["read"] } },
     }),
   );
-  const { session: print } = await host("print");
+
+  const excluded = await host({ excludeTools: ["swarm"] });
+  await excluded.session.prompt("/swarm Do not start");
+  assert.match(excluded.notices.at(-1) ?? "", /swarm tool is unavailable/u);
+  assert.ok(excluded.session.isIdle);
+  assert.equal(excluded.statuses.get("swarm"), undefined);
+
+  const { session: print } = await host({ mode: "print" });
   print.setActiveToolsByName(["read", "swarm"]);
   await print.prompt("Print mode");
   assert.deepEqual(latest?.tools, ["read"]);
@@ -271,50 +433,15 @@ test("print and ordinary child sessions cannot own workers; codemode and deactiv
   assert.equal(child.getToolDefinition("swarm"), undefined);
   assert.equal(child.getToolDefinition("swarm_post"), undefined);
 
-  const { session } = await host("rpc", true);
+  const { session, statuses } = await host({ codemode: true });
   session.setActiveToolsByName(["read", "subagent", "codemode", "swarm"]);
   await session.prompt("Codemode swarm turn");
+  assert.equal(statuses.get("swarm"), "swarm: idle");
   assert.match(latest?.text ?? "", /<swarm_roster>[\s\S]*Configured subagent roles:\n- explorer/u);
   assert.doesNotMatch(latest?.text ?? "", /<subagent_roles>/u);
   session.setActiveToolsByName(["read", "subagent"]);
   await session.prompt("Normal non-swarm turn");
+  assert.equal(statuses.get("swarm"), undefined);
   assert.deepEqual(latest?.tools, ["read", "subagent"]);
   assert.doesNotMatch(latest?.text ?? "", /<swarm_roster>/u);
-});
-
-test("swarm validates actions, shares the child concurrency limit and kills worker process groups", async (t) => {
-  const { dir, host } = await setup(t, () => [
-    {
-      name: "bash",
-      args: { command: "echo $$ > child.pid.tmp && mv child.pid.tmp child.pid && sleep 60" },
-    },
-  ]);
-  await writeFile(join(dir, "subagents.json"), JSON.stringify({ maxConcurrent: 1 }));
-  const { session, statuses } = await host();
-  session.setActiveToolsByName([...session.getActiveToolNames(), "swarm"]);
-  const invalid: [SwarmInput, RegExp][] = [
-    [{ action: "add", name: "w1", message: "wrong" }, /pass 'brief' instead of 'message'/u],
-    [{ action: "add", name: "w1", to: ["w2"], brief: "x" }, /Parameter 'to' is not used/u],
-    [
-      { action: "post", name: "@Sleeper", message: "hi" },
-      /pass to: \["sleeper"\] instead of 'name'/u,
-    ],
-    [{ action: "post", to: ["sleeper"], brief: "hi" }, /pass 'message' instead of 'brief'/u],
-    [{ action: "kill", to: ["@Sleeper"] }, /pass name: "sleeper" instead of 'to'/u],
-  ];
-  for (const [args, pattern] of invalid) await assert.rejects(execute(session, args), pattern);
-  const sleeper = { action: "add", name: "sleeper", brief: "Hold the worker open." } as const;
-  await assert.rejects(execute(session, sleeper, AbortSignal.abort()), /abort|cancel/iu);
-  await execute(session, sleeper);
-  await assert.rejects(
-    execute(session, { ...sleeper, name: "second" }),
-    /At most 1 child agents may run in this session/u,
-  );
-  const pidFile = join(dir, "child.pid");
-  await waitFor(() => existsSync(pidFile), "worker shell PID");
-  const pid = Number(await readFile(pidFile, "utf8"));
-  assert.ok(isPidAlive(pid));
-  await execute(session, { action: "kill", name: "all" });
-  await waitFor(() => !isPidAlive(pid), "worker shell exit");
-  assert.equal(statuses.get("swarm"), undefined);
 });

@@ -62,6 +62,7 @@ export function formatPostBlock(post: BoardPost): string {
 
 export class SwarmBoard {
   private readonly workers = new Map<string, WorkerRecord>();
+  private readonly stopping = new Map<WorkerRecord, Promise<void>>();
   private readonly posts: BoardPost[] = [];
   private readonly options: SwarmBoardOptions;
   private readonly maxConcurrent: number;
@@ -70,6 +71,7 @@ export class SwarmBoard {
   private autonomousPosts = 0;
   private peerWakePaused = false;
   private closed = false;
+  private closePromise?: Promise<string[]>;
 
   constructor(options: SwarmBoardOptions) {
     this.options = options;
@@ -232,10 +234,8 @@ export class SwarmBoard {
         combinedSignal,
       );
       if (this.closed || worker.state === "killed") {
-        await handle.cancel();
-        if (this.workers.get(name) === worker) {
-          this.workers.delete(name);
-        }
+        worker.handle = handle;
+        await this.retireWorker(worker);
         throw new Error(
           this.closed
             ? "The owning session ended during worker startup."
@@ -290,19 +290,38 @@ export class SwarmBoard {
     }
   }
 
-  private async stopWorker(worker: WorkerRecord): Promise<void> {
+  private retireWorker(worker: WorkerRecord): Promise<void> {
     worker.state = "killed";
-    this.workers.delete(worker.name);
-    worker.startupAbort.abort();
-    await worker.startupDone;
-    await worker.handle?.cancel();
+    if (this.workers.get(worker.name) === worker) {
+      this.workers.delete(worker.name);
+    }
+    const existing = this.stopping.get(worker);
+    if (existing) return existing;
+    const task = (async () => {
+      worker.startupAbort.abort();
+      await worker.startupDone;
+      const handle = worker.handle;
+      delete worker.handle;
+      await handle?.cancel();
+    })();
+    const tracked = task.then(
+      () => {},
+      () => {},
+    );
+    this.stopping.set(worker, tracked);
+    void tracked.finally(() => {
+      if (this.stopping.get(worker) === tracked) {
+        this.stopping.delete(worker);
+      }
+    });
+    return task;
   }
 
   private async stopAll(): Promise<string[]> {
     const targets = [...this.workers.values()];
-    const stopping = targets.map((worker) => this.stopWorker(worker));
+    const tasks = targets.map((worker) => this.retireWorker(worker));
     if (!this.closed) this.options.onUpdate();
-    await Promise.allSettled(stopping);
+    await Promise.allSettled([...tasks, ...this.stopping.values()]);
     return targets.map((worker) => worker.name);
   }
 
@@ -322,17 +341,28 @@ export class SwarmBoard {
     const name = validateWorkerName(normalized);
     const worker = this.workers.get(name);
     if (!worker) throw new Error(`Unknown worker "${name}".`);
-    const stopping = this.stopWorker(worker);
+    const stopping = this.retireWorker(worker);
     this.options.onUpdate();
-    await stopping;
-    this.checkQuiescence();
+    try {
+      await stopping;
+    } finally {
+      this.checkQuiescence();
+    }
     return [name];
   }
 
-  async closeAll(): Promise<void> {
-    this.closed = true;
-    await this.stopAll();
-    this.options.onUpdate();
+  closeAll(): Promise<string[]> {
+    if (!this.closePromise) {
+      this.closed = true;
+      this.closePromise = (async () => {
+        try {
+          return await this.stopAll();
+        } finally {
+          this.options.onUpdate();
+        }
+      })();
+    }
+    return this.closePromise;
   }
 
   hasPendingCoordinatorUpdate(options?: { requireQuiescence?: boolean }): boolean {
@@ -654,9 +684,12 @@ export class SwarmBoard {
 export function formatStatusReport(
   snapshots: readonly WorkerSnapshot[],
   posts: readonly BoardPost[],
+  active = false,
 ): string {
   if (snapshots.length === 0 && posts.length === 0) {
-    return "No swarm workers active.";
+    return active
+      ? "Swarm mode active (no workers running). Run /swarm stop to exit."
+      : "No swarm workers active.";
   }
   const sections: string[] = [];
   if (snapshots.length === 0) {
