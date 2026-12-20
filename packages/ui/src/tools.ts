@@ -1,6 +1,3 @@
-import { homedir } from "node:os";
-import { isAbsolute, relative, resolve, sep } from "node:path";
-import { pathToFileURL } from "node:url";
 import {
   type AgentToolResult,
   type CodemodeToolDetails,
@@ -25,7 +22,6 @@ import {
   CURSOR_MARKER,
   getCapabilities,
   getImageDimensions,
-  hyperlink,
   imageFallback,
   Spacer,
   sliceByColumn,
@@ -114,36 +110,6 @@ export function oneLineText(
       return [sliceByColumn(full, 0, budget, true) + ending];
     },
   };
-}
-
-function shortenHome(rawPath: string): string {
-  const home = process.env.HOME || process.env.USERPROFILE || homedir();
-  if (!home) return rawPath;
-  const resolvedHome = resolve(home);
-  const resolvedPath = isAbsolute(rawPath) ? resolve(rawPath) : undefined;
-  if (!resolvedPath) return rawPath;
-  const rel = relative(resolvedHome, resolvedPath);
-  const inside = rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
-  if (!inside) return rawPath;
-  return rel === "" ? "~" : `~${sep}${rel}`;
-}
-
-function formatToolPath(
-  rawPath: unknown,
-  theme: Theme,
-  cwd: string,
-  emptyFallback?: string,
-): string {
-  if (rawPath !== undefined && rawPath !== null && typeof rawPath !== "string") {
-    return theme.fg("error", "[invalid arg]");
-  }
-  const clean = typeof rawPath === "string" ? sanitizeToolText(rawPath).trim() : "";
-  const value = clean || emptyFallback || "";
-  if (!value) return theme.fg("toolOutput", "...");
-  const display = theme.fg("accent", shortenHome(value));
-  if (!getCapabilities().hyperlinks) return display;
-  const target = isAbsolute(value) ? value : resolve(cwd, value);
-  return hyperlink(display, pathToFileURL(target).href);
 }
 
 function formatDuration(ms: number | undefined): string | undefined {
@@ -281,7 +247,7 @@ function formatGenericArgsExpanded(args: unknown): string {
   if (entries.length === 0) return "";
   return entries
     .map(([key, val]) => {
-      const cleanKey = singleLine(String(key), 64);
+      const cleanKey = sanitizeToolText(String(key));
       const raw =
         typeof val === "string"
           ? sanitizeToolText(val)
@@ -309,19 +275,31 @@ function renderCompactCall(
   context: RenderContext,
 ): Component {
   const record = isRecord(args) ? args : undefined;
+  const argument = (value: string, limit: number) =>
+    context.expanded ? sanitizeToolText(value) : singleLine(value, limit);
+  const heading = (body: string, title: string, suffix: string) =>
+    context.expanded
+      ? new Text(title + body + suffix, 0, 0)
+      : oneLineText(body, theme, title, suffix);
+  // Show the supplied path; Pi owns path resolution, including aliases and file URLs.
+  const pathLabel = (raw: unknown, fallback = "") => {
+    if (raw != null && typeof raw !== "string") return theme.fg("error", "[invalid arg]");
+    const value = raw || fallback;
+    return value ? theme.fg("accent", sanitizeToolText(value)) : theme.fg("toolOutput", "...");
+  };
 
   if (toolName === "edit") {
     const title = `${theme.fg("toolTitle", theme.bold("edit"))} `;
-    const path = formatToolPath(record?.path ?? record?.file_path, theme, context.cwd);
+    const path = pathLabel(record?.path ?? record?.file_path);
     const editsCount = Array.isArray(record?.edits) ? record.edits.length : 0;
     const suffix = editsCount > 1 ? theme.fg("dim", ` (${editsCount} edits)`) : "";
-    return oneLineText(path, theme, title, suffix);
+    return heading(path, title, suffix);
   }
 
   if (toolName === "write") {
     const title = `${theme.fg("toolTitle", theme.bold("write"))} `;
     const rawPath = record?.path ?? record?.file_path;
-    const path = formatToolPath(rawPath, theme, context.cwd);
+    const path = pathLabel(rawPath);
     const content = record?.content;
     const lineCount =
       typeof content === "string" && content.length > 0
@@ -340,18 +318,18 @@ function renderCompactCall(
       }
       return view;
     }
-    return oneLineText(path, theme, title, suffix);
+    return heading(path, title, suffix);
   }
 
   if (toolName === "read") {
     const title = `${theme.fg("toolTitle", theme.bold("read"))} `;
-    const path = formatToolPath(record?.path ?? record?.file_path, theme, context.cwd);
+    const path = pathLabel(record?.path ?? record?.file_path);
     const range = formatReadLineRange(
       record?.offset as number | undefined,
       record?.limit as number | undefined,
     );
     const suffix = range ? theme.fg("warning", range) : "";
-    return oneLineText(path, theme, title, suffix);
+    return heading(path, title, suffix);
   }
 
   if (toolName === "bash" || toolName === "powershell") {
@@ -408,41 +386,35 @@ function renderCompactCall(
   if (toolName === "find" || toolName === "grep") {
     const title = `${theme.fg("toolTitle", theme.bold(toolName))} `;
     const rawPattern = record?.pattern;
+    const value = typeof rawPattern === "string" ? argument(rawPattern, 80) : "";
     const pattern =
-      rawPattern !== undefined && rawPattern !== null && typeof rawPattern !== "string"
+      rawPattern != null && typeof rawPattern !== "string"
         ? theme.fg("error", "[invalid arg]")
-        : theme.fg(
-            "accent",
-            toolName === "grep"
-              ? `/${typeof rawPattern === "string" ? singleLine(rawPattern, 80) : ""}/`
-              : typeof rawPattern === "string"
-                ? singleLine(rawPattern, 80)
-                : "",
-          );
-    const inPath = ` ${theme.fg("toolOutput", "in")} ${formatToolPath(record?.path, theme, context.cwd, ".")}`;
+        : theme.fg("accent", toolName === "grep" ? `/${value}/` : value);
+    const inPath = ` ${theme.fg("toolOutput", "in")} ${pathLabel(record?.path, ".")}`;
     const extras: string[] = [];
     if (toolName === "grep" && typeof record?.glob === "string" && record.glob.trim()) {
-      extras.push(`(${singleLine(record.glob, 40)})`);
+      extras.push(`(${argument(record.glob, 40)})`);
     }
     if (typeof record?.limit === "number" && Number.isFinite(record.limit)) {
       extras.push(toolName === "grep" ? `limit ${record.limit}` : `(limit ${record.limit})`);
     }
     const suffix = extras.length > 0 ? theme.fg("toolOutput", ` ${extras.join(" ")}`) : "";
-    return oneLineText(pattern + inPath, theme, title, suffix);
+    return heading(pattern + inPath, title, suffix);
   }
 
   if (toolName === "ls") {
     const title = `${theme.fg("toolTitle", theme.bold("ls"))} `;
-    const path = formatToolPath(record?.path, theme, context.cwd, ".");
+    const path = pathLabel(record?.path, ".");
     const suffix =
       typeof record?.limit === "number" && Number.isFinite(record.limit)
         ? theme.fg("toolOutput", ` (limit ${record.limit})`)
         : "";
-    return oneLineText(path, theme, title, suffix);
+    return heading(path, title, suffix);
   }
 
   const label = formatMcpLabel(toolName);
-  const title = theme.fg("toolTitle", theme.bold(singleLine(label, 80)));
+  const title = theme.fg("toolTitle", theme.bold(argument(label, 80)));
   if (context.expanded) {
     const expandedArgs = formatGenericArgsExpanded(args);
     return new Text(expandedArgs ? `${title}\n${theme.fg("muted", expandedArgs)}` : title, 0, 0);
@@ -500,10 +472,10 @@ function appendTruncationNotes(lines: string[], details: unknown, theme: Theme):
 
 function formatCodemodeCalls(
   calls: NonNullable<CodemodeToolDetails["calls"]>,
-  expanded: boolean,
   theme: Theme,
 ): string[] {
-  return calls.map((call) => {
+  const formatCost = (cost: number) => `$${cost >= 0.01 ? cost.toFixed(2) : cost.toPrecision(2)}`;
+  const rows = calls.map((call) => {
     const icon =
       call.status === "running"
         ? theme.fg("warning", "…")
@@ -512,21 +484,26 @@ function formatCodemodeCalls(
           : call.status === "error"
             ? theme.fg("error", "✗")
             : theme.fg("muted", "⊘");
-    const name = theme.fg("toolTitle", singleLine(call.name, 64));
-    const argPreview = call.args
-      ? ` ${theme.fg("muted", expanded ? sanitizeToolText(call.args) : singleLine(call.args, 80))}`
-      : "";
+    const name = theme.fg("toolTitle", sanitizeToolText(call.name));
+    const argPreview = call.args ? ` ${theme.fg("muted", sanitizeToolText(call.args))}` : "";
     const dur =
       call.durationMs !== undefined
         ? ` ${theme.fg("dim", call.durationMs < 1000 ? `${Math.round(call.durationMs)}ms` : `${(call.durationMs / 1000).toFixed(1)}s`)}`
         : "";
     let row = `${icon} ${name}${argPreview}${dur}`;
-    if (expanded && call.error) {
+    if (call.cost) row += ` ${theme.fg("dim", formatCost(call.cost))}`;
+    if (call.error) {
       const cleanErr = sanitizeToolText(call.error).split("\n").join("\n    ");
       row += `\n    ${theme.fg("error", cleanErr)}`;
     }
     return row;
   });
+  const priced = calls.filter((call) => call.cost);
+  if (priced.length > 1) {
+    const total = priced.reduce((sum, call) => sum + (call.cost ?? 0), 0);
+    rows.push(theme.fg("muted", `Model calls: ${formatCost(total)}`));
+  }
+  return rows;
 }
 
 function renderCompactResult(
@@ -574,7 +551,7 @@ function renderCompactResult(
       const calls = (result.details as CodemodeToolDetails | undefined)?.calls ?? [];
       if (calls.length > 0) {
         view.addChild(new Spacer(1));
-        view.addChild(new Text(formatCodemodeCalls(calls, true, theme).join("\n"), 0, 0));
+        view.addChild(new Text(formatCodemodeCalls(calls, theme).join("\n"), 0, 0));
       }
     }
     view.addChild(new Spacer(1));
@@ -609,7 +586,7 @@ function renderCompactResult(
       );
       if (calls.length > 0) {
         view.addChild(new Spacer(1));
-        view.addChild(new Text(formatCodemodeCalls(calls, true, theme).join("\n"), 0, 0));
+        view.addChild(new Text(formatCodemodeCalls(calls, theme).join("\n"), 0, 0));
       }
       return view;
     }
@@ -762,7 +739,7 @@ function renderCompactResult(
     view.addChild(new Text(header, 0, 0));
     if (calls.length > 0) {
       view.addChild(new Spacer(1));
-      view.addChild(new Text(formatCodemodeCalls(calls, true, theme).join("\n"), 0, 0));
+      view.addChild(new Text(formatCodemodeCalls(calls, theme).join("\n"), 0, 0));
     }
     if (output) {
       view.addChild(new Spacer(1));

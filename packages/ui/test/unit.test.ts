@@ -538,6 +538,18 @@ test("resolveCompactToolRenderer preserves compact suite tools and collapses bui
     );
   }
 
+  for (const name of ["read", "write", "edit", "grep", "find", "ls"]) {
+    const path = `~/${"p".repeat(100)}/file.ts`;
+    const pattern = `${"x".repeat(90)}END`;
+    const glob = `${"g".repeat(50)}.ts`;
+    const card = makeCard(name, { path, pattern, glob });
+    assert.equal(cardLines(card, false, 36).length, 1);
+    const expanded = cardLines(card, true, 36).join("");
+    assert.ok(expanded.includes(path), name);
+    if (name === "grep" || name === "find") assert.ok(expanded.includes(pattern));
+    if (name === "grep") assert.ok(expanded.includes(glob));
+  }
+
   // 1. edit: collapsed single-row header + diff stats; expanded renders full diff via renderDiff.
   const editCard = makeCard("edit", {
     path: "src/index.ts",
@@ -675,18 +687,24 @@ test("resolveCompactToolRenderer preserves compact suite tools and collapses bui
       { type: "text", text: "line 1\nline 2" },
     ],
     details: {
-      calls: [{ name: "read", args: '{"path":"a.ts"}', status: "ok", durationMs: 18 }],
+      calls: [
+        { name: "read", args: '{"path":"a.ts"}', status: "ok", durationMs: 18 },
+        { name: "models.classify", status: "ok", cost: 0.0025 },
+        { name: "models.generate", status: "ok", cost: 0.0175 },
+      ],
     },
     isError: false,
     durationMs: 210,
   });
   assert.deepEqual(cardLines(codeCard, false), [
     "codemode  const out = await tools.read({ path: 'a.ts' }); (3 lines)",
-    "1 call · 2 output lines · 0.2s · ctrl+g to expand",
+    "3 calls · 2 output lines · 0.2s · ctrl+g to expand",
   ]);
   const expandedCode = cardLines(codeCard, true);
   assert.ok(expandedCode.some((line) => line.includes("await tools.read")));
   assert.ok(expandedCode.some((line) => line.includes('✓ read {"path":"a.ts"} 18ms')));
+  assert.ok(expandedCode.includes("✓ models.classify $0.0025"));
+  assert.ok(expandedCode.includes("Model calls: $0.02"));
   assert.ok(expandedCode.includes("line 2"));
 
   // 5. MCP / generic tool & multi-line errors: collapsed keeps single-line error preview; sanitizes controls.
