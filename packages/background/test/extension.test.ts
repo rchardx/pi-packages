@@ -271,7 +271,7 @@ test("foreground and background bash share Pi spawn context while enforcing outc
     bashInfo.description,
     /With background: true \(tui\/rpc modes only\), returns a job_id immediately/u,
   );
-  assert.match(session.systemPrompt, /Do not poll background jobs or launch duplicate copies/u);
+  assert.match(session.systemPrompt, /never poll or launch duplicates/u);
 
   const touchesBefore = statusTouches;
   const probe =
@@ -579,7 +579,7 @@ test("headless modes hide bash_cancel declarations, preserve persisted selection
     assert.doesNotMatch(headless.session.systemPrompt, /- bash_cancel:/u);
     assert.match(
       headless.session.systemPrompt,
-      /in print\/json modes, run commands in the foreground with timeout/u,
+      /otherwise bound foreground commands with timeout/u,
     );
     await assert.rejects(
       headless.executeBash(`bg-${mode}`, { command: "true", background: true }),
