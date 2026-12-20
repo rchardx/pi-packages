@@ -98,11 +98,11 @@ test("formatTokens, formatCwd, sanitizers, and orderExtensionStatuses enforce di
         ["empty", "   \n\t  "],
         ["sgr-blank", `${ESC}[33m   ${ESC}[0m`],
         ["subagents", "subagents: 2 running"],
-        ["swarm", "swarm: 1 working · 1 waiting"],
+        ["swarm", "swarm: 1 working, 1 waiting"],
       ]),
     ),
     [
-      "swarm: 1 working · 1 waiting",
+      "swarm: 1 working, 1 waiting",
       "subagents: 2 running",
       "background: 1 running",
       "alpha: ready",
@@ -181,7 +181,7 @@ test("renderStatuslineRows sanitizes untrusted fields, preserves narrow statuses
     sanitizedLine1,
     `<dim>~/work repo (feat/branch 2) • refactor auth</dim><dim> · </dim>${ESC}[33munclosed${ESC}[0m<dim> · </dim><dim>plain</dim>`,
   );
-  assert.match(warningLine2, /<dim>claude-4 • thinking off \(anthro pic\)<\/dim>/u);
+  assert.match(warningLine2, /<dim>claude-4 • off \(anthro pic\)<\/dim>/u);
   assert.match(warningLine2, /<warning>75\.0%\/1\.0M \(auto\)<\/warning>.*<dim>\$0\.809<\/dim>/u);
   assert.match(
     renderStatuslineRows(
@@ -301,7 +301,9 @@ test("accumulateSessionStats and createStatuslineFooter cache stats in O(1) per 
   let leafId: string | null = null;
   let treeVersion = 0;
   let currentEntries = entries;
+  let sessionName: string | undefined;
   let scans = 0;
+  let nameReads = 0;
   let renders = 0;
   let onBranch: (() => void) | undefined;
   let unsubscribed = false;
@@ -332,7 +334,10 @@ test("accumulateSessionStats and createStatuslineFooter cache stats in O(1) per 
           return currentEntries;
         },
         getCwd: () => "/home/dev/repo",
-        getSessionName: () => undefined,
+        getSessionName: () => {
+          nameReads++;
+          return sessionName;
+        },
       },
     } as unknown as ExtensionContext,
     { requestRender: () => void renders++ } as unknown as TUI,
@@ -356,31 +361,40 @@ test("accumulateSessionStats and createStatuslineFooter cache stats in O(1) per 
     /claude-opus-5-5 • high · 10\.0%\/200k \(auto\) · \$0\.090/u,
   );
   assert.equal(scans, 1);
+  assert.equal(nameReads, 1);
 
   // Repeated renders, visual invalidate(), and cloned Model instances retain CachedStats in O(1).
   model = model ? { ...model } : undefined;
   currentEntries = [...entries, { ...warmEntry, id: "u3", parentId: "u1" }];
+  sessionName = "audit";
   footer.invalidate();
   footer.render(120);
   footer.render(80);
   assert.equal(scans, 1);
+  assert.equal(nameReads, 1);
 
   // Advancing treeVersion (session_tree), modelKey, leafId, or sessionId each rescan once.
   treeVersion++;
-  assert.match(footer.render(120)[1] ?? "", /\$0\.110/u);
+  const refreshed = footer.render(120);
+  assert.match(refreshed[0] ?? "", /• audit/u);
+  assert.match(refreshed[1] ?? "", /\$0\.110/u);
   assert.equal(scans, 2);
+  assert.equal(nameReads, 2);
 
   if (model) model = { ...model, contextWindow: 1_000_000 };
   contextUsage = { tokens: 20_000, contextWindow: 1_000_000, percent: 2 };
   assert.match(footer.render(120)[1] ?? "", /2\.0%\/1\.0M \(auto\)/u);
   assert.equal(scans, 3);
+  assert.equal(nameReads, 3);
 
   leafId = "u3";
   footer.render(120);
   assert.equal(scans, 4);
+  assert.equal(nameReads, 4);
   sessionId = "s2";
   footer.render(120);
   assert.equal(scans, 5);
+  assert.equal(nameReads, 5);
 
   onBranch?.();
   assert.equal(renders, 1);

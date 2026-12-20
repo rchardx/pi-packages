@@ -435,7 +435,7 @@ test("roster excludes briefs and tool cards display results rather than raw argu
   const roster = formatRosterSection(board.snapshots());
   assert.match(roster, /^Active swarm workers:\n- parser \(explorer\) \[working\]$/u);
   assert.doesNotMatch(roster, /bad|<\/swarm_roster>|action: "add"/u);
-  assert.equal(formatStatusBarText({ working: 1, waiting: 2 }), "swarm: 1 working · 2 waiting");
+  assert.equal(formatStatusBarText({ working: 1, waiting: 2 }), "swarm: 1 working, 2 waiting");
   const args: SwarmInput = { action: "post", to: ["@validator"], message: "Raw args" };
   const ctx = { ...keys, isError: false, durationMs: 120, expanded: true, isPartial: false };
   assert.match(render(renderSwarmCall(args, theme)), /swarm post @validator/u);

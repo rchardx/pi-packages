@@ -30,7 +30,7 @@ export function formatStatusBarText(counts: {
   const parts: string[] = [];
   if (counts.working > 0) parts.push(`${counts.working} working`);
   if (counts.waiting > 0) parts.push(`${counts.waiting} waiting`);
-  return parts.length > 0 ? `swarm: ${parts.join(" · ")}` : undefined;
+  return parts.length > 0 ? `swarm: ${parts.join(", ")}` : undefined;
 }
 
 export function renderSwarmCall(args: Partial<SwarmInput> | undefined, theme: Theme) {
