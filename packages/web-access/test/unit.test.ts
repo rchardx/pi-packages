@@ -227,6 +227,7 @@ test("tool parameter schemas, URL normalization, usable-result selection, and se
 
   for (const args of [
     { url: sampleUrl },
+    { url: `${sampleUrl}#${"x".repeat(2048)}` },
     { url: sampleUrl, objective: "extract headers" },
     { url: sampleUrl, objective: "x".repeat(MAX_FETCH_OBJECTIVE_CHARACTERS), max_age_hours: 0 },
     { url: sampleUrl, max_age_hours: -1 },
@@ -261,8 +262,7 @@ test("tool parameter schemas, URL normalization, usable-result selection, and se
 
   for (const args of [
     { query: "API" },
-    { query: "API", count: 1 },
-    { query: "API", count: 50, need_content: true },
+    { query: "API", need_content: true },
     { query: "API", mode: "lite" },
     { query: "API", mode: "deep", max_age_hours: 0 },
     {
@@ -274,11 +274,20 @@ test("tool parameter schemas, URL normalization, usable-result selection, and se
   ]) {
     assert.equal(Check(exaSearchSchema, args), true);
   }
+  for (const [schema, maximum] of [
+    [exaSearchSchema, 50],
+    [parallelSearchSchema, 20],
+    [deepSeekSearchSchema, 50],
+  ] as const) {
+    for (const count of [0, 1, maximum, maximum + 1]) {
+      assert.equal(Check(schema, { query: "API", count }), count >= 1 && count <= maximum);
+    }
+  }
   assert.equal(Check(exaSearchSchema, { query: "API", mode: "advanced" }), false);
 
   assert.equal(
     Check(parallelSearchSchema, {
-      query: "API",
+      query: `  ${"x".repeat(200)}  `,
       mode: "advanced",
       max_age_hours: -1,
       include_domains: [".edu"],
@@ -289,8 +298,10 @@ test("tool parameter schemas, URL normalization, usable-result selection, and se
   assert.equal(Check(parallelSearchSchema, { query: "API", need_content: true }), false);
   assert.equal(Check(parallelSearchSchema, { query: "API", mode: "lite" }), false);
 
-  assert.equal(Check(deepSeekSearchSchema, { query: "API", count: 10, need_content: true }), true);
+  const deepSeekQuery = "🌍".repeat(128);
+  assert.equal(Check(deepSeekSearchSchema, { query: deepSeekQuery, need_content: true }), true);
   for (const unsupported of [
+    { query: `${deepSeekQuery}x` },
     { query: "API", mode: "auto" },
     { query: "API", max_age_hours: 24 },
     { query: "API", include_domains: ["nodejs.org"] },
@@ -304,8 +315,6 @@ test("tool parameter schemas, URL normalization, usable-result selection, and se
   for (const args of [
     {},
     { query: "" },
-    { query: "API", count: 0 },
-    { query: "API", count: 51 },
     { query: "API", mode: "invalid" },
     { query: "API", include_domains: [] },
     { query: "API", after_date: "2025/01/01" },

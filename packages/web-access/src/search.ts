@@ -11,9 +11,14 @@ import {
   type ResolvedSearchTarget,
   type SearchInput,
 } from "./config.ts";
-import { searchDeepSeek } from "./providers/deepseek.ts";
+import { DEEPSEEK_MAX_QUERY_CHARACTERS, searchDeepSeek } from "./providers/deepseek.ts";
 import { searchExa } from "./providers/exa.ts";
-import { searchParallel } from "./providers/parallel.ts";
+import {
+  PARALLEL_MAX_QUERY_CHARACTERS,
+  PARALLEL_MAX_SEARCH_COUNT,
+  PARALLEL_MIN_MAX_AGE_SECONDS,
+  searchParallel,
+} from "./providers/parallel.ts";
 import { MAX_DOMAIN_FILTERS } from "./url.ts";
 
 const MAX_SEARCH_COUNT = 50;
@@ -31,161 +36,111 @@ export function searchDescription(target?: ResolvedSearchTarget): string {
   }
 }
 
-export function searchParameters(target?: ResolvedSearchTarget) {
-  if (!target) {
-    return Type.Unsafe<SearchInput>(
-      Type.Object(
-        {
-          query: Type.String({ minLength: 1, description: "Concise search terms." }),
-        },
-        { additionalProperties: false },
-      ),
-    );
-  }
-
-  if (target.provider === "deepseek") {
-    return Type.Unsafe<SearchInput>(
-      Type.Object(
-        {
-          query: Type.String({
-            minLength: 1,
-            description:
-              "Concise search terms (1–128 characters); supports inline operators such as site:.",
-          }),
-          count: Type.Optional(
-            Type.Integer({
-              minimum: 1,
-              maximum: MAX_SEARCH_COUNT,
-              description: `Maximum results (default: ${DEFAULT_SEARCH_COUNT}); request fewer with need_content.`,
-            }),
-          ),
-          need_content: Type.Optional(
-            Type.Boolean({
-              description: "Include page content alongside summaries (default: false).",
-            }),
-          ),
-        },
-        { additionalProperties: false },
-      ),
-    );
-  }
-
-  const afterDate = Type.Optional(
-    Type.String({
-      pattern: "^\\d{4}-\\d{2}-\\d{2}$",
-      description: "Publication start date in YYYY-MM-DD format.",
+function domainFilter(description: string) {
+  return Type.Optional(
+    Type.Array(Type.String({ minLength: 1 }), {
+      minItems: 1,
+      maxItems: MAX_DOMAIN_FILTERS,
+      description,
     }),
   );
+}
 
-  if (target.provider === "parallel") {
-    const defaultMode = target.options.mode ?? DEFAULT_PARALLEL_SEARCH_MODE;
-    const defaultMaxAge =
-      target.options.maxAgeHours !== undefined ? `${target.options.maxAgeHours}h` : "index cache";
-    return Type.Unsafe<SearchInput>(
-      Type.Object(
-        {
-          query: Type.String({
-            minLength: 1,
-            description:
-              "Concise search terms (1–200 characters); prefer include_domains, exclude_domains, or after_date over inline operators.",
-          }),
-          count: Type.Optional(
-            Type.Integer({
-              minimum: 1,
-              maximum: MAX_SEARCH_COUNT,
-              description: `Maximum results (default: ${DEFAULT_SEARCH_COUNT}).`,
-            }),
-          ),
-          mode: Type.Optional(
-            Type.Enum([...PARALLEL_SEARCH_MODES], {
-              description: `Search tier (default: "${defaultMode}"; domain/path prefixes require "fast", "basic", or "advanced", not "turbo").`,
-            }),
-          ),
-          max_age_hours: Type.Optional(
-            Type.Integer({
-              minimum: MIN_MAX_AGE_HOURS,
-              maximum: MAX_MAX_AGE_HOURS,
-              description: `Content freshness in hours (default: ${defaultMaxAge}; -1 uses cached index only, 0 uses a 600-second live window, 1–720 sets max cache age).`,
-            }),
-          ),
-          include_domains: Type.Optional(
-            Type.Array(Type.String({ minLength: 1 }), {
-              minItems: 1,
-              maxItems: MAX_DOMAIN_FILTERS,
-              description:
-                'Domain, domain/path, or bare TLD allowlist such as ["nodejs.org", "github.com/nodejs/node", ".edu"].',
-            }),
-          ),
-          exclude_domains: Type.Optional(
-            Type.Array(Type.String({ minLength: 1 }), {
-              minItems: 1,
-              maxItems: MAX_DOMAIN_FILTERS,
-              description:
-                'Domain, domain/path, or bare TLD blocklist such as ["reddit.com", "youtube.com/shorts"].',
-            }),
-          ),
-          after_date: afterDate,
-        },
-        { additionalProperties: false },
-      ),
+export function searchParameters(target?: ResolvedSearchTarget) {
+  if (!target) {
+    return Type.Object(
+      { query: Type.String({ minLength: 1, description: "Concise search terms." }) },
+      { additionalProperties: false },
     );
   }
 
-  const defaultMode = target.options.mode ?? DEFAULT_EXA_SEARCH_MODE;
-  const defaultMaxAge =
-    target.options.maxAgeHours !== undefined ? `${target.options.maxAgeHours}h` : "provider policy";
-  return Type.Unsafe<SearchInput>(
-    Type.Object(
+  const parallel = target.provider === "parallel";
+  const count = Type.Optional(
+    Type.Integer({
+      minimum: 1,
+      maximum: parallel ? PARALLEL_MAX_SEARCH_COUNT : MAX_SEARCH_COUNT,
+      description: `Maximum results (default: ${DEFAULT_SEARCH_COUNT})${parallel ? "." : "; request fewer with need_content."}`,
+    }),
+  );
+  if (target.provider === "deepseek") {
+    return Type.Object(
       {
         query: Type.String({
           minLength: 1,
-          description:
-            "Concise search terms; prefer include_domains, exclude_domains, or after_date over inline operators.",
+          maxLength: DEEPSEEK_MAX_QUERY_CHARACTERS,
+          description: "Concise search terms; supports inline operators such as site:.",
         }),
-        count: Type.Optional(
-          Type.Integer({
-            minimum: 1,
-            maximum: MAX_SEARCH_COUNT,
-            description: `Maximum results (default: ${DEFAULT_SEARCH_COUNT}); request fewer with need_content.`,
-          }),
-        ),
+        count,
         need_content: Type.Optional(
           Type.Boolean({
-            description: "Return full page text instead of highlights (default: false).",
+            description: "Include page content alongside summaries (default: false).",
           }),
         ),
-        mode: Type.Optional(
-          Type.Enum([...EXA_SEARCH_MODES], {
-            description: `Search tier (default: "${defaultMode}"; "lite" is cache-only and cannot be combined with max_age_hours).`,
-          }),
-        ),
-        max_age_hours: Type.Optional(
-          Type.Integer({
-            minimum: MIN_MAX_AGE_HOURS,
-            maximum: MAX_MAX_AGE_HOURS,
-            description: `Content freshness in hours (default: ${defaultMaxAge}; 0 requests a live fetch, -1 uses cache only, 1–720 sets max cache age).`,
-          }),
-        ),
-        include_domains: Type.Optional(
-          Type.Array(Type.String({ minLength: 1 }), {
-            minItems: 1,
-            maxItems: MAX_DOMAIN_FILTERS,
-            description:
-              'Domain or domain/path allowlist such as ["nodejs.org", "github.com/nodejs/node"].',
-          }),
-        ),
-        exclude_domains: Type.Optional(
-          Type.Array(Type.String({ minLength: 1 }), {
-            minItems: 1,
-            maxItems: MAX_DOMAIN_FILTERS,
-            description:
-              'Domain or domain/path blocklist such as ["reddit.com", "youtube.com/shorts"].',
-          }),
-        ),
-        after_date: afterDate,
       },
       { additionalProperties: false },
-    ),
+    );
+  }
+
+  const defaultMode =
+    target.options.mode ?? (parallel ? DEFAULT_PARALLEL_SEARCH_MODE : DEFAULT_EXA_SEARCH_MODE);
+  const defaultMaxAge =
+    target.options.maxAgeHours !== undefined
+      ? `${target.options.maxAgeHours}h`
+      : parallel
+        ? "index cache"
+        : "provider policy";
+  const terms = parallel
+    ? `Concise search terms (up to ${PARALLEL_MAX_QUERY_CHARACTERS} characters after trimming)`
+    : "Concise search terms";
+  const domains = parallel ? "Domain, domain/path, or bare TLD" : "Domain or domain/path";
+  return Type.Object(
+    {
+      query: Type.String({
+        minLength: 1,
+        description: `${terms}; prefer include_domains, exclude_domains, or after_date over inline operators.`,
+      }),
+      count,
+      ...(parallel
+        ? {}
+        : {
+            need_content: Type.Optional(
+              Type.Boolean({
+                description: "Return full page text instead of highlights (default: false).",
+              }),
+            ),
+          }),
+      mode: Type.Optional(
+        parallel
+          ? Type.Enum([...PARALLEL_SEARCH_MODES], {
+              description: `Search tier (default: "${defaultMode}"; "turbo" does not support domain/path prefixes).`,
+            })
+          : Type.Enum([...EXA_SEARCH_MODES], {
+              description: `Search tier (default: "${defaultMode}"; "lite" is cache-only and cannot be combined with max_age_hours).`,
+            }),
+      ),
+      max_age_hours: Type.Optional(
+        Type.Integer({
+          minimum: MIN_MAX_AGE_HOURS,
+          maximum: MAX_MAX_AGE_HOURS,
+          description: parallel
+            ? `Content freshness in hours (default: ${defaultMaxAge}; -1 uses cached index only, 0 uses a ${PARALLEL_MIN_MAX_AGE_SECONDS}-second live window).`
+            : `Content freshness in hours (default: ${defaultMaxAge}; 0 requests a live fetch, -1 uses cache only).`,
+        }),
+      ),
+      include_domains: domainFilter(
+        `${domains} allowlist such as ["nodejs.org", "github.com/nodejs/node"${parallel ? ', ".edu"' : ""}].`,
+      ),
+      exclude_domains: domainFilter(
+        `${domains} blocklist such as ["reddit.com", "youtube.com/shorts"].`,
+      ),
+      after_date: Type.Optional(
+        Type.String({
+          pattern: "^\\d{4}-\\d{2}-\\d{2}$",
+          description: "Publication start date in YYYY-MM-DD format.",
+        }),
+      ),
+    },
+    { additionalProperties: false },
   );
 }
 

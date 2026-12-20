@@ -244,7 +244,7 @@ test("DeepSeek, Exa, and Parallel expose active-provider descriptions and schema
   const configFor = (defaultProvider: "deepseek" | "exa" | "parallel") =>
     JSON.stringify({
       search: {
-        providers: { deepseek: {}, exa: { mode: "auto", maxAgeHours: 24 }, parallel: {} },
+        providers: { deepseek: {}, exa: { mode: "deep", maxAgeHours: 24 }, parallel: {} },
         defaultProvider,
       },
       fetch: {
@@ -340,8 +340,6 @@ test("DeepSeek, Exa, and Parallel expose active-provider descriptions and schema
       fetchDescription: /via DeepSeek/u,
       searchKeys: ["count", "need_content", "query"],
       fetchKeys: ["url"],
-      searchParamText: /1–128 characters/u,
-      fetchParamText: /Absolute public HTTP\(S\) URL\./u,
       rateLimitPattern: /DeepSeek Search HTTP 429/u,
     },
     {
@@ -363,8 +361,9 @@ test("DeepSeek, Exa, and Parallel expose active-provider descriptions and schema
         "query",
       ],
       fetchKeys: ["max_age_hours", "objective", "url"],
-      searchParamText: /default: \\"auto\\"[\s\S]*default: 24h/u,
-      fetchParamText: /default: 12h/u,
+      searchMode: "deep",
+      searchAge: "24h",
+      fetchAge: "12h",
       rateLimitPattern: /Exa Search HTTP 429/u,
     },
     {
@@ -385,8 +384,9 @@ test("DeepSeek, Exa, and Parallel expose active-provider descriptions and schema
         "query",
       ],
       fetchKeys: ["max_age_hours", "objective", "url"],
-      searchParamText: /default: \\"fast\\"[\s\S]*default: index cache/u,
-      fetchParamText: /default: 6h/u,
+      searchMode: "fast",
+      searchAge: "index cache",
+      fetchAge: "6h",
       rateLimitPattern: /Parallel Search HTTP 429/u,
     },
   ]) {
@@ -413,16 +413,19 @@ test("DeepSeek, Exa, and Parallel expose active-provider descriptions and schema
     const fetchSchema = fetchTool.outputSchema;
     assert.match(searchTool.description, spec.searchDescription);
     assert.match(fetchTool.description, spec.fetchDescription);
-    assert.deepEqual(
-      Object.keys((searchTool.parameters as { properties: object }).properties).sort(),
-      spec.searchKeys,
-    );
-    assert.deepEqual(
-      Object.keys((fetchTool.parameters as { properties: object }).properties).sort(),
-      spec.fetchKeys,
-    );
-    assert.match(JSON.stringify(searchTool.parameters), spec.searchParamText);
-    assert.match(JSON.stringify(fetchTool.parameters), spec.fetchParamText);
+    type ToolSchema = { properties: Record<string, { description: string }> };
+    const search = (searchTool.parameters as ToolSchema).properties;
+    const fetch = (fetchTool.parameters as ToolSchema).properties;
+    assert.deepEqual(Object.keys(search).sort(), spec.searchKeys);
+    assert.deepEqual(Object.keys(fetch).sort(), spec.fetchKeys);
+    if (spec.provider === "exa") {
+      assert.match(fetch.url?.description ?? "", /2048 characters after normalization/u);
+    }
+    if (spec.provider !== "deepseek") {
+      assert.ok(search.mode?.description.includes(`default: "${spec.searchMode}"`));
+      assert.ok(search.max_age_hours?.description.includes(`default: ${spec.searchAge}`));
+      assert.ok(fetch.max_age_hours?.description.includes(`default: ${spec.fetchAge}`));
+    }
 
     seenUrls.length = 0;
     await assert.rejects(

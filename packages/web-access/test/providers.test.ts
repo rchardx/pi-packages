@@ -380,7 +380,7 @@ test("Parallel fetch and search enforce mode/freshness policies, turbo filter li
   };
   const pageUrl = "https://docs.example.test/parallel-guide";
 
-  // Pre-auth rejections (wrong mode, need_content, query >200 chars, turbo path prefix, fetch cache-only -1, blank objective).
+  // Provider constraints still apply before auth if the configured provider changes before reload.
   await assert.rejects(
     searchParallel({ query: "API", mode: "deep" }, resolveAuth),
     /Parallel Search mode must be one of turbo, fast, basic, advanced; got "deep"/u,
@@ -388,6 +388,10 @@ test("Parallel fetch and search enforce mode/freshness policies, turbo filter li
   await assert.rejects(
     searchParallel({ query: "API", need_content: true }, resolveAuth),
     /does not support need_content/u,
+  );
+  await assert.rejects(
+    searchParallel({ query: "API", count: 21 }, resolveAuth),
+    /at most 20 results/u,
   );
   for (const badQuery of ["   ", "x".repeat(PARALLEL_MAX_QUERY_CHARACTERS + 1)]) {
     await assert.rejects(
@@ -430,8 +434,8 @@ test("Parallel fetch and search enforce mode/freshness policies, turbo filter li
 
   await searchParallel(
     {
-      query: "  Parallel API  ",
-      count: 4,
+      query: `  ${"x".repeat(200)}  `,
+      count: 20,
       mode: "advanced",
       max_age_hours: 0,
       include_domains: ["DOCS.Python.org/3/", ".gov"],
@@ -452,9 +456,9 @@ test("Parallel fetch and search enforce mode/freshness policies, turbo filter li
   assert.deepEqual(searchBodies, [
     {
       mode: "advanced",
-      search_queries: ["Parallel API"],
+      search_queries: ["x".repeat(200)],
       advanced_settings: {
-        max_results: 4,
+        max_results: 20,
         source_policy: { include_domains: ["docs.python.org/3", ".gov"] },
         fetch_policy: { max_age_seconds: PARALLEL_MIN_MAX_AGE_SECONDS },
       },

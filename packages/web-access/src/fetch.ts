@@ -2,8 +2,8 @@ import { Type } from "typebox";
 import { resolveDeepSeekHeaders, resolveExaHeaders, resolveParallelHeaders } from "./auth.ts";
 import { MAX_MAX_AGE_HOURS, MIN_MAX_AGE_HOURS, type ResolvedFetchTarget } from "./config.ts";
 import { fetchDeepSeek } from "./providers/deepseek.ts";
-import { fetchExa } from "./providers/exa.ts";
-import { fetchParallel } from "./providers/parallel.ts";
+import { EXA_MAX_FETCH_URL_CHARACTERS, fetchExa } from "./providers/exa.ts";
+import { fetchParallel, PARALLEL_MIN_MAX_AGE_SECONDS } from "./providers/parallel.ts";
 import { MAX_FETCH_URL_CHARACTERS } from "./url.ts";
 
 export const MAX_FETCH_OBJECTIVE_CHARACTERS = 1000;
@@ -31,64 +31,41 @@ export function fetchParameters(target?: ResolvedFetchTarget) {
   const url = Type.String({
     minLength: 1,
     maxLength: MAX_FETCH_URL_CHARACTERS,
-    description: "Absolute public HTTP(S) URL.",
+    description:
+      target?.provider === "exa"
+        ? `Absolute public HTTP(S) URL; at most ${EXA_MAX_FETCH_URL_CHARACTERS} characters after normalization.`
+        : "Absolute public HTTP(S) URL.",
   });
 
   if (!target || target.provider === "deepseek") {
-    return Type.Unsafe<FetchInput>(Type.Object({ url }, { additionalProperties: false }));
+    return Type.Object({ url }, { additionalProperties: false });
   }
 
+  const parallel = target.provider === "parallel";
   const defaultMaxAge =
     target.options.maxAgeHours !== undefined ? `${target.options.maxAgeHours}h` : "provider policy";
 
-  if (target.provider === "parallel") {
-    return Type.Unsafe<FetchInput>(
-      Type.Object(
-        {
-          url,
-          objective: Type.Optional(
-            Type.String({
-              minLength: 1,
-              maxLength: MAX_FETCH_OBJECTIVE_CHARACTERS,
-              description:
-                "Natural-language focus to extract relevant excerpts instead of full page content; prefer on large pages.",
-            }),
-          ),
-          max_age_hours: Type.Optional(
-            Type.Integer({
-              minimum: 0,
-              maximum: MAX_MAX_AGE_HOURS,
-              description: `Content freshness in hours (default: ${defaultMaxAge}; 0 uses a 600-second live window, 1–720 sets max cache age).`,
-            }),
-          ),
-        },
-        { additionalProperties: false },
+  return Type.Object(
+    {
+      url,
+      objective: Type.Optional(
+        Type.String({
+          minLength: 1,
+          maxLength: MAX_FETCH_OBJECTIVE_CHARACTERS,
+          description: `Natural-language focus to extract relevant ${parallel ? "excerpts" : "highlights"} instead of full page content; prefer on large pages.`,
+        }),
       ),
-    );
-  }
-
-  return Type.Unsafe<FetchInput>(
-    Type.Object(
-      {
-        url,
-        objective: Type.Optional(
-          Type.String({
-            minLength: 1,
-            maxLength: MAX_FETCH_OBJECTIVE_CHARACTERS,
-            description:
-              "Natural-language focus to extract relevant highlights instead of full page text; prefer on large pages.",
-          }),
-        ),
-        max_age_hours: Type.Optional(
-          Type.Integer({
-            minimum: MIN_MAX_AGE_HOURS,
-            maximum: MAX_MAX_AGE_HOURS,
-            description: `Content freshness in hours (default: ${defaultMaxAge}; 0 requests a live fetch, -1 uses cache only, 1–720 sets max cache age).`,
-          }),
-        ),
-      },
-      { additionalProperties: false },
-    ),
+      max_age_hours: Type.Optional(
+        Type.Integer({
+          minimum: parallel ? 0 : MIN_MAX_AGE_HOURS,
+          maximum: MAX_MAX_AGE_HOURS,
+          description: parallel
+            ? `Content freshness in hours (default: ${defaultMaxAge}; 0 uses a ${PARALLEL_MIN_MAX_AGE_SECONDS}-second live window).`
+            : `Content freshness in hours (default: ${defaultMaxAge}; 0 requests a live fetch, -1 uses cache only).`,
+        }),
+      ),
+    },
+    { additionalProperties: false },
   );
 }
 

@@ -84,7 +84,7 @@ explicitly before reading credentials.
 | Search `mode` | `"lite"`, `"auto"` (default), `"deep-lite"`, `"deep"` | `"turbo"`, `"fast"` (default), `"basic"`, `"advanced"` | Unsupported |
 | Freshness (`maxAgeHours` / `max_age_hours`) | `-1`..`720` (incompatible with search `mode: "lite"`) | Search: `-1`..`720`; Fetch: `0`..`720` (`-1` rejected) | Unsupported |
 | Search query length | Non-blank | `1`–`200` Unicode chars (trimmed) | `1`–`128` Unicode chars (supports search operators) |
-| Search `count` | `1`–`50` (default `10`) | `1`–`20` returned (default `10`) | `1`–`50` (default `10`) |
+| Search `count` | `1`–`50` (default `10`) | `1`–`20` (default `10`) | `1`–`50` (default `10`) |
 | Search filters (`include_domains`, `exclude_domains`, `after_date`) | Domains and domain/path prefixes; `YYYY-MM-DD` | Domains, domain/path prefixes, and bare extensions (`.edu`); `turbo` rejects path prefixes; `YYYY-MM-DD` | Unsupported |
 | Search `need_content` | `false`: highlights; `true`: full text | Unsupported (`true` rejected; use `web_fetch`) | Supported (`false`: summaries/snippets; `true`: page content) |
 | Fetch `objective` (`1`–`1,000` chars) | Supported (highlights) | Supported (excerpts) | Unsupported |

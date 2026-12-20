@@ -29,6 +29,7 @@ import {
 import { normalizeFetchUrl, normalizeSearchFilters, selectUsableResults } from "../url.ts";
 
 export const PARALLEL_MAX_QUERY_CHARACTERS = 200;
+export const PARALLEL_MAX_SEARCH_COUNT = 20;
 export const PARALLEL_MIN_MAX_AGE_SECONDS = 600;
 
 const LABELS = { search: "Parallel Search", fetch: "Parallel Fetch" } as const;
@@ -242,6 +243,9 @@ export async function searchParallel(
     });
     const maxAgeHours = args.max_age_hours ?? options.maxAgeHours;
     const count = args.count ?? DEFAULT_SEARCH_COUNT;
+    if (count > PARALLEL_MAX_SEARCH_COUNT) {
+      throw new Error(`Parallel Search supports at most ${PARALLEL_MAX_SEARCH_COUNT} results.`);
+    }
     // Omitting fetch_policy returns cached index results without live site fetches (covering -1).
     const fetchPolicy =
       maxAgeHours !== undefined && maxAgeHours >= 0 ? toFetchPolicy(maxAgeHours) : undefined;
