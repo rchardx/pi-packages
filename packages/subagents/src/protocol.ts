@@ -80,7 +80,6 @@ export interface Progress {
 }
 
 export interface Launch {
-  id?: string;
   role?: string;
   instructions?: string;
   cwd: string;
@@ -109,7 +108,6 @@ export interface Launch {
 }
 
 export interface ChildConfig {
-  id: string;
   role?: string;
   instructions?: string;
   requiredTools: string[];

@@ -4,6 +4,7 @@ import { Type } from "typebox";
 import {
   AgentInbox,
   formatWaitOutcome,
+  messageParameter,
   SubagentSendOutputSchema,
   waitTimeoutParameter,
 } from "./inbox.ts";
@@ -208,11 +209,7 @@ export default async function child(pi: ExtensionAPI) {
       promptSnippet: "Queue a message for the parent session's next turn",
       description:
         "Send a message to the parent session that delegated this task. It is queued for the parent's next turn; this does not wait for a reply.",
-      parameters: Type.Object({
-        message: Type.String({
-          description: "Message text.",
-        }),
-      }),
+      parameters: Type.Object({ message: messageParameter }),
       outputSchema: SubagentSendOutputSchema,
       async execute(_callId, { message }, signal) {
         await sendToParent(message, signal);

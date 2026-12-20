@@ -636,7 +636,6 @@ test("Tasks unifies ordinary and managed concurrency while isolating ordinary su
   const managedChild = fake();
   const startupChild = fake();
   const queue = [childA, childB, managedChild, startupChild];
-  const started: string[] = [];
   const sendToMain: Array<((msg: string) => void) | undefined> = [];
   const mainMessages: MessageEnvelope[] = [];
   const notifications: Result[] = [];
@@ -644,10 +643,9 @@ test("Tasks unifies ordinary and managed concurrency while isolating ordinary su
 
   const tasks = new Tasks({
     notify: (_task, result) => notifications.push(result),
-    start: (launch, opts) => {
+    start: (_launch, opts) => {
       const next = queue.shift();
-      assert.ok(next && launch.id);
-      started.push(launch.id);
+      assert.ok(next);
       sendToMain.push(opts.onSend);
       return next.execution;
     },
@@ -697,12 +695,11 @@ test("Tasks unifies ordinary and managed concurrency while isolating ordinary su
   assert.equal(tasks.activeCount(), 2);
 
   const pendingStartup = tasks.launch({ ...baseLaunch, task: "Starting" });
-  const startupId = started.at(-1);
   assert.equal(tasks.activeCount(), 3);
-  assert.equal(tasks.runningCount(), 2);
-  assert.ok(startupId);
-  assert.deepEqual(await tasks.stop(startupId), { status: "not_found" });
-  assert.throws(() => tasks.resolveWaitIds([startupId]), /No subagent/u);
+  assert.deepEqual(
+    tasks.list().map((agent) => agent.id),
+    [idA, idB],
+  );
 
   // Bidirectional messaging and input bounds.
   assert.equal(await tasks.sendToChild(` ${idA} `, "supplement"), idA);

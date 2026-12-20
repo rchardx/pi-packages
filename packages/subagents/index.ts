@@ -18,6 +18,7 @@ import {
 import {
   formatAgentList,
   formatWaitOutcome,
+  messageParameter,
   SubagentCancelOutputSchema,
   SubagentLaunchOutputSchema,
   SubagentListOutputSchema,
@@ -550,8 +551,7 @@ export default function subagents(pi: ExtensionAPI) {
 
   const parameters = Type.Object({
     task: Type.String({
-      description:
-        "Self-contained objective, constraints, relevant file paths, and expected outcome.",
+      description: `Self-contained objective, constraints, relevant file paths, and expected outcome (at most ${MAX_TASK_BYTES / 1024} KiB UTF-8).`,
     }),
     role: Type.Optional(
       Type.String({
@@ -649,9 +649,7 @@ export default function subagents(pi: ExtensionAPI) {
       "Send a message to a running subagent to supplement or correct its task. It is queued for the subagent's next turn; this does not wait for a reply.",
     parameters: Type.Object({
       to: Type.String({ description: "Full agent UUID returned by subagent" }),
-      message: Type.String({
-        description: "Message text.",
-      }),
+      message: messageParameter,
     }),
     outputSchema: SubagentSendOutputSchema,
     prepareLoadout: prepareRootLoadout("subagent_send"),
@@ -681,7 +679,7 @@ export default function subagents(pi: ExtensionAPI) {
     prepareLoadout: prepareRootLoadout("subagent_wait"),
     promptSnippet: "Wait for a subagent message or completion",
     description:
-      "Wait without polling for a subagent message or completion notification; returns immediately if matching updates are queued or no targeted subagents are running.",
+      "Wait without polling for a subagent message or completion notification. Queued updates count; returns immediately if no targeted subagents are running.",
     parameters: Type.Object({
       timeoutSeconds: waitTimeoutParameter(MAX_ROOT_WAIT_SECONDS),
       all: Type.Optional(

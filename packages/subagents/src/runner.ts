@@ -75,7 +75,6 @@ export interface RunnerOptions {
 
 export function startChild(launch: Launch, options: RunnerOptions = {}): Execution {
   const childConfig: ChildConfig = {
-    id: launch.id ?? "child",
     ...(launch.role !== undefined ? { role: launch.role } : {}),
     ...(launch.instructions !== undefined ? { instructions: launch.instructions } : {}),
     requiredTools: launch.requiredTools,
