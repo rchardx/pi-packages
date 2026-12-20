@@ -147,18 +147,16 @@ export default function swarm(pi: ExtensionAPI) {
   }
 
   let board: SwarmBoard | undefined;
-  let closing: Promise<{ exited: boolean; killed: string[] }> | undefined;
+  let closing: Promise<string[]> | undefined;
   let currentCtx: ExtensionContext | undefined;
   let persistentModeAvailable = false;
   let sessionClosed = false;
 
   const delivery = installRootDelivery(pi, {
     getContext: () => currentCtx,
-    takeWakeUpdate: () => (closing ? undefined : board?.takePendingCoordinatorUpdate()),
-    takeRunStartUpdate: () =>
-      closing ? undefined : board?.takePendingCoordinatorUpdate({ requireQuiescence: false }),
+    takeWakeUpdate: () => board?.takePendingCoordinatorUpdate(),
+    takeRunStartUpdate: () => board?.takePendingCoordinatorUpdate({ requireQuiescence: false }),
     drainBoundaryUpdates: () => {
-      if (closing) return [];
       const update = board?.takePendingCoordinatorUpdate();
       return update ? [update] : [];
     },
@@ -170,9 +168,7 @@ export default function swarm(pi: ExtensionAPI) {
 
   function updateStatus(ctx = currentCtx): void {
     if (!ctx || sessionClosed) return;
-    const counts = closing
-      ? { working: 0, waiting: 0 }
-      : (board?.counts() ?? { working: 0, waiting: 0 });
+    const counts = board?.counts() ?? { working: 0, waiting: 0 };
     ctx.ui.setStatus("swarm", formatStatusBarText(counts, isSwarmActive()));
   }
 
@@ -202,26 +198,19 @@ export default function swarm(pi: ExtensionAPI) {
     return true;
   }
 
-  function closeSwarm(ctx: ExtensionContext): Promise<{ exited: boolean; killed: string[] }> {
-    if (!closing) {
-      const targetBoard = board;
-      const wasActive = deactivateSwarmTool();
-      if (!wasActive && !targetBoard) {
-        return Promise.resolve({ exited: false, killed: [] });
-      }
-      closing = (async () => {
-        try {
-          const killed = targetBoard ? await targetBoard.closeAll() : [];
-          return { exited: true, killed };
-        } finally {
-          if (board === targetBoard) board = undefined;
-          closing = undefined;
-          deactivateSwarmTool();
-          updateStatus(ctx);
-        }
-      })();
+  function closeSwarm(ctx: ExtensionContext): Promise<string[]> | undefined {
+    if (closing) return closing;
+    const wasActive = deactivateSwarmTool();
+    if (!wasActive && !board) return undefined;
+
+    const target = board;
+    board = undefined;
+    closing = (target?.closeAll() ?? Promise.resolve([])).finally(() => {
+      closing = undefined;
+      deactivateSwarmTool();
       updateStatus(ctx);
-    }
+    });
+    updateStatus(ctx);
     return closing;
   }
 
@@ -296,9 +285,9 @@ export default function swarm(pi: ExtensionAPI) {
           return;
         }
         if (name === "all") {
-          const { exited, killed } = await closeSwarm(ctx);
+          const killed = await closeSwarm(ctx);
           if (sessionClosed) return;
-          if (!exited) {
+          if (!killed) {
             ctx.ui.notify("Swarm mode is not active.", "info");
             return;
           }

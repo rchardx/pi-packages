@@ -50,10 +50,12 @@ function fixture() {
       brief = `Task ${name}`,
       role,
       startup,
+      onCancel,
     }: {
       brief?: string;
       role?: string;
       startup?: Promise<void>;
+      onCancel?: () => Promise<void>;
     } = {},
   ) {
     let request!: ManagedSpawnRequest;
@@ -65,6 +67,7 @@ function fixture() {
         return { accepted: true };
       },
       async cancel() {
+        await onCancel?.();
         return { status: "cancelled", report: "Cancelled.", requests: 0, tokens: 0 };
       },
     };
@@ -229,50 +232,45 @@ test("named kills surface cancellation failures; bulk cleanup and closeAll await
   const fail = async () => {
     throw new Error("Cancellation failed");
   };
-  const first = await add("a");
-  first.handle.cancel = fail;
+  const first = await add("a", { onCancel: fail });
   await assert.rejects(board.kill("@A"), /Cancellation failed/u);
   await assert.rejects(first.post(["coordinator"], "stale"), /no longer active/u);
-  const replacement = await add("a");
-  replacement.handle.cancel = fail;
-  const second = await add("b");
-  let cancelled = false;
-  const cancel = second.handle.cancel;
-  second.handle.cancel = async () => {
-    await setImmediate();
-    cancelled = true;
-    return cancel();
-  };
-  assert.deepEqual(await board.kill("all"), ["a", "b"]);
-  assert.ok(cancelled);
-  assert.deepEqual(board.liveWorkerNames(), []);
-
-  // Unaddressable is not yet released: bulk kill("all") and closeAll() await prior in-flight kills.
+  // Both bulk operations must wait for the single kill even after its name is reused.
   const slowGate = gate();
-  let slowReleased = false;
-  const slow = await add("slow");
-  slow.handle.cancel = async () => {
-    await slowGate.ready;
-    slowReleased = true;
-    return { status: "cancelled", report: "Cancelled.", requests: 0, tokens: 0 };
-  };
+  await add("slow", { onCancel: () => slowGate.ready });
   const singleKill = board.kill("slow");
   assert.deepEqual(board.liveWorkerNames(), []);
-  (await add("fast")).handle.cancel = fail;
-  let closed = false;
+  await add("slow", { onCancel: fail });
+  const finished: string[] = [];
+  const bulk = board.kill("all");
+  void bulk.then(() => finished.push("bulk"));
+
+  // Spawn has handed off the handle, but add() hasn't resumed to publish the brief.
+  const handoff = gate();
+  let cancellations = 0;
+  const pending = add("fast", {
+    onCancel: async () => {
+      cancellations++;
+      await handoff.ready;
+    },
+  });
   const closing = board.closeAll();
   assert.equal(board.closeAll(), closing);
-  void closing.then(() => {
-    closed = true;
-  });
+  const rejected = assert.rejects(pending, /ended during worker startup/u);
+  void closing.then(() => finished.push("close"));
   await setImmediate();
-  assert.equal(closed, false);
-  assert.equal(slowReleased, false);
+  assert.equal(cancellations, 1);
+  assert.deepEqual(finished, []);
+  handoff.release();
+  await rejected;
+  await setImmediate();
+  assert.deepEqual(finished, []);
   slowGate.release();
   await singleKill;
+  assert.deepEqual(await bulk, ["slow"]);
   assert.deepEqual(await closing, ["fast"]);
-  assert.equal(slowReleased, true);
-  assert.equal(closed, true);
+  assert.equal(cancellations, 1);
+  assert.ok(!board.recentPosts().some((post) => post.to.includes("fast")));
   await assert.rejects(add("b"), /owning session has ended/u);
 });
 

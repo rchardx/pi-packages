@@ -62,7 +62,7 @@ export function formatPostBlock(post: BoardPost): string {
 
 export class SwarmBoard {
   private readonly workers = new Map<string, WorkerRecord>();
-  private readonly stopping = new Map<WorkerRecord, Promise<void>>();
+  private readonly stopping = new Set<Promise<void>>();
   private readonly posts: BoardPost[] = [];
   private readonly options: SwarmBoardOptions;
   private readonly maxConcurrent: number;
@@ -233,9 +233,9 @@ export class SwarmBoard {
         ctx,
         combinedSignal,
       );
+      // Retirement waits for startupDone and owns cancellation, even across spawn handoff.
+      worker.handle = handle;
       if (this.closed || worker.state === "killed") {
-        worker.handle = handle;
-        await this.retireWorker(worker);
         throw new Error(
           this.closed
             ? "The owning session ended during worker startup."
@@ -243,7 +243,6 @@ export class SwarmBoard {
         );
       }
       this.retainPost(briefPost);
-      worker.handle = handle;
       if (handle.role) worker.role = handle.role;
       worker.state = "working";
       worker.cycleStartedAt = Date.now();
@@ -292,37 +291,23 @@ export class SwarmBoard {
 
   private retireWorker(worker: WorkerRecord): Promise<void> {
     worker.state = "killed";
-    if (this.workers.get(worker.name) === worker) {
-      this.workers.delete(worker.name);
-    }
-    const existing = this.stopping.get(worker);
-    if (existing) return existing;
-    const task = (async () => {
-      worker.startupAbort.abort();
-      await worker.startupDone;
-      const handle = worker.handle;
-      delete worker.handle;
-      await handle?.cancel();
-    })();
-    const tracked = task.then(
-      () => {},
-      () => {},
-    );
-    this.stopping.set(worker, tracked);
-    void tracked.finally(() => {
-      if (this.stopping.get(worker) === tracked) {
-        this.stopping.delete(worker);
-      }
-    });
-    return task;
+    this.workers.delete(worker.name);
+    const stopping = worker.startupDone
+      .then(async () => {
+        await worker.handle?.cancel();
+      })
+      .finally(() => this.stopping.delete(stopping));
+    this.stopping.add(stopping);
+    worker.startupAbort.abort();
+    return stopping;
   }
 
   private async stopAll(): Promise<string[]> {
-    const targets = [...this.workers.values()];
-    const tasks = targets.map((worker) => this.retireWorker(worker));
+    const names = this.liveWorkerNames();
+    for (const worker of this.workers.values()) this.retireWorker(worker);
     if (!this.closed) this.options.onUpdate();
-    await Promise.allSettled([...tasks, ...this.stopping.values()]);
-    return targets.map((worker) => worker.name);
+    await Promise.allSettled(this.stopping);
+    return names;
   }
 
   async kill(rawName: string | undefined): Promise<string[]> {
@@ -354,13 +339,7 @@ export class SwarmBoard {
   closeAll(): Promise<string[]> {
     if (!this.closePromise) {
       this.closed = true;
-      this.closePromise = (async () => {
-        try {
-          return await this.stopAll();
-        } finally {
-          this.options.onUpdate();
-        }
-      })();
+      this.closePromise = this.stopAll().finally(() => this.options.onUpdate());
     }
     return this.closePromise;
   }

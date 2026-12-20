@@ -221,6 +221,16 @@ test("swarm lifecycle covers idle start, native chat follow-ups, single-worker s
   assert.ok(!session.getActiveToolNames().includes("swarm"));
   assert.equal(statuses.get("swarm"), undefined);
 
+  // Activation doesn't require a board. Stop and restart even if the model never calls swarm.
+  await session.prompt("/swarm Plan only");
+  await waitFor(() => firstCoordinator !== undefined && session.isIdle, "no-tool coordinator turn");
+  assert.equal(statuses.get("swarm"), "swarm: idle");
+  await session.prompt("/swarm stop");
+  assert.equal(notices.at(-1), "Exited swarm mode.");
+  assert.equal(statuses.get("swarm"), undefined);
+  await session.prompt("/swarm");
+  assert.equal(notices.at(-1), "No swarm workers active.");
+
   // 1. Start from idle and decline /swarm <prompt> while a run is active.
   let busyStartPromise: Promise<void> | undefined;
   const unsubBusy = session.subscribe((event) => {
