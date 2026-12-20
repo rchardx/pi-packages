@@ -3,6 +3,7 @@ import {
   DEFAULT_WAIT_SECONDS,
   formatDuration,
   MAX_INBOX_MESSAGES,
+  MAX_MESSAGE_BYTES,
   MAX_WAIT_SECONDS,
   type RunningAgent,
   STATUSES,
@@ -187,6 +188,10 @@ export function formatWaitOutcome(result: WaitOutcome, scoped = false): string {
         : `No updates arrived within ${formatDuration(result.waitedMs)}.`;
   }
 }
+
+export const messageParameter = Type.String({
+  description: `Nonempty message (at most ${MAX_MESSAGE_BYTES / 1024} KiB UTF-8).`,
+});
 
 /** The wait limit differs between the root session and a child. */
 export const waitTimeoutParameter = (maxSeconds: number) =>

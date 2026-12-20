@@ -62,6 +62,7 @@ function registerWorkerMode(pi: ExtensionAPI, rawWorkerName: string): void {
   pi.registerTool({
     name: SWARM_POST_TOOL_NAME,
     label: SWARM_POST_TOOL_NAME,
+    promptSnippet: "Post a message on the shared swarm board",
     description:
       "Post a message on the shared swarm board and wake or steer the addressed members (@coordinator, peer workers, or 'all').",
     parameters: SwarmPostParameters,
@@ -147,7 +148,7 @@ export default function swarm(pi: ExtensionAPI) {
 
   pi.on("before_agent_start", async (event) => {
     if (persistentModeAvailable && isToolReachable(SWARM_TOOL_NAME, event.systemPromptOptions)) {
-      const rolesPrompt = await subagentHostBridge.tryAcquire(pi)?.getRolesPrompt("`swarm` `add`");
+      const rolesPrompt = await subagentHostBridge.tryAcquire(pi)?.getRolesPrompt();
       event.systemPromptOptions.sections.swarm_roster = formatRosterSection(
         board?.snapshots() ?? [],
         rolesPrompt,

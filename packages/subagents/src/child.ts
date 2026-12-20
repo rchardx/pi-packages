@@ -4,6 +4,7 @@ import { Type } from "typebox";
 import {
   AgentInbox,
   formatWaitOutcome,
+  messageParameter,
   SubagentSendOutputSchema,
   waitTimeoutParameter,
 } from "./inbox.ts";
@@ -25,7 +26,6 @@ import {
   MAIN_AGENT_ID,
   MAX_ACTIVITY_ENTRIES,
   MAX_INBOX_MESSAGES,
-  MAX_MESSAGE_BYTES,
   MAX_PARTIAL_TEXT_BYTES,
   MAX_WAIT_SECONDS,
   MESSAGE_TYPE,
@@ -206,13 +206,10 @@ export default async function child(pi: ExtensionAPI) {
     pi.registerTool({
       name: "subagent_send",
       label: "subagent_send",
+      promptSnippet: "Queue a message for the parent session's next turn",
       description:
         "Send a message to the parent session that delegated this task. It is queued for the parent's next turn; this does not wait for a reply.",
-      parameters: Type.Object({
-        message: Type.String({
-          description: `Message text (at most ${MAX_MESSAGE_BYTES / 1024} KiB).`,
-        }),
-      }),
+      parameters: Type.Object({ message: messageParameter }),
       outputSchema: SubagentSendOutputSchema,
       async execute(_callId, { message }, signal) {
         await sendToParent(message, signal);
@@ -233,9 +230,9 @@ export default async function child(pi: ExtensionAPI) {
       name: "subagent_wait",
       label: "subagent_wait",
       exposure: "model-only",
+      promptSnippet: "Wait for a message from the parent session",
       description:
-        "Wait for a message from the parent session. " +
-        "Call this when you need a reply before finishing; ending a turn without waiting finishes your task permanently.",
+        "Wait without polling for a message from the parent session; returns immediately if one is already queued.",
       parameters: Type.Object({ timeoutSeconds: waitTimeoutParameter(MAX_WAIT_SECONDS) }),
       async execute(_callId, { timeoutSeconds }, signal, _onUpdate, ctx) {
         const outcome = await inbox.wait(
@@ -364,7 +361,6 @@ export default async function child(pi: ExtensionAPI) {
       canWait: isToolReachable("subagent_wait", event.systemPromptOptions),
     };
     event.systemPromptOptions.sections.subagent_child = childInstructions(
-      config.id,
       communication,
       config.role,
       config.instructions,

@@ -287,10 +287,7 @@ export function resolveRole(
   return { name, config: roleConfig };
 }
 
-export function formatRolesPrompt(
-  roles: Record<string, RoleConfig>,
-  target = "`subagent`",
-): string | undefined {
+export function formatRolesPrompt(roles: Record<string, RoleConfig>): string | undefined {
   const entries = Object.entries(roles);
   if (entries.length === 0) return undefined;
   const lines = entries.map(([name, role]) => {
@@ -304,10 +301,7 @@ export function formatRolesPrompt(
     const descPart = role.description ? `: ${role.description}` : "";
     return `- ${name}${metaPart}${descPart}`;
   });
-  return (
-    `Configured subagent roles (pass \`role\` to ${target}, or omit \`role\` for a general-purpose child):\n` +
-    lines.join("\n")
-  );
+  return `Configured subagent roles:\n${lines.join("\n")}`;
 }
 
 // User configuration only, re-read per launch so edits apply without a reload.

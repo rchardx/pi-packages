@@ -199,9 +199,10 @@ test("coordinator and warm role workers exchange board posts and attribute child
   assert.ok(coordinator && parser && validator);
   assert.ok(coordinator.tools.includes("swarm"));
   assert.ok(!coordinator.tools.includes("subagent"));
-  assert.match(coordinator.text, /pass `role` to `swarm` `add`/u);
+  assert.match(coordinator.text, /Configured subagent roles:\n- explorer/u);
   assert.doesNotMatch(coordinator.text, /<subagent_roles>/u);
   assert.deepEqual(parser.tools, ["read", "swarm_post"]);
+  assert.match(parser.text, /- swarm_post: Post a message on the shared swarm board/u);
   assert.match(parser.text, /<subagent_child>[\s\S]*Operate strictly within your assigned scope/u);
   assert.doesNotMatch(parser.text, /You are a subagent executing|Finish with a concise report/u);
   assert.ok(validator.tools.includes("swarm_post"));
@@ -273,7 +274,7 @@ test("print and ordinary child sessions cannot own workers; codemode and deactiv
   const { session } = await host("rpc", true);
   session.setActiveToolsByName(["read", "subagent", "codemode", "swarm"]);
   await session.prompt("Codemode swarm turn");
-  assert.match(latest?.text ?? "", /<swarm_roster>[\s\S]*pass `role` to `swarm` `add`/u);
+  assert.match(latest?.text ?? "", /<swarm_roster>[\s\S]*Configured subagent roles:\n- explorer/u);
   assert.doesNotMatch(latest?.text ?? "", /<subagent_roles>/u);
   session.setActiveToolsByName(["read", "subagent"]);
   await session.prompt("Normal non-swarm turn");

@@ -69,7 +69,7 @@ export const SwarmParameters = Type.Object(
     role: Type.Optional(
       Type.String({
         description:
-          "Configured role name listed in <swarm_roster>; omit for a general-purpose worker.",
+          "Configured role from <swarm_roster> for 'add' only; omit for a general-purpose worker.",
       }),
     ),
     brief: Type.Optional(

@@ -47,10 +47,10 @@ async function waitForFile(path: string, timeoutMs = 5_000): Promise<string> {
 test("startChild handles IPC handshake, stdout draining, timeouts, crashes, and SIGKILL escalation", async (t) => {
   // 1. Handshake + typed ChildConfig + large stdout drain.
   const ok = startChild(
-    { ...launch, id: "child-ok", maxRequests: 12 },
+    { ...launch, maxRequests: 12 },
     {
       args: script(
-        `if(m.config.id!=='child-ok'||m.config.maxRequests!==12||m.config.keepAlive!==false||m.config.managed!==false)process.exit(9);process.stdout.write('x'.repeat(100000));process.send({type:'ready'});process.on('message',msg=>{if(msg.type==='run'){process.send({type:'result',result:${JSON.stringify(success)}},()=>process.exit(0));}});`,
+        `if(m.config.maxRequests!==12||m.config.keepAlive!==false||m.config.managed!==false)process.exit(9);process.stdout.write('x'.repeat(100000));process.send({type:'ready'});process.on('message',msg=>{if(msg.type==='run'){process.send({type:'result',result:${JSON.stringify(success)}},()=>process.exit(0));}});`,
       ),
     },
   );
@@ -255,7 +255,7 @@ test("startChild handles IPC delivery acks, validated model usage streaming, and
   const usages: ModelUsage[] = [];
   const idleReports: Result[] = [];
   const child = startChild(
-    { ...launch, id: "child-1", keepAlive: true, managed: true },
+    { ...launch, keepAlive: true, managed: true },
     {
       deadlineMs: 80,
       args: script(

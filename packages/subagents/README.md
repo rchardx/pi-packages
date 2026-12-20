@@ -101,8 +101,9 @@ directly. Children cannot message one another and no message is broadcast.
 Delivery means the recipient accepted `subagent:message` for its next turn, not
 that it has already processed it.
 
-**Terminal finality:** ending a child turn without calling `subagent_wait` and
-with no queued messages permanently completes the child and exits its process.
+**Terminal finality:** a final answer with no queued messages completes the
+child and exits its process. Ordinary tool calls do not finish the task. If the
+child needs a reply, it should call `subagent_wait` instead of answering.
 Finished, failed, timed-out, limit-reached, or cancelled children cannot receive
 further messages or be resumed. Late sends racing normal settlement are either
 processed before settlement or explicitly rejected; if the child is cancelled,

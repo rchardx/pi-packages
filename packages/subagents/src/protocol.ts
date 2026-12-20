@@ -80,7 +80,6 @@ export interface Progress {
 }
 
 export interface Launch {
-  id?: string;
   role?: string;
   instructions?: string;
   cwd: string;
@@ -109,7 +108,6 @@ export interface Launch {
 }
 
 export interface ChildConfig {
-  id: string;
   role?: string;
   instructions?: string;
   requiredTools: string[];
@@ -376,6 +374,7 @@ const SHARED_CHILD_INSTRUCTIONS = [
 export const CHILD_INSTRUCTIONS = [
   "You are a subagent executing a delegated responsibility.",
   ...SHARED_CHILD_INSTRUCTIONS,
+  'Messages from the parent ("main") refine or redirect your assignment.',
   "Finish with a concise report covering work completed, files changed, verification results, and remaining risks.",
 ].join("\n");
 
@@ -394,23 +393,21 @@ export function isToolReachable(
 }
 
 export function childInstructions(
-  id: string,
   communication: { canSend: boolean; canWait: boolean },
   role?: string,
   roleInstructions?: string,
   managed = false,
 ): string {
   const lines = managed ? [...SHARED_CHILD_INSTRUCTIONS] : [CHILD_INSTRUCTIONS];
-  if (!managed) lines.push(`Your agent ID is ${id}.`);
   if (role) lines.push(`Your assigned role is ${role}.`);
   if (!managed) {
     if (communication.canSend) {
-      lines.push(
-        `Use subagent_send to message the parent ("main"); messages from main refine or redirect your assignment.`,
-      );
+      lines.push("Use subagent_send to message the parent.");
     }
     if (communication.canWait) {
-      lines.push(`Ending a turn without calling subagent_wait finishes your task permanently.`);
+      lines.push(
+        "If you need a reply from the parent, call subagent_wait instead of giving a final answer. A final answer ends your task unless a message is already queued.",
+      );
     }
   }
   const base = lines.join("\n");
@@ -442,7 +439,7 @@ export interface ManagedChildHandle {
 }
 
 export interface SubagentHostBridge {
-  getRolesPrompt(target?: string): Promise<string | undefined>;
+  getRolesPrompt(): Promise<string | undefined>;
   spawn(
     req: ManagedSpawnRequest,
     ctx: ExtensionToolContext,

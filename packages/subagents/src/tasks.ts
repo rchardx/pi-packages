@@ -190,7 +190,7 @@ export class Tasks {
     const id = randomUUID();
     const startedAt = Date.now();
     return this.start(
-      { ...launch, id },
+      launch,
       {
         onSend: (message) => this.sendToMain(id, message),
         onUsage: (usage) => this.options.onUsage?.("subagent", usage, launch.role),
@@ -225,7 +225,7 @@ export class Tasks {
   spawnManaged(launch: Launch, options: ManagedLaunchOptions = {}): Promise<ManagedChildHandle> {
     const id = randomUUID();
     return this.start(
-      { ...launch, id, keepAlive: true, managed: true },
+      { ...launch, keepAlive: true, managed: true },
       {
         onUsage: (usage) =>
           this.options.onUsage?.(
