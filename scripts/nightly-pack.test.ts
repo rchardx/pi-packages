@@ -112,7 +112,7 @@ for (const { kind, files, manifest, forbidden } of [
 
 test("skill packs support multiple skills but never mixed extension manifests", () => {
   assert.equal(
-    inspectPack(packJson([...skillFiles, "skills/talk-through/SKILL.md"]), skillManifest),
+    inspectPack(packJson([...skillFiles, "skills/design-review/SKILL.md"]), skillManifest),
     "fixture.tgz",
   );
   assert.throws(() => inspectPack(packJson(skillFiles), {}), /missing pi configuration/u);

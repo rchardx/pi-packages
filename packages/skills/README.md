@@ -12,8 +12,7 @@ checkout and nightly snapshot setup.
 
 | Skill | Surface | Summary |
 | --- | --- | --- |
-| [deep-research](skills/deep-research/SKILL.md) | `deep-research` / `/skill:deep-research` (model-invocable) | Read-only, evidence-backed technical research across local code and external primary sources, composing `subagents`, `ask`, and opt-in `web-access` when active in the session |
-| [talk-through](skills/talk-through/SKILL.md) | `/skill:talk-through` (`disable-model-invocation: true`) | Interactive pre-implementation design discussion that challenges weak premises, settles consequential trade-offs via `ask`, and delivers a concise settled brief without modifying files |
+| [design-review](skills/design-review/SKILL.md) | `/skill:design-review` (`disable-model-invocation: true`) | Interactive pre-implementation design review that challenges weak premises, settles consequential trade-offs via `ask`, and delivers a concise settled brief without modifying files |
 | [review-and-resolve](skills/review-and-resolve/SKILL.md) | `/skill:review-and-resolve` (`disable-model-invocation: true`) | Multi-round blind pull or merge request (PR/MR) review through `subagents` and `ask`, resolving findings via root-cause fixes, PR updates, or source-backed rebuttals until no verified defects remain |
 
 ## Runtime modes and configuration
@@ -22,11 +21,11 @@ All suite packages are installed together; tool availability depends only on the
 session mode and explicit user configuration:
 
 - **`tui` and `rpc` modes:** [`ask`](../ask/README.md) and
-  [`subagents`](../subagents/README.md) are active, supporting `deep-research`,
-  `/skill:talk-through`, and `/skill:review-and-resolve`.
+  [`subagents`](../subagents/README.md) are active, supporting
+  `/skill:design-review` and `/skill:review-and-resolve`.
 - **`print` and `json` root sessions:** `ask` and `subagent*` declarations are
-  hidden; `deep-research` runs with Pi's built-in read-only tools (plus any
-  enabled `web-access` tool).
+  hidden; both bundled skills are explicit interactive workflows
+  (`disable-model-invocation: true`).
 - **Web tools:** [`web-access`](../web-access/README.md) enables `web_search`
   and `web_fetch` independently through `~/.pi/agent/web-access.json`.
 - **PR review prerequisites:** `/skill:review-and-resolve` requires a clean Git

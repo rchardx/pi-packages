@@ -1,12 +1,12 @@
 ---
-name: talk-through
-description: Clarify and settle consequential design details with the user before implementation—inspecting code first, challenging weak premises, surfacing only meaningful unsettled trade-offs, and delivering a concise settled brief without modifying files.
+name: design-review
+description: Review and settle consequential design decisions with the user before implementation—inspecting code first, challenging weak premises, surfacing only meaningful unsettled trade-offs, and delivering a concise settled brief without modifying files.
 disable-model-invocation: true
 ---
 
-# Talk Through
+# Design Review
 
-Align on consequential design decisions before implementation—strictly read-only
+Review and settle consequential design decisions before implementation—strictly read-only
 (no code edits, plan files, or Git changes), grounded in source facts, ending
 with a concise settled brief in conversation.
 

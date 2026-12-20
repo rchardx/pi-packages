@@ -103,7 +103,8 @@ async function verifyInstalled(
       [],
       "Installed skills must load without diagnostics",
     );
-    for (const skillName of ["deep-research", "review-and-resolve", "talk-through"]) {
+    assert.equal(skillCount, 2, "Installed skills package must expose two workflow skills");
+    for (const skillName of ["design-review", "review-and-resolve"]) {
       const discovered = loadedSkills.skills.find((skill) => skill.name === skillName);
       assert.ok(discovered, `Pi must discover installed ${skillName} skill`);
       assert.equal(
