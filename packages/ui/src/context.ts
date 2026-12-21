@@ -30,7 +30,7 @@ export function estimateComposition(messages: SessionProjection["messages"]) {
       case "toolResult": {
         const tokens = estimateTokens(message);
         totals["Tool results"] += tokens;
-        if (!tokens) break;
+        if (!tokens || (message.role === "bashExecution" && !message.output)) break;
         largest.push({ tokens, message, calls });
         // Stable sort keeps projection order for ties, including at the cutoff.
         largest.sort((a, b) => b.tokens - a.tokens);

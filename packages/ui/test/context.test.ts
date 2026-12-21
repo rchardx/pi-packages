@@ -80,6 +80,8 @@ test("composition and largest results share the edited, compacted branch project
     truncated: false,
   };
   sm.appendMessage(bash);
+  const silent = { ...bash, command: "git diff", output: "" };
+  sm.appendMessage(silent);
   sm.appendMessage({ ...bash, output: obsolete, excludeFromContext: true });
   sm.appendCustomEntry("private", obsolete);
   sm.appendUsage("subagent", "mock", "offline", usage);
@@ -87,7 +89,7 @@ test("composition and largest results share the edited, compacted branch project
   sm.appendContextEdit(hidden, null);
   const leaf = sm.appendCustomMessageEntry("subagent:result", "report", false, { extra: obsolete });
   const active = {
-    "Tool results": 1 + estimateTokens(bash),
+    "Tool results": 1 + estimateTokens(bash) + estimateTokens(silent),
     Conversation: estimateTokens(assistant) + estimateTokens(edited),
     "System & tools": system,
     Other: 2,

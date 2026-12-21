@@ -103,8 +103,9 @@ small screen, use Up/Down or Page Up/Page Down to scroll.
   declarations are counted once after applying updates. Other includes
   summaries and delivered custom messages, not separate child usage records.
   These estimates need not add up to the window total or match provider billing.
-- **Largest retained tool results** lists up to five nonzero contributors to
-  **Tool results**, largest estimate first, with ties in conversation order.
+- **Largest retained tool results** lists up to five nonempty outputs,
+  largest estimate first, with ties in conversation order. Shell commands with
+  no output still contribute to **Tool results** but do not appear in the list.
   This ranks retained context, not billed tokens. A matching tool call can add
   a short target, such as a common project filename, an exact command like
   `npm test`, or a complete Codemode nested call count. Nested calls never
