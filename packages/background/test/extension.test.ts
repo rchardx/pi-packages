@@ -14,7 +14,6 @@ import {
   type ExtensionContext,
   type ExtensionToolContext,
   type ExtensionUIContext,
-  type KeybindingsManager,
   ModelRuntime,
   SessionManager,
   SettingsManager,
@@ -26,7 +25,7 @@ import {
   KeybindingsManager as TuiBindings,
 } from "@earendil-works/pi-tui";
 import { Check } from "typebox/value";
-import { ansiTheme, assertCompactRow, assertPanel } from "../../../scripts/card-assertions.ts";
+import { ansiTheme, assertCompactRow, mockInspector } from "../../../scripts/card-assertions.ts";
 import { MAX_JOBS, SessionJobs, TAIL_BYTES } from "../src/jobs.ts";
 import { showInspector } from "../src/snapshot.ts";
 
@@ -62,6 +61,7 @@ async function createTestSession(
   t: TestContext,
   options: {
     baseUrl?: string;
+    bindings?: TuiBindings;
     codemode?: "on" | "only";
     directory?: string;
     mode?: "tui" | "rpc" | "print" | "json";
@@ -160,10 +160,11 @@ async function createTestSession(
   }> = [];
   const statuses = new Map<string, string>();
   const previews: (Component | undefined)[] = [];
+  const view = mockInspector(options.bindings);
   const setWidget: ExtensionUIContext["setWidget"] = (key, content, options) => {
-    assert.equal(key, "bash-job:notification");
-    assert.equal(options?.placement ?? "aboveEditor", "aboveEditor");
     assert.ok(!Array.isArray(content));
+    if (key !== "bash-job:notification") return view.setWidget(key, content, options);
+    assert.equal(options?.placement ?? "aboveEditor", "aboveEditor");
     previews.push(content?.({} as TUI, ansiTheme));
   };
   const uiContext = {
@@ -210,6 +211,7 @@ async function createTestSession(
     notifications,
     statuses,
     previews,
+    view,
   };
 }
 
@@ -232,46 +234,10 @@ async function waitFor<T>(
   }
 }
 
-function mockInspector(bindings = new TuiBindings(TUI_KEYBINDINGS)) {
-  const terminal = { rows: 14 };
-  let overlay: (Component & { dispose?(): void }) | undefined;
-  let renders = 0;
-  const custom: ExtensionUIContext["custom"] = (factory, options) =>
-    new Promise((done) => {
-      assert.equal(options?.overlay, true);
-      const panel = factory(
-        {
-          terminal,
-          requestRender() {
-            renders++;
-          },
-        } as TUI,
-        ansiTheme,
-        bindings as KeybindingsManager,
-        done,
-      );
-      assert.ok(!(panel instanceof Promise));
-      overlay = panel;
-    });
-  return {
-    custom,
-    terminal,
-    panel: () => overlay,
-    renders: () => renders,
-    render(width = 80) {
-      assert.ok(overlay);
-      return assertPanel(overlay.render(width), width, terminal.rows);
-    },
-  };
-}
-
 async function openInspector(
-  { session, uiContext }: Awaited<ReturnType<typeof createTestSession>>,
+  { session, view }: Awaited<ReturnType<typeof createTestSession>>,
   command = "/background",
-  bindings?: TuiBindings,
 ) {
-  const view = mockInspector(bindings);
-  uiContext.custom = view.custom;
   const closed = session.prompt(command);
   const panel = await waitFor(view.panel);
   return { ...view, panel, closed };
@@ -656,7 +622,7 @@ test("/background list, RPC snapshots and explicit cancellation share the runnin
 
   const list = await openInspector(runtime);
   const frame = list.render(256);
-  assert.match(frame, /^Background ─+ 2 running ─\n› /u);
+  assert.match(frame, /^Background ─+ 2 running ──\n› /u);
   assert.ok(frame.includes(`\n  ${srvId} · listening:${port}\n  `));
   assert.match(frame, /# styled-note +\S+\n/u);
   assert.ok(frame.includes(`  ${keepId} · No output yet.`));
@@ -715,7 +681,14 @@ test("/background list, RPC snapshots and explicit cancellation share the runnin
 });
 
 test("The picker keeps job identity across resize, remapped navigation and exits", async (t) => {
-  const runtime = await createTestSession(t);
+  const runtime = await createTestSession(t, {
+    bindings: new TuiBindings(TUI_KEYBINDINGS, {
+      "tui.select.up": "k",
+      "tui.select.down": "j",
+      "tui.select.confirm": "v",
+      "tui.select.cancel": "q",
+    }),
+  });
   const { executeBash, executeCancel, session, statuses } = runtime;
   async function start(name: string) {
     const result = await executeBash(name, {
@@ -727,15 +700,9 @@ test("The picker keeps job identity across resize, remapped navigation and exits
   const first = await start("first");
   const middle = await start("测试 e\u0301\u001b]0;hidden\u0007");
   const last = await start("last");
-  const bindings = new TuiBindings(TUI_KEYBINDINGS, {
-    "tui.select.up": "k",
-    "tui.select.down": "j",
-    "tui.select.confirm": "v",
-    "tui.select.cancel": "q",
-  });
-  const { panel, render, closed, terminal } = await openInspector(runtime, "/background", bindings);
+  const { panel, render, closed, terminal } = await openInspector(runtime);
   assert.match(render(), /q close · v view · k\/j select/u);
-  terminal.rows = 5;
+  terminal.rows = 12;
   panel.handleInput?.("j");
   panel.handleInput?.("j");
   assert.ok(render().includes("› sleep 30 # last"));
@@ -771,7 +738,10 @@ test("The picker keeps job identity across resize, remapped navigation and exits
 });
 
 test("RPC snapshots and live TUI tails expose the same overflow and preserve remapped keys", async (t) => {
-  const runtime = await createTestSession(t, { mode: "rpc" });
+  const runtime = await createTestSession(t, {
+    mode: "rpc",
+    bindings: new TuiBindings(TUI_KEYBINDINGS, { "tui.select.up": "k", "tui.select.cancel": "q" }),
+  });
   const { session, uiContext, executeBash, notifications, statuses } = runtime;
   const job = await executeBash("overflow", {
     command: nodeScript(
@@ -790,11 +760,7 @@ test("RPC snapshots and live TUI tails expose the same overflow and preserve rem
   assert.equal(Buffer.byteLength(output), TAIL_BYTES - 1);
 
   await session.bindExtensions({ mode: "tui", uiContext });
-  const bindings = new TuiBindings(TUI_KEYBINDINGS, {
-    "tui.select.up": "k",
-    "tui.select.cancel": "q",
-  });
-  const view = await openInspector(runtime, `/background tail ${id}`, bindings);
+  const view = await openInspector(runtime, `/background tail ${id}`);
   const frame = view.render();
   assert.match(frame, /Earlier output discarded/u);
   assert.match(frame, /行39 é\nFollowing output · q close · k\/down scroll/u);
@@ -802,7 +768,7 @@ test("RPC snapshots and live TUI tails expose the same overflow and preserve rem
   assert.ok(!view.render().includes("行39"));
   view.panel.handleInput?.("\u001b[5~");
   assert.ok(!view.render().includes("行38"));
-  view.terminal.rows = 9;
+  view.terminal.rows = 18;
   for (const width of [1, 20, 120]) view.render(width);
   view.panel.handleInput?.("\u001b[F");
   assert.ok(view.render(40).includes("行39"));
@@ -858,14 +824,14 @@ test("Live output coalesces bursts, anchors to retained bytes and freezes at act
   write(Buffer.from("\u001b]0;hidden\u0007"));
   assert.doesNotMatch(view.render(), /new output|hidden/u);
   write(Buffer.from("extra\n"));
-  view.terminal.rows = 8;
+  view.terminal.rows = 15;
   for (const width of [1, 20, 80, 160]) {
     const text = view.render(width);
     if (width > 1) assert.match(text, /\n行503 é\n行504 é\nPaused · new output/u);
   }
-  view.terminal.rows = 30;
+  view.terminal.rows = 70;
   assert.match(view.render(), /discarded\n行503 é[\s\S]*extra\nPaused · new output/u);
-  view.terminal.rows = 14;
+  view.terminal.rows = 30;
   assert.match(view.render(), /discarded\n行503 é[\s\S]*行510 é\nPaused · new output/u);
 
   // Identical text is not evidence that the anchor is still in the ring.
@@ -874,7 +840,7 @@ test("Live output coalesces bursts, anchors to retained bytes and freezes at act
   panel.handleInput?.("\u001b[F");
   assert.match(view.render(), /行511 é\nFollowing output/u);
   // Reflow around a position inside a long line without moving that position.
-  view.terminal.rows = 6;
+  view.terminal.rows = 15;
   write(Buffer.from("0123456789ABCDEFGHIJ\n"));
   assert.match(view.render(5), /\nABCDE\nFGHIJ\n/u);
   panel.handleInput?.("\u001b[A");

@@ -22,7 +22,7 @@ import { notificationFormatter } from "../src/notifications.ts";
 const uiRoot = fileURLToPath(new URL("../", import.meta.url));
 const ENV_KEYS = ["HOME", "USERPROFILE", "PI_OFFLINE", "PI_CODING_AGENT_DIR"] as const;
 
-function createCaptureTerminal(initialColumns = 140) {
+function createCaptureTerminal(initialColumns = 140, rows = 40) {
   let columns = initialColumns;
   const chunks: string[] = [];
   const titles: string[] = [];
@@ -38,7 +38,7 @@ function createCaptureTerminal(initialColumns = 140) {
     get columns() {
       return columns;
     },
-    rows: 40,
+    rows,
     kittyProtocolActive: false,
     moveBy: noop,
     hideCursor: noop,
@@ -245,11 +245,7 @@ test("/context snapshots the active window without sending a prompt or consuming
   };
   t.mock.method(session, "getContextUsage", () => usage);
   initTheme("dark");
-  const { terminal, setColumns, clear, output } = createCaptureTerminal(80);
-  let input: (data: string) => void = () => assert.fail("No terminal input handler");
-  terminal.start = (onData) => {
-    input = onData;
-  };
+  const { terminal, setColumns, clear, output, input } = createCaptureTerminal(80);
   const mode = new InteractiveMode(runtime, { terminal, tuiMode: "regular", verbose: false });
   await mode.init();
   t.after(() => mode.stop());
@@ -259,9 +255,9 @@ test("/context snapshots the active window without sending a prompt or consuming
   const projection = t.mock.method(sm, "buildSessionProjection");
   const view = session.prompt("/context");
   await t.waitFor(() => assert.match(output(), /Estimated composition/u));
-  assert.match(output(), /╭─ Context ─+╮/u);
-  assert.match(output(), /│ Window\s+unknown \/ 200k · \?\s+│/u);
-  assert.match(output(), /╰─ escape close ─+╯/u);
+  assert.match(output(), /^── Context ─{69}$/mu);
+  assert.match(output(), /Window\s+unknown \/ 200k · \?/u);
+  assert.match(output(), /── escape close .*──\s+─+\s+preserve me/u);
   assert.match(output(), /Remaining\s+unknown/u);
   assert.match(output(), /Compactions\s+2/u);
   assert.match(output(), /Auto compact\s+on/u);
@@ -288,6 +284,40 @@ test("/context snapshots the active window without sending a prompt or consuming
   assert.equal(session.messages.length, messages);
   assert.equal(session.isIdle, true);
 });
+
+for (const tuiMode of ["regular", "fullscreen"] as const) {
+  test(`inline inspectors yield to questions and restore editor focus in ${tuiMode}`, async (t) => {
+    const runtime = await createUiRuntime(t);
+    const { session } = runtime;
+    const { terminal, input, clear, output } = createCaptureTerminal(72, 24);
+    initTheme("dark");
+    const mode = new InteractiveMode(runtime, { terminal, tuiMode, verbose: false });
+    await mode.init();
+    t.after(() => mode.stop());
+    const ui = session.extensionRunner.getUIContext();
+    ui.setEditorText("draft");
+    const view = session.prompt("/context");
+    await t.waitFor(() => assert.match(output(), /── Context ─/u));
+    input("\r");
+    assert.equal(ui.getEditorText(), "draft");
+
+    clear();
+    const question = ui.select("Pick a branch", ["stable", "preview"]);
+    await t.waitFor(() => assert.match(output(), /Pick a branch/u));
+    input("\u001b[B");
+    clear();
+    input("\r");
+    assert.equal(await question, "preview");
+    await t.waitFor(() => assert.match(output(), /── Context ─/u));
+    clear();
+    input("\u001b[6~");
+    await t.waitFor(() => assert.match(output(), /System & tools/u));
+    input("\u001b");
+    await view;
+    input("x");
+    assert.equal(ui.getEditorText(), "draftx");
+  });
+}
 
 const emptyBoundary = () => ({
   contextEntries: [],

@@ -1,6 +1,6 @@
 import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import { matchesKey, ScrollView, wrapTextWithAnsi } from "@earendil-works/pi-tui";
-import { panelItem, renderPanel } from "@rchardx/pi-ui/panel";
+import { panelItem, renderPanel, showPanel } from "@rchardx/pi-ui/panel";
 import { formatActivity } from "./activity.ts";
 import { statusPhrase } from "./notify.ts";
 import { activitySummary, formatDuration } from "./protocol.ts";
@@ -31,13 +31,11 @@ function detailLines(task: Task, theme: Theme) {
   const lines = [
     task.role ? `${activitySummary(task.role)} · ${task.id}` : task.id,
     theme.fg("muted", info.usage),
-    "",
-    theme.fg("accent", "Task"),
-    `  ${info.task}`,
+    `${theme.fg("accent", "Task")}  ${info.task}`,
   ];
   if (info.status) return lines;
 
-  lines.push("", theme.fg("accent", "Recent activity"));
+  lines.push(theme.fg("accent", "Recent activity"));
   const entries = info.activity?.entries ?? [];
   if (!entries.length) lines.push("  Processing…");
   for (const { state, summary } of entries) {
@@ -48,8 +46,10 @@ function detailLines(task: Task, theme: Theme) {
 }
 
 export async function inspectSubagents(ctx: ExtensionContext, tasks: Tasks, first: Task) {
-  await ctx.ui.custom<void>(
-    (tui, theme, keys, done) => {
+  await showPanel(
+    ctx,
+    // Keep the selected task across list updates and detail navigation.
+    (tui, theme, keys, close) => {
       const cancel = keys.getKeys("tui.select.cancel")[0];
       const confirm = keys.getKeys("tui.select.confirm")[0];
       const up = keys.getKeys("tui.select.up")[0];
@@ -65,18 +65,10 @@ export async function inspectSubagents(ctx: ExtensionContext, tasks: Tasks, firs
         },
         { scrollbar: "hidden" },
       );
-      let closed = false;
       const unwatch = tasks.watch((event) => {
         if (event === "shutdown") close();
         else tui.requestRender();
       });
-
-      function close() {
-        if (closed) return;
-        closed = true;
-        unwatch();
-        done();
-      }
 
       // Keep only the selected record if it exits, so Enter cannot target its successor.
       function list() {
@@ -126,7 +118,7 @@ export async function inspectSubagents(ctx: ExtensionContext, tasks: Tasks, firs
       }
 
       return {
-        dispose: close,
+        dispose: unwatch,
         invalidate: () => view.invalidate(),
         handleInput(data) {
           const previous = keys.matches(data, "tui.select.up");
@@ -156,6 +148,5 @@ export async function inspectSubagents(ctx: ExtensionContext, tasks: Tasks, firs
         },
       };
     },
-    { overlay: true, overlayOptions: { width: 92, margin: { left: 1, right: 1 } } },
   );
 }

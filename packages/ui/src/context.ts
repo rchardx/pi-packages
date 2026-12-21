@@ -1,12 +1,12 @@
 import { getCurrentSystemMessage } from "@earendil-works/pi-ai";
 import {
-  type ExtensionContext,
   estimateTokens,
+  type ExtensionContext,
   type SessionProjection,
 } from "@earendil-works/pi-coding-agent";
 import { matchesKey, ScrollView, Text } from "@earendil-works/pi-tui";
 import { formatTokens } from "./footer.ts";
-import { renderPanel } from "./panel.ts";
+import { renderPanel, showPanel } from "./panel.ts";
 
 /** Estimate retained content, not the sum of billed tokens or historical prompt patches. */
 export function estimateComposition(messages: SessionProjection["messages"]) {
@@ -51,8 +51,10 @@ export async function inspectContext(ctx: ExtensionContext, autoCompact: boolean
     .filter((entry) => entry.type === "compaction").length;
   const totals = estimateComposition(sessionManager.buildSessionProjection().messages);
 
-  await ctx.ui.custom<void>(
-    (tui, theme, keys, done) => {
+  await showPanel(
+    ctx,
+    // Freeze the snapshot on open; resizing only reflows the existing text.
+    (tui, theme, keys, close) => {
       const row = (label: string, value: string) => `${label.padEnd(16)}${value}`;
       const lines = [
         theme.fg(
@@ -73,15 +75,7 @@ export async function inspectContext(ctx: ExtensionContext, autoCompact: boolean
       ];
       const view = new ScrollView(new Text(lines.join("\n"), 0, 0), { scrollbar: "hidden" });
       const cancel = keys.getKeys("tui.select.cancel")[0];
-      let closed = false;
-      function close() {
-        if (closed) return;
-        closed = true;
-        done();
-      }
-
       return {
-        dispose: close,
         invalidate: () => view.invalidate(),
         handleInput(data) {
           if (keys.matches(data, "tui.select.cancel") || (!cancel && matchesKey(data, "escape")))
@@ -109,6 +103,5 @@ export async function inspectContext(ctx: ExtensionContext, autoCompact: boolean
         },
       };
     },
-    { overlay: true, overlayOptions: { width: 60, margin: { left: 1, right: 1 } } },
   );
 }

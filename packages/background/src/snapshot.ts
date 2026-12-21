@@ -1,6 +1,6 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { matchesKey, visibleWidth } from "@earendil-works/pi-tui";
-import { panelItem, renderPanel } from "@rchardx/pi-ui/panel";
+import { panelItem, renderPanel, showPanel } from "@rchardx/pi-ui/panel";
 import { type JobRecord, type SessionJobs, sanitizeDisplay } from "./jobs.ts";
 import { formatDuration, oneLine } from "./notify.ts";
 
@@ -105,8 +105,10 @@ export async function showInspector(
     return ctx.ui.notify([title, command, marker, output].filter(Boolean).join("\n"), "info");
   }
 
-  await ctx.ui.custom<void>(
-    (tui, theme, keys, done) => {
+  await showPanel(
+    ctx,
+    // The picker and a directly opened tail share one live detail view.
+    (tui, theme, keys, close) => {
       const direct = !!directJob;
       let selectedId = items[0]?.id;
       const selectedIndex = () => items.findIndex(({ id }) => id === selectedId);
@@ -117,17 +119,6 @@ export async function showInspector(
       const cancelKey = cancel ?? "escape";
       const closeHint = `${cancelKey} close`;
       let detail = directJob && openDetail(directJob);
-      let closed = false;
-      // Pi can dispose an overlay on session replacement without a keypress.
-      function close() {
-        if (closed) return;
-        closed = true;
-        session.events.off("shutdown", close);
-        detail?.dispose();
-        detail = undefined;
-        items = [];
-        done();
-      }
       session.events.on("shutdown", close);
 
       function renderList(width: number, height: number) {
@@ -206,7 +197,7 @@ export async function showInspector(
             const elapsed = job.result?.durationMs ?? Date.now() - job.startedAtMs;
             const status = `${jobStatus(job)} · ${formatDuration(elapsed)}`;
             const full = `Background · ${job.id}`;
-            const title = visibleWidth(full) + visibleWidth(status) + 5 <= width ? full : job.id;
+            const title = visibleWidth(full) + visibleWidth(status) + 9 <= width ? full : job.id;
             const header = [];
             if (height >= (job.tail.truncated ? 3 : 2)) header.push(theme.fg("muted", command));
             const gap = paused && paused.offset < (rows[0]?.offset ?? 0);
@@ -229,9 +220,14 @@ export async function showInspector(
               .slice(top, top + page)
               .map(({ line }) => line.replaceAll("\t", "   "));
             if (rows.length === 1 && !lines[0]) lines[0] = job.result ? "No output." : NO_OUTPUT;
-            const hints = [paused ? "Paused" : job.result ? "End of output" : "Following output"];
-            if (gap && height < 2) hints.push("gap");
-            if (paused && paused.end < end) hints.push("new output");
+            const state = paused
+              ? paused.end < end
+                ? "Paused · new output"
+                : "Paused"
+              : job.result
+                ? "End of output"
+                : "Following output";
+            const hints = [gap && height < 2 ? "Paused · gap" : state];
             if (paused) hints.push("end resume");
             hints.push(direct ? closeHint : `${cancelKey} back`);
             if (up && down && rows.length > page) hints.push(`${up}/${down} scroll`);
@@ -241,7 +237,10 @@ export async function showInspector(
       }
 
       return {
-        dispose: close,
+        dispose() {
+          session.events.off("shutdown", close);
+          detail?.dispose();
+        },
         invalidate() {},
         handleInput(data) {
           if (keys.matches(data, "tui.select.cancel") || (!cancel && matchesKey(data, "escape"))) {
@@ -271,10 +270,6 @@ export async function showInspector(
           return renderPanel(theme, width, tui.terminal.rows, detail?.render ?? renderList);
         },
       };
-    },
-    {
-      overlay: true,
-      overlayOptions: { width: directJob ? 120 : 92, margin: { left: 1, right: 1 } },
     },
   );
 }

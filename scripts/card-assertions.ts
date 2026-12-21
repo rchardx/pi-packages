@@ -1,7 +1,14 @@
 import assert from "node:assert/strict";
 import { stripVTControlCharacters } from "node:util";
-import type { Theme } from "@earendil-works/pi-coding-agent";
-import { visibleWidth } from "@earendil-works/pi-tui";
+import type { ExtensionUIContext, Theme } from "@earendil-works/pi-coding-agent";
+import {
+  type Component,
+  getKeybindings,
+  type KeybindingsManager,
+  setKeybindings,
+  type TUI,
+  visibleWidth,
+} from "@earendil-works/pi-tui";
 
 export const ansiTheme = {
   bg: (_token: string, text: string) => `\u001b[48;5;236m${text}\u001b[49m`,
@@ -14,22 +21,67 @@ export function ansiKeyHint(_action: string, label: string): string {
   return ansiTheme.fg("dim", "ctrl+o") + ansiTheme.fg("muted", ` ${label}`);
 }
 
-/** Verify the painted rectangle before extracting content for inspector assertions. */
+/** Inspect actual above-editor components without stealing the separate job notification slot. */
+export function mockInspector(bindings: KeybindingsManager = getKeybindings(), rows = 30) {
+  const terminal = { rows };
+  const editor: Component = { render: () => [], invalidate() {} };
+  let focus: Component | null = editor;
+  let widget: (Component & { dispose?(): void }) | undefined;
+  let renders = 0;
+  let closed = 0;
+  const tui = {
+    terminal,
+    requestRender: () => renders++,
+    getFocusedComponent: () => focus,
+    setFocus: (target: Component | null) => {
+      focus = target;
+    },
+  } as unknown as TUI;
+  const setWidget: ExtensionUIContext["setWidget"] = (key, content, options) => {
+    assert.equal(key, "pi-ui:inspector");
+    assert.equal(options?.placement ?? "aboveEditor", "aboveEditor");
+    if (widget) {
+      widget.dispose?.();
+      widget = undefined;
+      closed++;
+      assert.equal(focus, editor);
+    }
+    if (!content) return;
+    assert.ok(!Array.isArray(content));
+    const original = getKeybindings();
+    setKeybindings(bindings);
+    try {
+      widget = content(tui, ansiTheme);
+      assert.equal(focus, widget);
+      assert.equal(widget.capturesViewportInput, true);
+    } finally {
+      setKeybindings(original);
+    }
+  };
+  return {
+    setWidget,
+    terminal,
+    panel: () => widget,
+    counts: () => ({ renders, closed }),
+    renders: () => renders,
+    key: (data: string) => focus?.handleInput?.(data),
+    render(width = 80) {
+      assert.ok(widget);
+      return assertPanel(widget.render(width), width, terminal.rows);
+    },
+  };
+}
+
 export function assertPanel(lines: readonly string[], width: number, rows: number) {
-  assert.ok(lines.length > 0 && lines.length <= rows);
-  const text = lines.map((line) => {
-    assert.equal(visibleWidth(line), width, JSON.stringify(line));
-    assert.ok(!line.includes("\u001b]") && !line.includes("\u001b[48;"));
-    return stripVTControlCharacters(line);
-  });
-  if (width < 26 || rows < 3) return text.map((line) => line.trimEnd()).join("\n");
-  assert.match(text[0] ?? "", /^╭─ .*─╮$/u);
-  assert.match(text.at(-1) ?? "", /^╰─ .*─╯$/u);
-  return text
+  assert.ok(lines.length > 0 && lines.length <= Math.max(1, Math.floor(rows * 0.4)));
+  for (const line of lines) {
+    assert.ok(visibleWidth(line) <= width, JSON.stringify(line));
+    for (const seq of ["\u001b]", "\u001b[48;", "\u001b[31m"]) assert.ok(!line.includes(seq));
+  }
+  return lines
     .map((line, index) => {
-      if (index === 0 || index === text.length - 1) return line.slice(3, -1).trimEnd();
-      assert.match(line, /^│ .* │$/u);
-      return line.slice(2, -2).trimEnd();
+      const text = stripVTControlCharacters(line).trimEnd();
+      return index === 0 || index === lines.length - 1 ? text.replace(/^── /u, "") : text;
     })
     .join("\n");
 }

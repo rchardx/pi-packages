@@ -20,19 +20,13 @@ import {
   type ExtensionAPI,
   type ExtensionUIContext,
   type InlineExtension,
-  type KeybindingsManager,
   ModelRuntime,
   SessionManager,
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
-import {
-  type Component,
-  type TUI,
-  TUI_KEYBINDINGS,
-  KeybindingsManager as TuiBindings,
-} from "@earendil-works/pi-tui";
+import { TUI_KEYBINDINGS, KeybindingsManager as TuiBindings } from "@earendil-works/pi-tui";
 import { Check } from "typebox/value";
-import { ansiTheme, assertPanel } from "../../../scripts/card-assertions.ts";
+import { mockInspector } from "../../../scripts/card-assertions.ts";
 import { environment } from "../index.ts";
 import { type Launch, record, SUBAGENT_TOOL_NAMES, subagentHostBridge } from "../src/protocol.ts";
 import { startChild } from "../src/runner.ts";
@@ -219,7 +213,7 @@ async function createHostSession(
   dir: string,
   options: {
     mode?: "tui" | "rpc" | "print" | "json";
-    custom?: ExtensionUIContext["custom"];
+    setWidget?: ExtensionUIContext["setWidget"];
     extensions?: string[];
     factories?: InlineExtension[];
     sessionManager?: SessionManager;
@@ -275,7 +269,7 @@ async function createHostSession(
     mode: options.mode ?? "rpc",
     uiContext: {
       ...session.extensionRunner.getUIContext(),
-      ...(options.custom && { custom: options.custom }),
+      ...(options.setWidget && { setWidget: options.setWidget }),
       notify: (message) => notices.push(message),
       setStatus(key, text) {
         if (text === undefined) statuses.delete(key);
@@ -749,40 +743,6 @@ test(
   },
 );
 
-function inspectorUI(keys = new TuiBindings(TUI_KEYBINDINGS)) {
-  const terminal = { rows: 24 };
-  let renders = 0;
-  let closed = 0;
-  let panel: Component & { dispose?(): void };
-  const custom: ExtensionUIContext["custom"] = (factory, options) =>
-    new Promise((resolve) => {
-      assert.equal(options?.overlay, true);
-      const component = factory(
-        { terminal, requestRender: () => renders++ } as unknown as TUI,
-        ansiTheme,
-        keys as KeybindingsManager,
-        (value) => {
-          closed++;
-          panel.dispose?.();
-          resolve(value);
-        },
-      );
-      assert.ok(!(component instanceof Promise));
-      panel = component;
-    });
-  return {
-    custom,
-    terminal,
-    counts: () => ({ renders, closed }),
-    key: (data: string) => panel.handleInput?.(data),
-    render(width = 80) {
-      const lines = panel.render(width);
-      assert.ok(!lines.join("").includes("\u001b[31m"));
-      return assertPanel(lines, width, terminal.rows);
-    },
-  };
-}
-
 test(
   "/subagents follows live activity and selection without waking or stopping children",
   childTest,
@@ -791,7 +751,7 @@ test(
       name: "bash",
       arguments: { command: ["true", "false"][toolCount] ?? "sleep 30" },
     }));
-    const view = inspectorUI(
+    const view = mockInspector(
       new TuiBindings(TUI_KEYBINDINGS, {
         "tui.select.up": "k",
         "tui.select.down": "j",
@@ -801,7 +761,7 @@ test(
     );
     const { session, statuses, notices } = await createHostSession(t, dir, {
       mode: "tui",
-      custom: view.custom,
+      setWidget: view.setWidget,
     });
     const parentRequests = () => requests.filter((request) => !request.isChild).length;
     const first = await delegate(session, "First sleeper");
@@ -814,7 +774,7 @@ test(
     assert.ok(view.counts().renders > 0);
     const before = parentRequests();
     const messages = session.messages.length;
-    assert.match(view.render(), /^Subagents ─+ 2 running ─/u);
+    assert.match(view.render(), /^Subagents ─+ 2 running ──/u);
     assert.match(view.render(), /q close · v view · k\/j select/u);
     view.key("k");
     assert.ok(view.render().includes(`› ${second.slice(0, 8)}`));
@@ -832,7 +792,7 @@ test(
     assert.ok(
       detail.includes("Recent activity\n  ✓ bash true\n  ✗ bash false\n  … bash sleep 30\nq back"),
     );
-    view.terminal.rows = 8;
+    view.terminal.rows = 15;
     for (const width of [1, 20, 120]) view.render(width);
     view.key("j");
     assert.ok(view.render().includes("Subagent ·"));
@@ -877,10 +837,10 @@ test(
         ? "Final report."
         : { name: "subagent_wait", arguments: { timeoutSeconds: 30 } },
     );
-    const view = inspectorUI();
+    const view = mockInspector();
     const { runtime, session, statuses } = await createHostSession(t, dir, {
       mode: "tui",
-      custom: view.custom,
+      setWidget: view.setWidget,
     });
     const first = await delegate(session, "First");
     const second = await delegate(session, "Second");

@@ -1,5 +1,53 @@
-import type { Theme } from "@earendil-works/pi-coding-agent";
-import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
+import {
+  type Component,
+  getKeybindings,
+  type KeybindingsManager,
+  type TUI,
+  type TuiAltScreen,
+  type TuiMainScreen,
+  truncateToWidth,
+  visibleWidth,
+} from "@earendil-works/pi-tui";
+
+const INSPECTOR = "pi-ui:inspector";
+
+type Inspector = Component & { dispose?(): void };
+
+/** Share one above-editor slot. Use normal component focus, not a terminal input hook. */
+export function showPanel(
+  ctx: ExtensionContext,
+  create: (tui: TUI, theme: Theme, keys: KeybindingsManager, close: () => void) => Inspector,
+) {
+  return new Promise<void>((resolve) => {
+    const close = () => ctx.ui.setWidget(INSPECTOR, undefined);
+    ctx.ui.setWidget(INSPECTOR, (tui, theme) => {
+      // Both Pi renderers expose the focus target, unlike the narrower TUI interface.
+      const screen = tui as TuiMainScreen | TuiAltScreen;
+      const editor = screen.getFocusedComponent();
+      const panel = create(tui, theme, getKeybindings(), close);
+      const widget = {
+        capturesViewportInput: true,
+        handleInput: (data: string) => panel.handleInput?.(data),
+        invalidate: () => panel.invalidate(),
+        render(width: number) {
+          // A blocking form takes focus and returns it to the editor on dismissal.
+          const focus = screen.getFocusedComponent();
+          if (focus === editor) screen.setFocus(widget);
+          else if (focus !== widget) return [];
+          return panel.render(width);
+        },
+        dispose() {
+          if (screen.getFocusedComponent() === widget) screen.setFocus(editor);
+          panel.dispose?.();
+          resolve();
+        },
+      };
+      screen.setFocus(widget);
+      return widget;
+    });
+  });
+}
 
 interface Panel {
   title: string;
@@ -23,52 +71,38 @@ export function panelItem(
   return truncateToWidth(text, room, "…", true) + theme.fg("muted", `  ${metadata}`);
 }
 
-/** Lay out inside the rails first. Pi composites the entire rectangle without a background tint. */
+/** Reserve at most 40% of the terminal for the entire inspector, including its rules. */
 export function renderPanel(
   theme: Theme,
   width: number,
   rows: number,
   layout: (width: number, height: number) => Panel,
 ) {
-  const height = rows > 6 ? rows - 2 : rows;
-  // Reclaim the rails on tiny screens, e.g. to fit "Paused · new output".
-  const framed = width >= 26 && height >= 3;
-  const inner = framed ? width - 4 : width;
+  const height = Math.max(1, Math.floor(rows * 0.4));
   const available = Math.max(1, height - 2);
-  const { title, status, lines, hints } = layout(inner, available);
-  const room = framed ? width - 6 : width;
+  const { title, status, lines, hints } = layout(width, available);
+  const body = lines.slice(0, available).map((line) => truncateToWidth(line, width, "…"));
+  if (height === 1) return body;
+
+  const rule = (count: number) => theme.fg("borderMuted", "─".repeat(count));
+  function divider(label: string, color: "accent" | "dim", right?: string) {
+    const gap = width - visibleWidth(label) - visibleWidth(right ?? "") - 8;
+    if (right && gap > 0) {
+      return `${rule(2)} ${theme.fg(color, label)} ${rule(gap)} ${theme.fg("muted", right)} ${rule(2)}`;
+    }
+    const text = right ?? label;
+    const remaining = width - visibleWidth(text) - 4;
+    if (remaining < 2) return theme.fg(color, truncateToWidth(text, width, "…"));
+    return `${rule(2)} ${theme.fg(color, text)} ${rule(remaining)}`;
+  }
+
+  const header = divider(title, "accent", status);
+  if (height === 2) return [header, ...body];
   let hint = "";
   for (const item of hints) {
     const next = hint ? `${hint} · ${item}` : item;
-    if (hint && visibleWidth(next) > room) break;
+    if (hint && visibleWidth(next) > width - 6) break;
     hint = next;
   }
-  const border = (text: string) => theme.fg("borderMuted", text);
-  const fit = (text: string) => truncateToWidth(text, inner, "…", true);
-  const body = lines
-    .slice(0, available)
-    .map((line) => (framed ? border("│ ") + fit(line) + border(" │") : fit(line)));
-  if (!framed) {
-    if (height < 3) return [...body, fit(status ?? title)].slice(0, height);
-    return [theme.fg("accent", fit(status ?? title)), ...body, theme.fg("dim", fit(hint))];
-  }
-
-  // A label needs six cells for the corners, short rules and surrounding spaces.
-  function edge(top: boolean, label: string, right?: string) {
-    const gap = room - visibleWidth(label) - visibleWidth(right ?? "");
-    const both = right && gap >= 3;
-    const text = truncateToWidth(both ? label : (right ?? label), room, "…");
-    const rule = both
-      ? `${border("─".repeat(gap - 2))} ${theme.fg("muted", right)} ${border("─")}`
-      : border("─".repeat(room - visibleWidth(text) + 1));
-    return (
-      border(top ? "╭─ " : "╰─ ") +
-      theme.fg(top ? "accent" : "dim", text) +
-      " " +
-      rule +
-      border(top ? "╮" : "╯")
-    );
-  }
-
-  return [edge(true, title, status), ...body, edge(false, hint)];
+  return [header, ...body, divider(hint, "dim")];
 }
