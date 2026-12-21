@@ -68,6 +68,9 @@ provider requirements.
 
 ## Contributing and license
 
+Please follow the [Code of Conduct](CODE_OF_CONDUCT.md) and report vulnerabilities
+privately as described in the [Security Policy](SECURITY.md).
+
 See [CONTRIBUTING.md](CONTRIBUTING.md) for feature proposal principles,
 validation gates, and pull request conventions, and [AGENTS.md](AGENTS.md) for
 repository execution rules.
