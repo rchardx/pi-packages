@@ -212,13 +212,11 @@ function compactLine(
   return (width) => {
     const available = width - visibleWidth(prefix) - (summary ? visibleWidth(sep) : 0);
     const diagnostic = Math.min(summaryWidth, 16);
-    const pathFits = location && available >= filenameWidth + suffixWidth + summaryWidth;
-    const reserved = pathFits ? summaryWidth : diagnostic;
-    const pathBudget = available - reserved;
+    const pathBudget = available - diagnostic;
     const pathFloor =
       location && pathBudget >= filenameWidth ? visibleWidth(fitTarget(pathBudget)) : 0;
     // Only spend space left by the fitted path, range and diagnostic on metadata.
-    const primaryWidth = location ? pathFloor + reserved : targetWidth + summaryWidth;
+    const primaryWidth = location ? pathFloor + diagnostic : targetWidth + summaryWidth;
     // Keep room for a recognizable target and diagnostic before secondary badges and time.
     let tail = "";
     for (const part of meta) {

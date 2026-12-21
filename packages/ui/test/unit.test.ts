@@ -1030,22 +1030,19 @@ describe("compact tool rows", () => {
       undefined,
       1,
     );
-    read.updateResult({ content: [text("missing file")], isError: true, durationMs: 200 });
-    for (let width = 46; width <= 100; width++) {
-      assert.match(compact(read, width), /^ ✗ read .*render\.ts:12-32 · Error: missing file/u);
-    }
-    assert.match(compact(read, 100), /0\.2s · ctrl\+g to expand$/u);
-
     read.updateResult({
-      content: [text(`ENOENT: no such file or directory, ${"detail ".repeat(24)}`)],
+      content: [text("ENOENT: no such file or directory")],
       isError: true,
       durationMs: 200,
     });
-    for (let width = 46; width <= 100; width++) {
-      assert.match(compact(read, width), /^ ✗ read .*render\.ts:12-32 · Error: ENOENT/u);
+    const full = " ✗ read packages/subagents/src/render.ts:12-32 · ";
+    for (let width = 46; width <= 120; width++) {
+      const row = compact(read, width);
+      assert.match(row, /^ ✗ read .*render\.ts:12-32 · Error: ENOENT/u);
+      if (width >= visibleWidth(full) + 16 + 1) assert.ok(row.startsWith(full), row);
     }
+    assert.match(compact(read, 120), /no such file or directory · 0\.2s · ctrl\+g to expand$/u);
 
-    assert.match(compact(read, 80), /subagents\/src\/render\.ts:12-32 · Error: ENOENT/u);
     const longName = card("read", {
       path: "packages/subagents/src/authentication-controller.ts",
       offset: 12,
