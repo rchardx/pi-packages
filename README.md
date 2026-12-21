@@ -26,7 +26,7 @@ is not an installable Pi bundle.
 | [background](packages/background/README.md) | `bash` (override), `bash_cancel`, `/background` | Background execution and cancellation for long `bash` commands with bounded in-memory output tails and completion notifications |
 | [subagents](packages/subagents/README.md) | `subagent`, `subagent_cancel`, `subagent_list`, `subagent_send`, `subagent_wait`, `/subagents` | Session-owned child Pi agents with fresh context, role presets, and live parent-child messaging |
 | [swarm](packages/swarm/README.md) | `swarm`, `/swarm` | Shared-board persistent worker swarm built on `subagents` with `@` target routing, role presets, and `waiting`-session reuse |
-| [ui](packages/ui/README.md) | Interactive TUI presentation | Collapsed-by-default built-in, `codemode`, and MCP tool cards plus a fixed two-line footer with inline `swarm`, `subagents`, and `background` statuses |
+| [ui](packages/ui/README.md) | Interactive TUI presentation | Single-line borderless collapsed built-in, `codemode`, and MCP tool rows plus an editor-border statusline with inline `swarm`, `subagents`, and `background` statuses |
 | [skills](packages/skills/README.md) | `/skill:design-review`, `/skill:review-and-resolve` | Zero-runtime-dependency workflow skills (`design-review` for pre-implementation design review and settled briefs, and `review-and-resolve` for multi-round blind code review) |
 
 See [`packages/README.md`](packages/README.md) for entrypoints, modes, and

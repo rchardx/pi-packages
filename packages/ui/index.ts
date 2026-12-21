@@ -1,5 +1,5 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { createStatuslineFooter } from "./src/footer.ts";
+import { installStatusline } from "./src/statusline.ts";
 import { resolveCompactToolRenderer } from "./src/tools.ts";
 
 export default function ui(pi: ExtensionAPI) {
@@ -11,8 +11,6 @@ export default function ui(pi: ExtensionAPI) {
   });
   pi.on("session_start", (_event, ctx) => {
     if (ctx.mode !== "tui") return;
-    ctx.ui.setFooter((tui, theme, footerData) =>
-      createStatuslineFooter(pi, ctx, tui, theme, footerData, () => treeVersion),
-    );
+    installStatusline(pi, ctx, () => treeVersion);
   });
 }

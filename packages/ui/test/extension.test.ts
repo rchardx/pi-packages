@@ -63,7 +63,7 @@ function createCaptureTerminal(initialColumns = 140) {
   };
 }
 
-test("ui skips non-tui footer, collapses built-in tool transcripts until expanded, and preserves O(1) inline statusline", async (t: TestContext) => {
+test("ui skips non-tui chrome, renders single-line tool rows until expanded, and embeds O(1) statusline in editor borders", async (t: TestContext) => {
   const root = await mkdtemp(join(tmpdir(), "pi-ui-"));
   const cwd = join(root, "projects", "pi-packages");
   await mkdir(cwd, { recursive: true });
@@ -173,12 +173,14 @@ test("ui skips non-tui footer, collapses built-in tool transcripts until expande
   await runtime.session.bindExtensions({ mode: "print", onError });
   assert.ok(capturedCtx);
   const setFooter = t.mock.fn();
-  const uiContext = { ...capturedCtx.ui, setFooter };
+  const setEditorComponent = t.mock.fn();
+  const uiContext = { ...capturedCtx.ui, setFooter, setEditorComponent };
   for (const mode of ["rpc", "print", "json"] as const) {
     await runtime.session.bindExtensions({ mode, uiContext, onError });
     assert.deepEqual(onError.mock.calls, []);
     assert.equal(capturedCtx.hasUI, true);
     assert.equal(setFooter.mock.callCount(), 0, `No footer in ${mode} mode`);
+    assert.equal(setEditorComponent.mock.callCount(), 0, `No custom editor in ${mode} mode`);
   }
 
   const getEntriesSpy = t.mock.method(runtime.session.sessionManager, "getEntries");
@@ -199,13 +201,24 @@ test("ui skips non-tui footer, collapses built-in tool transcripts until expande
   await mode.init();
   t.after(() => mode.stop());
   const initialRendered = await waitForOutput(
-    (text) => text.includes("~/projects/pi-packages") && text.includes("edit src/config.ts"),
+    (text) =>
+      text.includes("── ~/projects/pi-packages ") &&
+      text.includes("✓ edit src/config.ts · +1 / -1"),
   );
-  // Collapsed by default: shows diff summary (+1 / -1) without rendering the diff lines.
-  assert.ok(initialRendered.includes("+1 / -1"));
+  // Collapsed by default on one self-rendered line: no diff lines and no expand-shortcut clutter.
   assert.equal(initialRendered.includes("const port = 8080;"), false);
+  assert.equal(initialRendered.includes("to expand"), false);
+  // Bottom status row sits directly in the editor's bottom border with no trailing footer lines below it.
+  assert.match(initialRendered, /── [^\n]*↑100 ↓20[^\n]* ──+\s*$/u);
 
   assert.ok(capturedCtx);
+  // Editor text stays editable between the top and bottom status borders.
+  clear();
+  capturedCtx.ui.setEditorText("draft prompt");
+  assert.equal(capturedCtx.ui.getEditorText(), "draft prompt");
+  await waitForOutput((text) => text.includes("draft prompt"));
+  capturedCtx.ui.setEditorText("");
+
   // Toggling setToolsExpanded(true) reveals the full diff, and false collapses it again.
   clear();
   capturedCtx.ui.setToolsExpanded(true);
@@ -220,7 +233,7 @@ test("ui skips non-tui footer, collapses built-in tool transcripts until expande
   capturedCtx.ui.setStatus("swarm", "swarm: 1 working");
   const rendered = await waitForOutput((text) =>
     text.includes(
-      "~/projects/pi-packages · swarm: 1 working · subagents: 2 running · background: 1 running",
+      "── ~/projects/pi-packages · swarm: 1 working · subagents: 2 running · background: 1 running ",
     ),
   );
   assert.equal(getEntriesSpy.mock.callCount(), 0);
@@ -236,7 +249,7 @@ test("ui skips non-tui footer, collapses built-in tool transcripts until expande
   clear();
   capturedCtx.ui.setStatus("subagents", "subagents: 3 running");
   await waitForOutput((text) =>
-    text.includes("... · swarm: 1 working · subagents: 3 running · background: 1 running"),
+    text.includes("... · swarm: 1 working · subagents: 3 running · background: 1 running ──"),
   );
   assert.equal(getEntriesSpy.mock.callCount(), 0);
   assert.equal(getSessionNameSpy.mock.callCount(), 0);

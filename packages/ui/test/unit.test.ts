@@ -2,22 +2,24 @@ import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import { stripVTControlCharacters } from "node:util";
 import {
+  type KeybindingsManager as AppKeybindingsManager,
   type ContextUsage,
   createCodemodeExtension,
   createReadTool,
   createWriteToolDefinition,
   type ExtensionAPI,
   type ExtensionContext,
+  getSelectListTheme,
   highlightCode,
   initTheme,
   type ReadonlyFooterDataProvider,
   type SessionEntry,
-  type Theme,
   ToolExecutionComponent,
   type ToolRenderers,
 } from "@earendil-works/pi-coding-agent";
 import {
   CURSOR_MARKER,
+  type EditorTheme,
   KeybindingsManager,
   setKeybindings,
   type Terminal,
@@ -25,24 +27,26 @@ import {
   type TUI,
   TUI_KEYBINDINGS,
   TuiMainScreen,
+  visibleWidth,
 } from "@earendil-works/pi-tui";
-import {
-  ansiTheme,
-  assertCardLines,
-  assertClippedTitle,
-} from "../../../scripts/card-assertions.ts";
+import { ansiTheme, assertCardLines } from "../../../scripts/card-assertions.ts";
 import {
   accumulateSessionStats,
-  createStatuslineFooter,
+  type BorderIndicator,
+  composeTopBorderContent,
+  createStatuslineReaders,
   formatCwd,
   formatTokens,
+  frameStatusBorder,
   orderExtensionStatuses,
+  renderStatsRow,
   renderStatuslineRows,
+  StatuslineEditor,
   type StatuslineState,
   sanitizeIdentifier,
   sanitizePlainText,
   sanitizeStatusText,
-} from "../src/footer.ts";
+} from "../src/statusline.ts";
 import { resolveCompactToolRenderer } from "../src/tools.ts";
 
 const ESC = "\u001b";
@@ -185,7 +189,6 @@ test("renderStatuslineRows sanitizes untrusted fields, preserves narrow statuses
     "claude-opus-4-6 • high (anthropic) · 9.9%/1.0M (auto) · $0.809 · ↑208k ↓25k R1.4M CH97.4%",
   );
 
-  // Identifiers preserve literal spaces; single-provider zero-usage sessions omit provider suffix and zero counters.
   const idleUsage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 };
   assert.deepEqual(
     renderStatuslineRows(
@@ -299,7 +302,61 @@ test("renderStatuslineRows sanitizes untrusted fields, preserves narrow statuses
   );
 });
 
-test("accumulateSessionStats and createStatuslineFooter cache stats in O(1) per frame and invalidate cleanly", () => {
+test("frameStatusBorder and composeTopBorderContent fit exact border widths across indicators and scroll labels", () => {
+  const state = baseState({
+    extensionStatuses: new Map([["swarm", "swarm: 1 working"]]),
+  });
+  const working: BorderIndicator = {
+    kind: "working",
+    renderInBorder: (w) => "⠋ Working... (esc to interrupt)".slice(0, w),
+    renderSpinnerInBorder: () => "⠋",
+  };
+  const compacting: BorderIndicator = {
+    kind: "compaction",
+    renderInBorder: (w) => "⠋ Auto-compacting... (esc to cancel)".slice(0, w),
+    renderSpinnerInBorder: () => "⠋",
+  };
+
+  // Wide top border keeps the full working indicator alongside location and statuses.
+  const wideTop = composeTopBorderContent(state, 120, plainTheme, working);
+  assert.equal(
+    wideTop,
+    "⠋ Working... (esc to interrupt) · ~/projects/pi-packages (main) · swarm: 1 working",
+  );
+
+  // Constrained top border collapses working text to spinner-only so active statuses survive.
+  const narrowWorking = composeTopBorderContent(state, 60, plainTheme, working);
+  assert.match(narrowWorking, /^⠋ · ~\/projects\/.* · swarm: 1 working$/u);
+
+  // High-priority compaction/retry indicators keep their full message ahead of location.
+  const narrowCompacting = composeTopBorderContent(state, 60, plainTheme, compacting);
+  assert.match(narrowCompacting, /^⠋ Auto-compacting\.\.\. \(esc to cancel\) · /u);
+
+  for (const width of [1, 2, 5, 10, 18, 36, 76, 120]) {
+    for (const scroll of [undefined, { direction: "↑" as const, count: 3 }]) {
+      const top = frameStatusBorder(
+        width,
+        (budget) => composeTopBorderContent(state, budget, plainTheme, working),
+        (s) => s,
+        scroll,
+      );
+      const bottom = frameStatusBorder(
+        width,
+        (budget) => renderStatsRow(state, budget, plainTheme),
+        (s) => s,
+        scroll ? { direction: "↓", count: scroll.count } : undefined,
+      );
+      assert.equal(visibleWidth(top), width, `top width=${width}`);
+      assert.equal(visibleWidth(bottom), width, `bottom width=${width}`);
+      if (scroll && width >= 36) {
+        assert.match(top, /↑ 3 more ──$/u);
+        assert.match(bottom, /↓ 3 more ──$/u);
+      }
+    }
+  }
+});
+
+test("StatuslineEditor embeds both rows in borders, preserves autocomplete, and caches stats in O(1)", async () => {
   const ts = "2026-01-01T00:00:00Z";
   const usage = (input: number, output: number, cacheRead: number, total: number) => ({
     input,
@@ -362,9 +419,7 @@ test("accumulateSessionStats and createStatuslineFooter cache stats in O(1) per 
   let sessionName: string | undefined;
   let scans = 0;
   let nameReads = 0;
-  let renders = 0;
-  let onBranch: (() => void) | undefined;
-  let unsubscribed = false;
+  let settingsReads = 0;
   let model = {
     id: "claude-opus-5-5",
     provider: "anthropic",
@@ -373,9 +428,25 @@ test("accumulateSessionStats and createStatuslineFooter cache stats in O(1) per 
   } as ExtensionContext["model"];
   let contextUsage: ContextUsage = { tokens: 20_000, contextWindow: 200_000, percent: 10 };
 
-  const footer = createStatuslineFooter(
+  const provider: ReadonlyFooterDataProvider = {
+    getGitBranch: () => "main",
+    getExtensionStatuses: () => new Map([["swarm", "swarm: 1 working"]]),
+    getAvailableProviderCount: () => 1,
+    onBranchChange: () => () => {},
+  };
+  const tui = createStubTui();
+  const mockTui = {
+    ...tui,
+    terminal: tui.terminal,
+    requestRender: () => {},
+  } as unknown as TUI;
+
+  const readers = createStatuslineReaders(
     {
-      getSettings: () => ({ compaction: { enabled: true } }),
+      getSettings: () => {
+        settingsReads++;
+        return { compaction: { enabled: true } };
+      },
       getThinkingLevel: () => "high",
     } as unknown as ExtensionAPI,
     {
@@ -398,69 +469,88 @@ test("accumulateSessionStats and createStatuslineFooter cache stats in O(1) per 
         },
       },
     } as unknown as ExtensionContext,
-    { requestRender: () => void renders++ } as unknown as TUI,
-    plainTheme as unknown as Theme,
-    {
-      getGitBranch: () => "main",
-      getExtensionStatuses: () => new Map(),
-      getAvailableProviderCount: () => 1,
-      onBranchChange: (cb) => {
-        onBranch = cb;
-        return () => {
-          unsubscribed = true;
-        };
-      },
-    } satisfies ReadonlyFooterDataProvider,
+    () => provider,
     () => treeVersion,
   );
 
-  assert.match(
-    footer.render(120)[1] ?? "",
-    /claude-opus-5-5 • high · 10\.0%\/200k \(auto\) · \$0\.090/u,
+  const editorTheme: EditorTheme = {
+    borderColor: (s) => s,
+    selectList: getSelectListTheme(),
+  };
+  const editor = new StatuslineEditor(
+    mockTui,
+    editorTheme,
+    defaultBindings as unknown as AppKeybindingsManager,
+    readers,
+    () => plainTheme,
   );
+  assert.equal(editor.embedWorkingStatus, true);
+
+  const initialFrame = editor.render(120);
+  assert.equal(initialFrame.length, 3);
+  assert.match(initialFrame[0] ?? "", /^── .*\/repo \(main\) · swarm: 1 working ──+$/u);
+  assert.match(
+    initialFrame[2] ?? "",
+    /^── claude-opus-5-5 • high · 10\.0%\/200k \(auto\) · \$0\.090 .* ──+$/u,
+  );
+  // Top and bottom borders share one CachedStats scan and read settings only for the bottom border.
   assert.equal(scans, 1);
   assert.equal(nameReads, 1);
+  assert.equal(settingsReads, 1);
 
   // Repeated renders, visual invalidate(), and cloned Model instances retain CachedStats in O(1).
   model = model ? { ...model } : undefined;
   currentEntries = [...entries, { ...warmEntry, id: "u3", parentId: "u1" }];
   sessionName = "audit";
-  footer.invalidate();
-  footer.render(120);
-  footer.render(80);
+  editor.invalidate();
+  editor.render(120);
+  editor.render(80);
   assert.equal(scans, 1);
   assert.equal(nameReads, 1);
 
   // Advancing treeVersion (session_tree), modelKey, leafId, or sessionId each rescan once.
   treeVersion++;
-  const refreshed = footer.render(120);
+  const refreshed = editor.render(120);
   assert.match(refreshed[0] ?? "", /• audit/u);
-  assert.match(refreshed[1] ?? "", /\$0\.110/u);
+  assert.match(refreshed[2] ?? "", /\$0\.110/u);
   assert.equal(scans, 2);
   assert.equal(nameReads, 2);
 
   if (model) model = { ...model, contextWindow: 1_000_000 };
   contextUsage = { tokens: 20_000, contextWindow: 1_000_000, percent: 2 };
-  assert.match(footer.render(120)[1] ?? "", /2\.0%\/1\.0M \(auto\)/u);
+  assert.match(editor.render(120)[2] ?? "", /2\.0%\/1\.0M \(auto\)/u);
   assert.equal(scans, 3);
   assert.equal(nameReads, 3);
 
   leafId = "u3";
-  footer.render(120);
+  editor.render(120);
   assert.equal(scans, 4);
   assert.equal(nameReads, 4);
   sessionId = "s2";
-  footer.render(120);
+  editor.render(120);
   assert.equal(scans, 5);
   assert.equal(nameReads, 5);
 
-  onBranch?.();
-  assert.equal(renders, 1);
-  footer.dispose();
-  assert.equal(unsubscribed, true);
+  // Autocomplete dropdown renders below the bottom status border without being overwritten.
+  editor.setAutocompleteProvider({
+    async getSuggestions() {
+      return { prefix: "/m", items: [{ value: "/model", label: "/model", description: "Switch" }] };
+    },
+    applyCompletion(lines, cursorLine, cursorCol) {
+      return { lines, cursorLine, cursorCol };
+    },
+  });
+  editor.setText("/m");
+  editor.handleInput("\t");
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  const withAutocomplete = editor.render(120);
+  assert.ok(withAutocomplete.length > 3);
+  assert.match(withAutocomplete[2] ?? "", /^── claude-opus-5-5/u);
+  assert.match(stripVTControlCharacters(withAutocomplete.slice(3).join("\n")), /\/model/u);
+  tui.stop();
 });
 
-describe("compact tool cards", () => {
+describe("compact tool rows", () => {
   let ui: TuiMainScreen;
   before(() => {
     ui = createStubTui();
@@ -476,12 +566,12 @@ describe("compact tool cards", () => {
     ui.stop();
   });
 
-  function card(name: string, args: unknown = {}, base?: ToolRenderers) {
+  function card(name: string, args: unknown = {}, base?: ToolRenderers, outputPad = 0) {
     return new ToolExecutionComponent(
       name,
       `call-${name}`,
       args,
-      { outputPad: 0, showImages: false },
+      { outputPad, showImages: false },
       resolveCompactToolRenderer(name, () => base),
       ui,
       "/home/dev/repo",
@@ -495,16 +585,19 @@ describe("compact tool cards", () => {
   function render(tool: ToolExecutionComponent, expanded: boolean, width = 120) {
     tool.setExpanded(expanded);
     const lines = tool.render(width);
-    assertCardLines(lines, width);
+    assert.equal(lines[0], "");
+    const content = lines.slice(1);
+    assertCardLines(content, width);
     const raw = lines.join("");
     for (const sequence of unsafe) assert.ok(!raw.includes(sequence), JSON.stringify(sequence));
-    return lines.slice(2, -1);
+    if (!expanded) assert.equal(raw.includes(`${ESC}[48;`), false, "No box background fill");
+    return content;
   }
 
-  function compact(tool: ToolExecutionComponent, rows = 2, width = 120) {
+  function compact(tool: ToolExecutionComponent, width = 120) {
     const lines = render(tool, false, width);
-    assert.equal(lines.length, rows);
-    return lines.map((line) => stripVTControlCharacters(line).trimEnd()).join("\n");
+    assert.equal(lines.length, 1);
+    return stripVTControlCharacters(lines[0] ?? "").trimEnd();
   }
 
   function expanded(tool: ToolExecutionComponent, width = 120) {
@@ -513,7 +606,7 @@ describe("compact tool cards", () => {
       .join("\n");
   }
 
-  test("leaves extension renderers intact, including partial and missing renderers", () => {
+  test("leaves extension renderers intact and uses self-rendered shells on compact tools", () => {
     const custom = {
       renderCall: () => new Text("call", 0, 0),
       renderResult: () => new Text("result", 0, 0),
@@ -532,16 +625,45 @@ describe("compact tool cards", () => {
       }
     }
     for (const name of ["edit", "write", "bash", "codemode", "mcp__docs__search"]) {
-      assert.equal(resolveCompactToolRenderer(name, () => custom)?.renderShell, "default");
+      assert.equal(resolveCompactToolRenderer(name, () => custom)?.renderShell, "self");
     }
   });
 
-  test("clips titles without leaking styles and restores full arguments at narrow widths", () => {
-    assert.match(compact(card("read", { path: "first\nsecond" }), 1), /first ⏎ second/u);
+  test("applies outputPad horizontally and clips long or wide arguments without dropping outcomes", () => {
+    const padded = card("read", { path: "first\nsecond" }, undefined, 1);
+    assert.equal(compact(padded), " • read first ⏎ second");
+    padded.updateResult({ content: [text("ok\n")], isError: false });
+    assert.equal(compact(padded), " ✓ read first ⏎ second · 1 line");
+    assert.match(expanded(padded), /^ ✓ read first\n/u);
+
+    // Unbounded grep options clip inside the argument body so outcome summaries remain visible.
+    const verboseGrep = card("grep", {
+      pattern: "hello",
+      glob: "**/*.{ts,tsx,js,mjs,cjs}",
+      ignoreCase: true,
+      literal: true,
+      context: 3,
+      limit: 50,
+    });
+    verboseGrep.updateResult({ content: [text("match\n")], isError: false, durationMs: 200 });
+    assert.match(compact(verboseGrep, 80), /· 1 line · 0\.2s$/u);
+
+    // Leading wide CJK graphemes never drop trailing outcome/error summaries at odd column boundaries.
+    const wideError = card("read", { path: "大".repeat(80) }, undefined, 1);
+    wideError.updateResult({
+      content: [text("query failed")],
+      isError: true,
+      durationMs: 2300,
+    });
+    for (let width = 52; width <= 64; width++) {
+      assert.match(compact(wideError, width), /Error: query failed/u, `width=${width}`);
+    }
+
     const path = `~/${"p".repeat(100)}/file.ts`;
     const pattern = `${"x".repeat(90)}END`;
     const glob = `${"g".repeat(50)}.ts`;
     const command = `echo 'a   b' ${pattern}`;
+    const ellipsis = ansiTheme.fg("dim", "…");
     for (const [name, args] of [
       ["read", { path }],
       ["edit", { path }],
@@ -561,12 +683,16 @@ describe("compact tool cards", () => {
       } as Parameters<typeof renderer.renderCall>[2]);
       const narrow = header.render(36);
       assert.equal(header.render(36), narrow);
-      assertClippedTitle(header);
-      assert.deepEqual(header.render(36), narrow);
+      assert.deepEqual(header.render(1), [ellipsis]);
+      const clippedAtFour = header.render(4);
+      assertCardLines(clippedAtFour, 4);
+      const lineAtFour = clippedAtFour.join("");
+      assert.ok(lineAtFour.endsWith(ellipsis));
+      assert.ok(lineAtFour.slice(0, -ellipsis.length).includes("\u001b[22;"), name);
+
       const tool = card(name, args);
-      assert.match(compact(tool, 1, 36), /…/u);
+      assert.match(compact(tool, 36), /…/u);
       const full = expanded(tool, 36).replaceAll("\n", "");
-      // Wrapping may drop the separator before a long word, not spaces inside quotes.
       const expected =
         "command" in args
           ? ["echo 'a   b'", pattern]
@@ -577,67 +703,115 @@ describe("compact tool cards", () => {
     }
   });
 
-  test("HTML result expansion recovers arguments without rendering the call again", () => {
+  test("HTML export renders neutral call bullets and recovers expanded arguments without false running glyphs", () => {
     const renderer = resolveCompactToolRenderer("mcp__docs__search", () => undefined);
     assert.ok(renderer?.renderCall && renderer.renderResult);
     const args = { query: `${"q".repeat(100)} end-of-query` };
-    const row = { args, state: {}, expanded: false, keyHint: () => "" } as unknown as Parameters<
-      typeof renderer.renderCall
-    >[2];
-    const preview = renderer.renderCall(args, ansiTheme, row);
-    assert.doesNotMatch(preview.render(80).join(""), /end-of-query/u);
-    const full = renderer.renderResult(
-      { content: [], details: undefined },
-      { expanded: true, isPartial: false },
-      ansiTheme,
-      { ...row, expanded: true },
+    const row = {
+      args,
+      state: {},
+      expanded: false,
+      isPartial: true,
+      isError: false,
+      keyHint: (_id: string, label: string) => `ctrl+g ${label}`,
+    } as unknown as Parameters<typeof renderer.renderCall>[2];
+    const previewText = stripVTControlCharacters(
+      renderer.renderCall(args, ansiTheme, row).render(80).join(""),
     );
-    assert.match(full.render(80).join(""), /end-of-query/u);
+    assert.match(previewText, /^• docs\/search /u);
+    assert.doesNotMatch(previewText, /◌|end-of-query/u);
+    const collapsedText = stripVTControlCharacters(
+      renderer
+        .renderResult(
+          { content: [], details: undefined },
+          { expanded: false, isPartial: false },
+          ansiTheme,
+          { ...row, isPartial: false },
+        )
+        .render(80)
+        .join(""),
+    );
+    assert.equal(collapsedText, "✓ Done");
+    const fullText = stripVTControlCharacters(
+      renderer
+        .renderResult(
+          { content: [], details: undefined },
+          { expanded: true, isPartial: false },
+          ansiTheme,
+          { ...row, expanded: true, isPartial: false },
+        )
+        .render(80)
+        .join("\n"),
+    );
+    assert.match(
+      fullText.trimEnd(),
+      /^✓ docs\/search[\s\S]*end-of-query[\s\S]*Done · ctrl\+g to collapse$/u,
+    );
+    assert.doesNotMatch(fullText, /◌/u);
   });
 
-  test("shell progress gives way to final output and uses the configured toggle", () => {
+  test("merges shell progress and settled output onto one line without success expand clutter", () => {
     const tool = card("bash", { command: "echo one\necho two", timeout: 10 });
-    assert.match(compact(tool, 1), /echo one ⏎ echo two.*10s/u);
+    assert.equal(compact(tool), "• $ echo one ⏎ echo two (timeout 10s)");
     tool.updateResult({ content: [text("pending")], isError: false }, true);
-    assert.match(compact(tool), /Running.*ctrl\+g/u);
-    assert.match(expanded(tool), /pending/u);
+    const running = compact(tool);
+    assert.match(running, /^◌ \$ echo one ⏎ echo two \(timeout 10s\) · Running \(1 line\)$/u);
+    assert.doesNotMatch(running, /ctrl\+g|to expand/u);
+    assert.match(expanded(tool), /ctrl\+g to collapse[\s\S]*pending/u);
+
     tool.updateResult({ content: [text("one\ntwo\nthree\n")], isError: false, durationMs: 1500 });
     const summary = compact(tool);
-    assert.match(summary, /3 lines.*1\.5s.*ctrl\+g/u);
-    assert.doesNotMatch(summary, /Running|pending|three/u);
-    assert.match(expanded(tool), /echo one\necho two.*\n.*ctrl\+g[\s\S]*one\ntwo\nthree/u);
+    assert.equal(summary, "✓ $ echo one ⏎ echo two (timeout 10s) · 3 lines · 1.5s");
+    assert.doesNotMatch(summary, /Running|pending|three|ctrl\+g|to expand/u);
+    assert.match(expanded(tool), /✓ \$ echo one\necho two.*\n.*ctrl\+g[\s\S]*one\ntwo\nthree/u);
     assert.equal(compact(tool), summary);
 
     const background = card("bash", { command: "npm run dev", background: true });
     background.updateResult({ content: [], details: { jobId: "bg_1234abcd" }, isError: false });
-    assert.match(compact(background), /background job bg_1234abcd/u);
-    assert.ok(expanded(background, 30).replaceAll("\n", "").includes("bg_1234abcd"));
+    assert.equal(compact(background), "✓ $ npm run dev · Started background job bg_1234abcd");
+    assert.match(expanded(background), /Started background job bg_1234abcd · ctrl\+g to collapse/u);
   });
 
-  test("error previews use shell diagnostics, generic first lines and no guessed script error", () => {
-    for (const [name, output, preview, hidden] of [
-      ["bash", "stdout\n\nCommand exited with code 1", /Command exited with code 1/u, /stdout/u],
-      ["mcp__docs__search", "Connection refused\r\nRetry in 5s", /Connection refused/u, /Retry/u],
+  test("error rows retain expand hints, keep diagnostics visible past long commands, and avoid guessing script errors", () => {
+    for (const [name, args, output, preview, hidden] of [
+      [
+        "bash",
+        { command: `echo ${"x".repeat(90)}` },
+        "stdout\n\nCommand exited with code 1",
+        /✗ \$ echo .* · Error: Command exited with code 1 · \+2 lines · ctrl\+g to expand/u,
+        /stdout/u,
+      ],
+      [
+        "mcp__docs__search",
+        { query: `pi${ESC}[1A extensions${controls}` },
+        "Connection refused\r\nRetry in 5s",
+        /✗ docs\/search {2}query="pi extensions" · Error: Connection refused · \+1 line · ctrl\+g to expand/u,
+        /Retry/u,
+      ],
       [
         "codemode",
+        { code: "return 1;" },
         "success\nScript error:\nboom\nScript error:\nmisleading",
-        /Script failed/u,
+        /✗ codemode {2}return 1; \(1 line\) · Script failed · ctrl\+g to expand/u,
         /success|boom|misleading/u,
       ],
     ] as const) {
-      const tool = card(name, { query: `pi${ESC}[1A extensions${controls}` });
+      const tool = card(name, args);
       tool.updateResult({ content: [text(controls + output)], isError: true });
       const summary = compact(tool);
       assert.match(summary, preview);
       assert.doesNotMatch(summary, hidden);
-      if (name.startsWith("mcp__")) assert.match(summary, /docs\/search.*pi extensions/u);
+      if (name === "bash") {
+        // Even at 64 columns with a 95-char command, error diagnostic stays visible.
+        assert.match(compact(tool, 64), /Error: Command exited/u);
+      }
       assert.ok(expanded(tool).includes(output.replaceAll("\r\n", "\n")));
-      compact(tool, 2, 20);
+      compact(tool, 20);
       expanded(tool, 20);
     }
   });
 
-  test("expanded source delegates clean input to Pi and survives theme and expansion changes", async (t) => {
+  test("expanded source delegates clean input to Pi with horizontal pad and survives theme/expansion changes", async (ctx) => {
     const host = new Map<string, ToolRenderers>([
       ["write", createWriteToolDefinition(".") as ToolRenderers],
     ]);
@@ -647,9 +821,9 @@ describe("compact tool cards", () => {
       },
       on() {},
     } as unknown as ExtensionAPI);
-    t.after(() => initTheme("dark"));
+    ctx.after(() => initTheme("dark"));
     const source = `const answer = 42;\n${controls}console.log(answer);`;
-    const read = card("read", { path: "answer.ts" });
+    const read = card("read", { path: "answer.ts" }, undefined, 1);
     read.updateResult({ content: [text(source)], isError: false });
     const tools = [read];
     for (const [name, args] of [
@@ -658,13 +832,18 @@ describe("compact tool cards", () => {
     ] as const) {
       const base = host.get(name);
       assert.ok(base?.renderCall);
-      const renderCall = t.mock.fn(base.renderCall);
-      const tool = card(name, args, { renderCall });
+      const renderCall = ctx.mock.fn(base.renderCall);
+      const tool = card(name, args, { renderCall }, 1);
       tool.updateResult({ content: [], isError: false });
       const summary = compact(tool);
-      assert.match(summary, name === "write" ? /answer\.ts.*2 lines/u : /const answer.*3 lines/u);
+      assert.match(
+        summary,
+        name === "write"
+          ? /^ ✓ write answer\.ts \(2 lines\) · Written$/u
+          : /^ ✓ codemode {2}const answer = 42; \(3 lines\) · Completed$/u,
+      );
       assert.equal(renderCall.mock.callCount(), 0);
-      assert.match(expanded(tool), /console\.log\(answer\)/u);
+      assert.match(expanded(tool), /^ (?:write|codemode)[\s\S]*console\.log\(answer\)/u);
       assert.ok(renderCall.mock.callCount() > 0);
       tools.push(tool);
     }
@@ -683,14 +862,14 @@ describe("compact tool cards", () => {
     }
   });
 
-  test("edit counts changes rather than diff headers and reveals the diff only on expansion", () => {
+  test("edit merges diff counts onto the single collapsed line and reveals the diff only on expansion", () => {
     const tool = card("edit", { path: "index.ts", edits: [{}, {}] });
     tool.updateResult({
       content: [],
       isError: false,
       details: { diff: "--- a\n+++ b\n-1 const x = 1;\n+1 const x = 2;\n+2 const y = 3;" },
     });
-    assert.match(compact(tool), /2 edits.*\n\+2.*-1/u);
+    assert.equal(compact(tool), "✓ edit index.ts (2 edits) · +2 / -1");
     assert.match(expanded(tool), /-1 const x = 1;[\s\S]*\+2 const y = 3;/u);
     expanded(tool, 20);
   });
@@ -706,7 +885,7 @@ describe("compact tool cards", () => {
       details: { calls },
       isError: false,
     });
-    assert.match(compact(tool), /2 calls.*2 output lines/u);
+    assert.equal(compact(tool), "✓ codemode  return 1; (1 line) · 2 calls · 2 output lines");
     const full = expanded(tool);
     assert.doesNotMatch(full, /Wall time/u);
     assert.match(full, /models\.classify.*\$0\.0025[\s\S]*\$0\.02[\s\S]*first\nlast/u);
@@ -723,7 +902,10 @@ describe("compact tool cards", () => {
       const tool = card("read", args);
       const result = await read.execute("read", args);
       tool.updateResult({ ...result, isError: false });
-      assert.match(compact(tool), args.limit ? /\nRead/u : /truncated.*2000\/3000/u);
+      assert.match(
+        compact(tool),
+        args.limit ? /^✓ read example\.txt:1-1 · Read$/u : /truncated \(2000\/3000\)/u,
+      );
       assert.match(expanded(tool), /to continue\./u);
     }
     for (const name of ["bash", "codemode", "mcp__docs__search"]) {
@@ -734,7 +916,7 @@ describe("compact tool cards", () => {
         details: { fullOutputPath },
         isError: false,
       });
-      assert.match(compact(tool), /truncated/u);
+      assert.match(compact(tool), /· 3 (?:output )?lines · truncated$/u);
       assert.equal(expanded(tool).split(fullOutputPath).length, 2);
     }
   });
@@ -747,7 +929,7 @@ describe("compact tool cards", () => {
     ] as const) {
       const tool = card(name);
       tool.updateResult({ content: [text(message)], isError: false });
-      assert.match(compact(tool), /\n1 line\b/u);
+      assert.match(compact(tool), /· 1 line$/u);
       assert.ok(expanded(tool).includes(message));
     }
   });
