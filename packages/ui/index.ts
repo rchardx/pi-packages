@@ -22,15 +22,16 @@ export default function ui(pi: ExtensionAPI) {
   pi.on("session_start", (_event, ctx) => {
     reset();
     if (ctx.mode !== "tui") return;
-    const stopTitle = trackSessionTitle(pi, ctx);
+    const title = trackSessionTitle(pi, ctx);
     const stopWorking = trackWorkingPhase(pi, ctx.ui);
     stopTracking = () => {
-      stopTitle();
+      title.dispose();
       stopWorking();
     };
     ctx.ui.setHiddenThinkingLabel("");
-    ctx.ui.setFooter((tui, theme, footerData) =>
-      createStatuslineFooter(pi, ctx, tui, theme, footerData, () => treeVersion),
-    );
+    ctx.ui.setFooter((tui, theme, footerData) => {
+      title.setTerminal(tui.terminal);
+      return createStatuslineFooter(pi, ctx, tui, theme, footerData, () => treeVersion);
+    });
   });
 }
