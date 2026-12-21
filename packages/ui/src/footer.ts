@@ -40,6 +40,7 @@ export interface StatuslineState {
   usageTotals: UsageTotals;
   latestCacheHitRate?: number;
   contextUsage?: ContextUsage;
+  compactionCount: number;
   autoCompactEnabled: boolean;
   model?: ModelSummary;
   thinkingLevel: string;
@@ -370,10 +371,11 @@ function renderUsageRow(
     tokenParts.push(`CH${state.latestCacheHitRate.toFixed(1)}%`);
   }
   const counters = tokenParts.length ? take(separator + theme.fg("dim", tokenParts.join(" "))) : "";
+  const compactions = state.compactionCount > 0 ? take(` ×${state.compactionCount}`) : "";
   return (
     theme.fg("dim", name + effort + suffix) +
     separator +
-    theme.fg(color, context + size + auto) +
+    theme.fg(color, context + size + auto + compactions) +
     cost +
     counters
   );
@@ -393,7 +395,7 @@ export function renderStatuslineRows(
 
 type StatsSnapshot = Pick<
   StatuslineState,
-  "sessionName" | "usageTotals" | "latestCacheHitRate" | "contextUsage"
+  "sessionName" | "usageTotals" | "latestCacheHitRate" | "contextUsage" | "compactionCount"
 >;
 
 interface CachedStats {
@@ -432,9 +434,11 @@ export function createStatuslineFooter(
     }
     const sessionName = ctx.sessionManager.getSessionName();
     const contextUsage = ctx.getContextUsage();
+    const branch = ctx.sessionManager.getBranch();
     const snapshot: StatsSnapshot = {
       ...(sessionName !== undefined ? { sessionName } : {}),
       ...accumulateSessionStats(ctx.sessionManager.getEntries()),
+      compactionCount: branch.filter((entry) => entry.type === "compaction").length,
       ...(contextUsage !== undefined ? { contextUsage } : {}),
     };
     cached = { sessionId, leafId, modelKey, treeVersion, snapshot };
