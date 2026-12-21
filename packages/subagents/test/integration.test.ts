@@ -379,11 +379,13 @@ test("a pending MCP server alone cannot enable MCP without a selected or indirec
 });
 
 test(
-  "mandatory managed tools override role omissions but parent -xt still blocks startup",
+  "managed tools survive role omissions, respect -xt, and report only the current swarm cycle",
   childTest,
   async (t) => {
-    const { dir, requests } = await setupServer(t, ({ toolCount }) =>
-      toolCount === 0 ? { name: "swarm_post", arguments: {} } : "Posted.",
+    const { dir, requests } = await setupServer(t, ({ toolCount, text }) =>
+      toolCount === 0 || text.includes("POST_AGAIN")
+        ? { name: "swarm_post", arguments: {} }
+        : "Posted.",
     );
     const gate = join(dir, "gate.ts");
     const append = join(dir, "append.md");
@@ -423,7 +425,15 @@ test(
     assert.deepEqual(allowed.allowedTools, ["read", "subagent", "swarm_post"]);
     assert.ok(!exclusions(allowed).includes("swarm_post"));
     assert.ok(allowed.cliFlags?.includes("--no-mcp"));
-    await completeChild(t, { ...allowed, managed: true });
+    const reports: string[] = [];
+    const worker = startChild(
+      { ...allowed, managed: true, keepAlive: true, maxRequests: 2 },
+      { onIdle: (result) => reports.push(result.report) },
+    );
+    t.after(() => worker.cancel());
+    await worker.ready;
+    worker.run();
+    await t.waitFor(() => assert.deepEqual(reports, ["Posted."]), waitOptions);
     const [first, second] = requests;
     assert.ok(first && second);
     assert.match(first.text, /<subagent_child>[\s\S]*Operate strictly within your assigned scope/u);
@@ -432,6 +442,19 @@ test(
     assert.match(first.text, /APPEND_FILE_MARKER/u);
     assert.deepEqual(first.tools, ["swarm_post"]);
     assert.match(second.text, /POSTED_OK/u);
+
+    // Exhaust the next swarm cycle. Its report must not contain the first cycle's call or answer.
+    assert.equal(worker.progress, undefined);
+    assert.deepEqual(
+      await worker.deliver({ id: "next", from: "main", to: "worker", message: "POST_AGAIN" }),
+      { accepted: true },
+    );
+    const exhausted = await worker.done;
+    assert.equal(exhausted.status, "limit_reached");
+    assert.equal(
+      exhausted.report,
+      "Model request limit reached.\n\nRecent tool activity:\n- swarm_post\n- swarm_post",
+    );
 
     process.argv.push("-xt", "swarm_*");
     const blocked = launch();
@@ -659,7 +682,7 @@ test(
       join(dir, "subagents.json"),
       JSON.stringify({ roles: { PingOnly: { tools: ["subagent_send"] } } }),
     );
-    const { session } = await createHostSession(t, dir);
+    const { session, notices } = await createHostSession(t, dir);
     const waitForMessage = async (text: string) => {
       await t.waitFor(
         () =>
@@ -689,9 +712,13 @@ test(
     assert.doesNotMatch(pingRequest.text, /subagent_wait/u);
     const listed = await callTool(session, "subagent_list");
     assert.ok(record(listed) && Array.isArray(listed.agents));
-    assert.deepEqual(
-      listed.agents.map((agent) => agent.id),
-      [ask],
+    assert.deepEqual(listed.agents, [
+      { id: ask, elapsedMs: listed.agents[0]?.elapsedMs, task: "ASK_MAIN_PORT" },
+    ]);
+    await session.prompt("/subagents");
+    assert.match(
+      notices.at(-1) ?? "",
+      new RegExp(`^Subagents · 1 running\\n\\n${ask}  running  \\d+s\\n  ASK_MAIN_PORT$`, "u"),
     );
     assert.deepEqual(
       await callTool(session, "subagent_send", { to: ask, message: "PORT_IS_9090" }),
@@ -723,15 +750,23 @@ test(
     const first = await delegate(session, "First sleeper");
     const second = await delegate(session, "Second sleeper");
     assert.equal(statuses.get("subagents"), "subagents: 2 running");
-    await session.prompt("/subagents");
-    assert.ok(notices.at(-1)?.includes(`${first}  running`));
+    await t.waitFor(async () => {
+      await session.prompt("/subagents");
+      const snapshot = notices.at(-1) ?? "";
+      assert.ok(snapshot.includes(first.slice(0, 8)) && !snapshot.includes(first));
+      assert.ok(snapshot.includes("1 request\n  First sleeper\n  … bash sleep 30"));
+    }, waitOptions);
     await session.prompt(`/subagents stop ${first}`);
     assert.ok(notices.at(-1)?.startsWith(`Stopped subagent ${first}:`));
     assert.equal(statuses.get("subagents"), "subagents: 1 running");
+    await session.prompt("/subagents");
+    assert.ok(!notices.at(-1)?.includes("First sleeper"));
     const cancelled = await callTool(session, "subagent_cancel", { id: second });
     assert.ok(record(cancelled));
     assert.equal(cancelled.status, "cancelled");
     assert.equal(statuses.get("subagents"), undefined);
+    await session.prompt("/subagents");
+    assert.equal(notices.at(-1), "No subagents running.");
   },
 );
 

@@ -34,6 +34,7 @@ export const MAX_PARTIAL_TEXT_BYTES = 8 * 1024;
 export const MAX_PROGRESS_BYTES = 16 * 1024;
 export const MAX_HEADLINE_BYTES = 8 * 1024;
 export const MAX_ACTIVITY_ENTRIES = 8;
+export const MAX_ACTIVITY_SUMMARY_BYTES = 768;
 export const MAX_MESSAGE_BYTES = 16 * 1024;
 export const MAX_ROLE_DESCRIPTION_BYTES = 512;
 export const MAX_ROLE_INSTRUCTIONS_BYTES = 16 * 1024;
@@ -79,10 +80,24 @@ export interface Result {
   tokens: number;
 }
 
+export interface ActivityEntry {
+  summary: string;
+  state: "running" | "ok" | "error";
+}
+
+export interface ToolActivity {
+  total: number;
+  running: number;
+  /** Bounded, oldest event first. Tool call IDs never leave the child. */
+  entries: readonly ActivityEntry[];
+}
+
 export interface Progress {
   requests: number;
   tokens: number;
+  /** Opaque report text; tool lines are rendered from activity only on interruption. */
   partial?: string;
+  activity?: ToolActivity;
 }
 
 export interface Launch {
@@ -206,15 +221,59 @@ export function isResult(value: unknown): value is Result {
   );
 }
 
+export function activitySummary(text: string): string {
+  return boundedUtf8(
+    singleLine(text, Infinity).replace(/[\p{Cs}\p{Bidi_Control}]/gu, "\uFFFD"),
+    MAX_ACTIVITY_SUMMARY_BYTES,
+    "…",
+  );
+}
+
+function isToolActivity(value: unknown): value is ToolActivity {
+  if (
+    !record(value) ||
+    Object.keys(value).length !== 3 ||
+    !isNonNegativeNumber(value.total) ||
+    !Number.isSafeInteger(value.total) ||
+    !isNonNegativeNumber(value.running) ||
+    !Number.isSafeInteger(value.running) ||
+    value.running > value.total ||
+    !Array.isArray(value.entries) ||
+    value.entries.length !== Math.min(value.total, MAX_ACTIVITY_ENTRIES)
+  )
+    return false;
+
+  let running = 0;
+  for (const entry of value.entries) {
+    if (
+      !record(entry) ||
+      Object.keys(entry).length !== 2 ||
+      typeof entry.summary !== "string" ||
+      !entry.summary ||
+      Buffer.byteLength(entry.summary) > MAX_ACTIVITY_SUMMARY_BYTES ||
+      entry.summary !== activitySummary(entry.summary) ||
+      (entry.state !== "running" && entry.state !== "ok" && entry.state !== "error")
+    )
+      return false;
+    if (entry.state === "running") running++;
+  }
+  return running <= value.running && value.running - running <= value.total - value.entries.length;
+}
+
 export function isProgress(value: unknown): value is Progress {
   return (
     record(value) &&
+    Object.keys(value).every((key) =>
+      ["requests", "tokens", "partial", "activity"].includes(key),
+    ) &&
     isNonNegativeNumber(value.requests) &&
     isNonNegativeNumber(value.tokens) &&
     (value.partial === undefined ||
       (typeof value.partial === "string" &&
         value.partial.trim().length > 0 &&
-        Buffer.byteLength(value.partial) <= MAX_PROGRESS_BYTES))
+        Buffer.byteLength(value.partial) <= MAX_PROGRESS_BYTES)) &&
+    (value.activity === undefined || isToolActivity(value.activity)) &&
+    Buffer.byteLength(JSON.stringify({ type: "progress", progress: value })) <= MAX_PROGRESS_BYTES
   );
 }
 

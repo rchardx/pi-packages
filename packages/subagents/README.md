@@ -52,17 +52,26 @@ queued updates are delivered at turn boundaries.
 
 While children are running, Pi's status area shows `subagents: N running` (also
 sent to RPC clients). Enter `/subagents` for a read-only snapshot without
-starting a model turn:
+starting a model turn. In the TUI:
 
 ```text
 Subagents · 2 running
 
-550e8400-e29b-41d4-a716-446655440000  running  1m12s
+550e8400  1m12s  8 requests
   Implement config validation and run tests.
+  … bash npm test (+1 more)
 
-6ba7b810-9dad-41d1-80b4-00c04fd430c8  explorer  running  18s
+6ba7b810  explorer  18s  2 requests
   Review documentation changes.
+  ✓ read README.md
 ```
+
+The TUI shows a running tool and the number of other concurrent calls, or the
+most recently finished tool (`✓` success, `✗` error). Before any tool activity
+it shows `Processing…`. The snapshot uses the same bounded window of up to eight
+tool summaries as incomplete reports. It does not show assistant text, reasoning,
+or tool output. Short IDs are display-only; use the full UUID for commands.
+RPC snapshots retain the full UUID, running status, elapsed time, and task text.
 
 With no running children it displays `No subagents running.` To stop a running
 child from the prompt:
