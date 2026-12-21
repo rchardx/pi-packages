@@ -70,8 +70,11 @@ separate third line sorted alphabetically by key. In interactive `tui` sessions,
 - **Line 2:** model and context usage (`?` when unknown) take priority. As
   space permits, the footer adds the thinking level, context window size,
   positive cumulative cost, provider (when multiple are available), automatic
-  compaction indicator, and token/cache counters. These fields appear whole
-  or not at all. Long model IDs are shortened with `…` to keep usage visible.
+  compaction indicator, and token/cache counters. If space remains, a suffix
+  such as `×2` counts manual and automatic compactions on the active session
+  branch, even when usage is unknown. The footer omits zero counts and
+  shows optional fields whole or not at all.
+  Long model IDs are shortened with `…` to keep usage visible.
 
 ```text
 ~/projects/pi-packages (main) · swarm: 1 working · subagents: 2 running · background: 1 running

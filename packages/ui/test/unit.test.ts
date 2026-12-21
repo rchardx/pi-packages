@@ -96,6 +96,7 @@ function baseState(overrides: Partial<StatuslineState> = {}): StatuslineState {
     },
     latestCacheHitRate: 97.4,
     contextUsage: { tokens: 99_000, contextWindow: 1_000_000, percent: 9.9 },
+    compactionCount: 0,
     autoCompactEnabled: true,
     model: {
       id: "claude-opus-4-6",
@@ -223,6 +224,28 @@ test("renderStatuslineRows budgets whole location, status and usage fields on re
   );
 });
 
+test("compaction counts fit whole without displacing any usage fields", () => {
+  for (const autoCompactEnabled of [true, false]) {
+    const state = baseState({ autoCompactEnabled });
+    const counted = { ...state, compactionCount: 12 };
+    const context = `9.9%/1.0M${autoCompactEnabled ? " (auto)" : ""} ×12`;
+    for (const theme of [plainTheme, ansiTheme]) {
+      const usage = (data: StatuslineState, width: number) =>
+        stripVTControlCharacters(renderStatuslineRows(data, width, theme)[1]);
+      const full = usage(counted, 120);
+      assert.ok(full.includes(context));
+      const threshold = visibleWidth(full);
+      assert.equal(usage(counted, threshold), full);
+      assert.equal(usage(counted, threshold - 1), full.replace(" ×12", ""));
+      for (let width = 0; width <= threshold; width++) {
+        const row = usage(counted, width);
+        assert.ok(visibleWidth(row) <= width);
+        assert.equal(row.replace(" ×12", ""), usage(state, width));
+      }
+    }
+  }
+});
+
 test("renderStatuslineRows fits styled wide text and preserves unknown usage with or without a model", () => {
   for (const [cwd, shortened] of [
     ["/", "/"],
@@ -245,9 +268,12 @@ test("renderStatuslineRows fits styled wide text and preserves unknown usage wit
     ]),
     model: { id, provider: "local", reasoning: true, contextWindow: 128_000 },
     contextUsage: { tokens: null, contextWindow: 128_000, percent: null },
+    compactionCount: 2,
   });
   const wide = renderStatuslineRows(state, 200, ansiTheme);
-  assert.ok(stripVTControlCharacters(wide[1]).startsWith(`${id} • high (local) · ?/128k (auto)`));
+  assert.ok(
+    stripVTControlCharacters(wide[1]).startsWith(`${id} • high (local) · ?/128k (auto) ×2`),
+  );
   for (let width = 100; width >= 0; width--) {
     const rows = renderStatuslineRows(state, width, ansiTheme);
     const plain = rows.map(stripVTControlCharacters);
@@ -268,6 +294,7 @@ test("renderStatuslineRows fits styled wide text and preserves unknown usage wit
   assert.equal(renderStatuslineRows(state, 17, plainTheme)[1], "no-model · ?/128k");
   delete state.contextUsage;
   assert.equal(renderStatuslineRows(state, 19, plainTheme)[1], "no-model · ? (auto)");
+  assert.equal(renderStatuslineRows(state, 31, plainTheme)[1], "no-model · ? (auto) ×2 · $0.809");
 });
 
 test("renderStatuslineRows sanitizes untrusted fields and colors context usage", () => {
@@ -399,7 +426,13 @@ test("accumulateSessionStats and createStatuslineFooter cache stats in O(1) per 
   let currentEntries = entries;
   let sessionName: string | undefined;
   let scans = 0;
+  let branchReads = 0;
   let nameReads = 0;
+  const assertStatsReads = (expected: number) => {
+    assert.equal(scans, expected);
+    assert.equal(branchReads, expected);
+    assert.equal(nameReads, expected);
+  };
   let renders = 0;
   let onBranch: (() => void) | undefined;
   let unsubscribed = false;
@@ -429,6 +462,10 @@ test("accumulateSessionStats and createStatuslineFooter cache stats in O(1) per 
           scans++;
           return currentEntries;
         },
+        getBranch: () => {
+          branchReads++;
+          return entries;
+        },
         getCwd: () => "/home/dev/repo",
         getSessionName: () => {
           nameReads++;
@@ -456,8 +493,7 @@ test("accumulateSessionStats and createStatuslineFooter cache stats in O(1) per 
     footer.render(120)[1] ?? "",
     /claude-opus-5-5 • high · 10\.0%\/200k \(auto\) · \$0\.090/u,
   );
-  assert.equal(scans, 1);
-  assert.equal(nameReads, 1);
+  assertStatsReads(1);
 
   // Repeated renders, visual invalidate(), and cloned Model instances retain CachedStats in O(1).
   model = model ? { ...model } : undefined;
@@ -466,31 +502,26 @@ test("accumulateSessionStats and createStatuslineFooter cache stats in O(1) per 
   footer.invalidate();
   footer.render(120);
   footer.render(80);
-  assert.equal(scans, 1);
-  assert.equal(nameReads, 1);
+  assertStatsReads(1);
 
   // Advancing treeVersion (session_tree), modelKey, leafId, or sessionId each rescan once.
   treeVersion++;
   const refreshed = footer.render(120);
   assert.match(refreshed[0] ?? "", /• audit/u);
   assert.match(refreshed[1] ?? "", /\$0\.110/u);
-  assert.equal(scans, 2);
-  assert.equal(nameReads, 2);
+  assertStatsReads(2);
 
   if (model) model = { ...model, contextWindow: 1_000_000 };
   contextUsage = { tokens: 20_000, contextWindow: 1_000_000, percent: 2 };
   assert.match(footer.render(120)[1] ?? "", /2\.0%\/1\.0M \(auto\)/u);
-  assert.equal(scans, 3);
-  assert.equal(nameReads, 3);
+  assertStatsReads(3);
 
   leafId = "u3";
   footer.render(120);
-  assert.equal(scans, 4);
-  assert.equal(nameReads, 4);
+  assertStatsReads(4);
   sessionId = "s2";
   footer.render(120);
-  assert.equal(scans, 5);
-  assert.equal(nameReads, 5);
+  assertStatsReads(5);
 
   onBranch?.();
   assert.equal(renders, 1);

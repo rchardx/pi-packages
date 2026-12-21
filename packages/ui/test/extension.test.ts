@@ -445,14 +445,18 @@ test("ui folds tool rows, hides thinking and reuses statusline stats", async (t)
     totalTokens: 1_200,
     cost: { input: 0.02, output: 0.02, cacheRead: 0, cacheWrite: 0, total: 0.04 },
   });
+  // Both manual and automatic compaction persist the same entry type.
+  const first = sm.appendCompaction("Manual summary", null, 1_200);
+  const second = sm.appendCompaction("Automatic summary", null, 1_500);
   assert.ok(previousLeafId);
   await runtime.session.navigateTree(previousLeafId);
   assert.equal(sm.getLeafId(), previousLeafId);
   clear();
   capturedCtx.ui.setStatus("swarm", "swarm: 2 working");
-  await waitForOutput(
+  const earlier = await waitForOutput(
     (text) => text.includes("swarm: 2 working") && text.includes("$0.040 · ↑1.1k ↓220"),
   );
+  assert.doesNotMatch(earlier, /×/u);
 
   getEntriesSpy.mock.resetCalls();
   getSessionNameSpy.mock.resetCalls();
@@ -461,4 +465,18 @@ test("ui folds tool rows, hides thinking and reuses statusline stats", async (t)
   await waitForOutput((text) => text.includes("swarm: 1 working"));
   assert.equal(getEntriesSpy.mock.callCount(), 0);
   assert.equal(getSessionNameSpy.mock.callCount(), 0);
+
+  clear();
+  await runtime.session.navigateTree(second);
+  capturedCtx.ui.setStatus("swarm", "swarm: 2 working");
+  await waitForOutput((text) => text.includes("(auto) ×2 · $0.040"));
+
+  clear();
+  sm.branchWithSummary(first, "Summary of the abandoned branch");
+  capturedCtx.ui.setStatus("swarm", "swarm: 1 working");
+  await waitForOutput((text) => text.includes("(auto) ×1 · $0.040"));
+
+  clear();
+  await runtime.session.extensionRunner.createCommandContext().reload();
+  await waitForOutput((text) => text.includes("(auto) ×1 · $0.040"));
 });
