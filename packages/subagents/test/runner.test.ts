@@ -118,7 +118,9 @@ test("startChild handles IPC handshake, stdout draining, timeouts, crashes, and 
   const afterSync = new Promise<void>((resolve) => {
     synced = resolve;
   });
+  let progressUpdates = 0;
   const stubborn = startChild(launch, {
+    onProgress: () => progressUpdates++,
     args: script(
       `process.on('SIGTERM',()=>{});
        process.send({type:'ready'});
@@ -139,6 +141,7 @@ test("startChild handles IPC handshake, stdout draining, timeouts, crashes, and 
   assert.equal(beforeRun, undefined);
   stubborn.run();
   await afterSync;
+  assert.equal(progressUpdates, 1);
   assert.deepEqual(stubborn.progress?.activity, {
     total: 1,
     running: 1,

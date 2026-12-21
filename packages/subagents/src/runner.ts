@@ -67,6 +67,8 @@ export interface RunnerOptions {
   graceMs?: number;
   /** Hands a child's message to the root session; throws when it cannot be accepted. */
   onSend?: (message: string) => void;
+  /** The execution's validated progress snapshot changed. */
+  onProgress?: () => void;
   /** Records model-attributed usage emitted by the child process. */
   onUsage?: (usage: ModelUsage) => void;
   /** Invoked each time a keepAlive child finishes an active cycle and enters waiting. */
@@ -222,7 +224,10 @@ export function startChild(launch: Launch, options: RunnerOptions = {}): Executi
       return;
     }
     if (message.type === "progress") {
-      if (isProgress(message.progress)) progress = message.progress;
+      if (isProgress(message.progress)) {
+        progress = message.progress;
+        options.onProgress?.();
+      }
       return;
     }
     if (message.type === "result") {
