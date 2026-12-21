@@ -3,7 +3,6 @@ import { before, test } from "node:test";
 import { stripVTControlCharacters } from "node:util";
 import {
   initTheme,
-  keyHint,
   type Theme,
   ToolExecutionComponent,
   type ToolRenderers,
@@ -13,22 +12,16 @@ import {
   KeybindingsManager,
   setKeybindings,
   type Terminal,
-  Text,
   TUI_KEYBINDINGS,
   TuiMainScreen,
   visibleWidth,
 } from "@earendil-works/pi-tui";
 import { Value } from "typebox/value";
-import {
-  ansiTheme,
-  assertCardLines,
-  assertClippedTitle,
-} from "../../../scripts/card-assertions.ts";
-import { renderAskCall, renderAskResult } from "../src/render.ts";
+import { ansiTheme, assertCardLines, assertCompactRow } from "../../../scripts/card-assertions.ts";
+import { askRenderer } from "../src/render.ts";
 import { runRpcAsk } from "../src/rpc.ts";
 import {
   type AskDetails,
-  type AskInput,
   AskParameters,
   type AskQuestion,
   formatAnswerChoice,
@@ -51,7 +44,6 @@ const KEY = {
   space: " ",
 } as const;
 
-let activeTheme: Theme;
 const defaultBindings = new KeybindingsManager({
   ...TUI_KEYBINDINGS,
   "app.tools.expand": { defaultKeys: "ctrl+o" },
@@ -88,25 +80,6 @@ function plainText(lines: readonly string[]): string {
 before(() => {
   initTheme("dark");
   setKeybindings(defaultBindings);
-  const probeUi = createStubTui();
-  let captured: Theme | undefined;
-  new ToolExecutionComponent(
-    "probe",
-    "probe-call",
-    {},
-    {},
-    {
-      renderCall(_args, theme) {
-        captured = theme;
-        return new Text("", 0, 0);
-      },
-    },
-    probeUi,
-    process.cwd(),
-  );
-  probeUi.stop();
-  assert.ok(captured);
-  activeTheme = captured;
 });
 
 test("AskParameters, normalizeQuestions, and formatAskOutput enforce schema and text invariants", () => {
@@ -378,7 +351,7 @@ test("TUI component handles single/multi flows, focus-tracked IME cursor, and si
   // 1. Custom Other… input tracks focus changes without stale CURSOR_MARKER, backs out on Escape, then submits
   const tui1 = createStubTui();
   let outcome1: AskDetails | undefined;
-  const comp1 = createAskComponent(singleQuestion, tui1, activeTheme, defaultBindings, (res) => {
+  const comp1 = createAskComponent(singleQuestion, tui1, ansiTheme, defaultBindings, (res) => {
     outcome1 = res;
   });
   comp1.focused = true;
@@ -436,7 +409,7 @@ test("TUI component handles single/multi flows, focus-tracked IME cursor, and si
   ];
   const tui2 = createStubTui();
   let outcome2: AskDetails | undefined;
-  const comp2 = createAskComponent(multiQuestions, tui2, activeTheme, defaultBindings, (res) => {
+  const comp2 = createAskComponent(multiQuestions, tui2, ansiTheme, defaultBindings, (res) => {
     outcome2 = res;
   });
   comp2.focused = true;
@@ -476,7 +449,7 @@ test("TUI component handles single/multi flows, focus-tracked IME cursor, and si
   const comp3 = createAskComponent(
     singleQuestion,
     tui3,
-    activeTheme,
+    ansiTheme,
     defaultBindings,
     (res) => outcomes.push(res),
     controller.signal,
@@ -527,16 +500,20 @@ test("TUI component honors width bounds and remapped, conflicting, or disabled k
   setKeybindings(customBindings);
   const tui = createStubTui();
   let outcome: AskDetails | undefined;
-  const comp = createAskComponent(questions, tui, activeTheme, customBindings, (res) => {
+  const comp = createAskComponent(questions, tui, ansiTheme, customBindings, (res) => {
     outcome = res;
   });
   comp.focused = true;
 
-  for (const width of [20, 30, 40, 80]) {
-    assert.ok(
-      comp.render(width).every((line) => visibleWidth(line.replaceAll(CURSOR_MARKER, "")) <= width),
-    );
-  }
+  const checkWidths = () => {
+    for (const width of [1, 5, 12, 20, 40, 80]) {
+      for (const line of comp.render(width)) {
+        assert.ok(visibleWidth(line.replaceAll(CURSOR_MARKER, "")) <= width, line);
+      }
+    }
+  };
+  checkWidths();
+  assert.match(plainText(comp.render(80)), /> 方案一/u);
   assert.ok(plainText(comp.render(30)).includes("✓ Submit"));
   assert.match(
     plainText(comp.render(100)),
@@ -547,20 +524,30 @@ test("TUI component honors width bounds and remapped, conflicting, or disabled k
   comp.handleInput("j");
   comp.handleInput(KEY.right); // Opens Other… editor
   assert.match(plainText(comp.render(100)), /ctrl\+s save · ctrl\+q back/u);
-  for (const ch of "custom-ab") comp.handleInput(ch);
+  for (const ch of "custom-中文e\u0301ab") comp.handleInput(ch);
+  checkWidths();
   comp.handleInput(KEY.enter); // Remapped deleteCharBackward
   comp.handleInput("\u0013"); // ctrl+s saves custom answer -> advances to Q2
   comp.handleInput("j");
   comp.handleInput(KEY.right); // Selects Y -> advances to Review
+  checkWidths();
   comp.handleInput(KEY.right); // Submits on Review
   assert.deepEqual(
     outcome?.answers.map((a) => ({ selected: a.selected, custom: a.customText })),
     [
-      { selected: [], custom: "custom-a" },
+      { selected: [], custom: "custom-中文e\u0301a" },
       { selected: ["Y"], custom: undefined },
     ],
   );
   comp.dispose();
+
+  const cancel = createAskComponent(questions, tui, ansiTheme, customBindings, (res) => {
+    outcome = res;
+  });
+  cancel.handleInput(KEY.right); // Answer Q1, then discard the batch from Q2
+  cancel.handleInput("\u0011"); // ctrl+q
+  assert.deepEqual(outcome, { cancelled: true, answers: [] });
+  cancel.dispose();
   tui.stop();
 
   const disabledBindings = new KeybindingsManager(TUI_KEYBINDINGS, {
@@ -573,7 +560,7 @@ test("TUI component honors width bounds and remapped, conflicting, or disabled k
   const compDisabled = createAskComponent(
     questions.slice(0, 1),
     tuiDisabled,
-    activeTheme,
+    ansiTheme,
     disabledBindings,
     () => {},
   );
@@ -584,157 +571,187 @@ test("TUI component honors width bounds and remapped, conflicting, or disabled k
   tuiDisabled.stop();
 });
 
-test("renderAskCall and renderAskResult format headers, summaries, expand hints, and sanitized errors", (t) => {
-  const customExpand = new KeybindingsManager(
-    { ...TUI_KEYBINDINGS, "app.tools.expand": { defaultKeys: "ctrl+o" } },
-    { "app.tools.expand": "ctrl+g" },
-  );
-  setKeybindings(customExpand);
-  t.after(() => setKeybindings(defaultBindings));
+function assertSanitized(lines: readonly string[]) {
+  const text = lines.join("");
+  for (const sequence of ["\x1b[2J", "\x1b]52;", "\x00", "\x07", "graphics", CURSOR_MARKER]) {
+    assert.ok(!text.includes(sequence));
+  }
+}
 
+const auth = { id: "auth", header: "Auth", question: "Which flow?", selected: ["Device code"] };
+const scopes = {
+  id: "scopes",
+  header: "Scopes",
+  question: "Which scopes?",
+  selected: ["read", "write"],
+  customText: "admin",
+};
+
+test("ask keeps one row through partial calls, streaming, submission, cancellation and errors", (t) => {
+  setKeybindings(
+    new KeybindingsManager(
+      { ...TUI_KEYBINDINGS, "app.tools.expand": { defaultKeys: "ctrl+o" } },
+      { "app.tools.expand": "ctrl+g" },
+    ),
+  );
+  t.after(() => setKeybindings(defaultBindings));
   const ui = createStubTui();
   t.after(() => ui.stop());
-  const renderers: ToolRenderers = {
-    renderCall: (args, theme) => renderAskCall(args as Partial<AskInput> | undefined, theme),
-    renderResult: (result, options, theme, context) =>
-      renderAskResult(result as Parameters<typeof renderAskResult>[0], options, theme, context),
-  };
-  const makeCard = (args: unknown = {}) =>
-    new ToolExecutionComponent(
+
+  for (const outputPad of [0, 1]) {
+    const card = new ToolExecutionComponent(
       "ask",
       "render-fixture",
-      args,
-      { outputPad: 0 },
-      renderers,
+      {},
+      { outputPad },
+      askRenderer as ToolRenderers,
       ui,
       process.cwd(),
     );
-  const cardLines = (component: ToolExecutionComponent, expanded = false, width = 120) => {
-    component.setExpanded(expanded);
-    return component
-      .render(width)
-      .map((line) => stripVTControlCharacters(line).trimEnd())
-      .slice(2, -1);
+    const render = (width: number, expanded = false) => {
+      card.setExpanded(expanded);
+      const [gap, ...lines] = card.render(width);
+      assert.equal(gap, "");
+      assertSanitized(lines);
+      if (!expanded) return assertCompactRow(lines, width);
+      assertCardLines(lines, width);
+      return plainText(lines);
+    };
+    const pad = " ".repeat(outputPad);
+    assert.equal(render(80), `${pad}• ask`);
+    card.updateArgs({ questions: [{ header: "Auth" }] });
+    assert.equal(render(80), `${pad}• ask Auth`);
+    card.updateArgs({ questions: [auth] });
+    card.setArgsComplete();
+    card.markExecutionStarted();
+    card.updateResult({ content: [], isError: false }, true);
+    assert.equal(render(80), `${pad}… ask Which flow? · Waiting for answers`);
+    card.updateResult(
+      { content: [{ type: "text", text: "Awaiting reply" }], isError: false },
+      true,
+    );
+    assert.equal(render(80), `${pad}… ask Which flow? · Awaiting reply`);
+    card.updateResult({
+      content: [],
+      details: { cancelled: false, answers: [auth] },
+      isError: false,
+      durationMs: 1800,
+    });
+    assert.equal(render(80), `${pad}✓ ask Which flow? · Device code · 1.8s`);
+    assert.match(
+      render(80, true),
+      /ctrl\+g to collapse\n\n *Auth — Which flow\?\n +→ Device code/u,
+    );
+    const wide = { ...auth, question: "中文?", selected: ["中文"] };
+    card.updateArgs({ questions: [wide] });
+    card.updateResult({
+      content: [],
+      details: { cancelled: false, answers: [wide] },
+      isError: false,
+    });
+    for (const width of [1, 2, 3]) {
+      const text = render(width, true);
+      if (width >= 2) assert.match(text.replace(/\s/gu, ""), /中文\?.*→中文/u);
+    }
+    card.updateArgs({ questions: [auth, scopes] });
+    card.updateResult({
+      content: [],
+      details: { cancelled: false, answers: [auth, scopes] },
+      isError: false,
+    });
+    assert.equal(render(80), `${pad}✓ ask 2 questions  Auth · Scopes · 2 answered`);
+    assert.match(
+      render(100, true),
+      /Auth — Which flow\?\n +→ Device code\n *Scopes — Which scopes\?\n +→ read, write, Other: admin/u,
+    );
+    card.updateResult({
+      content: [],
+      details: { cancelled: true, answers: [] },
+      isError: false,
+    });
+    assert.equal(render(80), `${pad}- ask 2 questions  Auth · Scopes · cancelled`);
+    assert.match(render(80, true), /cancelled[\s\S]*Which flow\?\n *Which scopes\?/u);
+
+    card.updateResult({
+      content: [{ type: "text", text: "Duplicate id\n\x1b[2J\x1b]52;c;YQ==\x07\x00Check auth" }],
+      isError: true,
+    });
+    assert.match(render(100), /^ ?✗ ask 2 questions .* · Duplicate id · ctrl\+g to expand$/u);
+    assert.match(render(30), /· Duplicate id/u);
+    assert.match(render(100, true), /Duplicate id\n *Check auth/u);
+    card.updateResult({
+      content: [{ type: "text", text: "History without details" }],
+      isError: false,
+    });
+    assert.match(render(100), /· History without details$/u);
+    card.updateResult({ content: [], isError: false });
+    assert.match(render(100), /· No answers$/u);
+  }
+});
+
+test("long answers clip on resize and result-only rows, then expand in HTML paint order", () => {
+  const controls = `\x1b[2J\x1b]52;c;YQ==\x07\x1b_Gf=100;graphics\x1b\\${CURSOR_MARKER}\x00\x07`;
+  const custom = `${"中文e\u0301".repeat(30)} end`;
+  const answer = {
+    ...auth,
+    header: `${controls}Auth`,
+    question: `Choose\n${controls}a flow?`,
+    selected: [],
+    customText: controls + custom,
   };
-
-  assertClippedTitle(renderAskCall({}, ansiTheme));
-  const single = makeCard({});
-  assert.deepEqual(cardLines(single), ["ask"]);
-  single.updateArgs({ questions: [{ id: "auth", question: "Which\nauth flow?" }] });
-  single.setArgsComplete();
-  single.markExecutionStarted();
-  assert.deepEqual(cardLines(single), ["ask  Which auth flow?"]);
-  single.updateResult({
-    content: [{ type: "text", text: "Answer (auth): Device code" }],
-    details: {
-      cancelled: false,
-      answers: [
-        { id: "auth", header: "Auth", question: "Which auth flow?", selected: ["Device code"] },
-      ],
-    },
-    isError: false,
-    durationMs: 1800,
-  });
-  assert.deepEqual(cardLines(single), [
-    "ask  Which auth flow?",
-    "Answered: Device code · 1.8s · ctrl+g to expand",
-  ]);
-  assert.deepEqual(cardLines(single, true), [
-    "ask  Which auth flow?",
-    "Answered 1 question · 1.8s · ctrl+g to collapse",
-    "",
-    "Auth — Which auth flow?",
-    "  → Device code",
-  ]);
-
-  const customAnswer = "你的按需生成 modelOverride 方案很好，按这个方向继续推进";
-  single.updateResult({
-    content: [{ type: "text", text: `Answer (auth): Other: ${customAnswer}` }],
-    details: {
-      cancelled: false,
-      answers: [
-        {
-          id: "auth",
-          header: "Auth",
-          question: "Which auth flow?",
-          selected: [],
-          customText: customAnswer,
-        },
-      ],
-    },
-    isError: false,
-    durationMs: 33400,
-  });
-  assert.deepEqual(cardLines(single, false, 120), [
-    "ask  Which auth flow?",
-    `Answered: ${customAnswer} · 33.4s · ctrl+g to expand`,
-  ]);
-  const clippedLine = cardLines(single, false, 60)[1] ?? "";
-  assert.match(clippedLine, /^Answered: 你的按需生成.*… · 33\.4s · ctrl\+g to expand$/u);
-  const hint = keyHint("app.tools.expand", "to expand");
-  const styled = single.render(60).join("");
-  assert.ok(styled.includes(activeTheme.fg("dim", " · ") + hint));
-  // Keep metadata only if the first wide character fits.
-  const shortest = "Answered: 你… · 33.4s · ctrl+g to expand";
-  const width = visibleWidth(shortest);
-  assert.match(cardLines(single, false, width - 1)[1] ?? "", /^Answered: 你的.*…$/u);
-  assert.equal(cardLines(single, false, width)[1], shortest);
-
-  const multi = makeCard({
-    questions: [
-      { id: "auth", header: "Auth", question: "Which auth?" },
-      { id: "scopes", question: "Which scopes?" },
-    ],
-  });
-  multi.updateResult({
-    content: [{ type: "text", text: "Answers" }],
-    details: {
-      cancelled: false,
-      answers: [
-        { id: "auth", header: "Auth", question: "Which auth?", selected: ["Device code"] },
-        {
-          id: "scopes",
-          header: "scopes",
-          question: "Which scopes?",
-          selected: ["read"],
-          customText: "admin",
-        },
-      ],
-    },
-    isError: false,
-    durationMs: 3200,
-  });
-  assert.deepEqual(cardLines(multi), [
-    "ask (2 questions)  Auth · scopes",
-    "Answered 2 questions · 3.2s · ctrl+g to expand",
-  ]);
-
-  const payload = "check\x1b[2J\x1b]52;c;YQ==\x07\x00\x07中文问题";
-  const dirty = makeCard({ questions: [{ id: "q1", header: payload, question: payload }] });
-  dirty.updateResult({
-    content: [{ type: "text", text: "Answer" }],
-    details: {
-      cancelled: false,
-      answers: [{ id: "q1", header: payload, question: `${payload}\n第二行`, selected: [payload] }],
-    },
-    isError: false,
-  });
-  for (const expanded of [false, true]) {
-    for (const width of [20, 40, 80]) {
-      for (const card of [single, multi, dirty]) {
-        card.setExpanded(expanded);
-        assertCardLines(card.render(width), width);
-      }
-      const joined = dirty.render(width).join("\n");
-      for (const control of ["\x1b[2J", "\x1b]52;", "\x00", "\x07"]) {
-        assert.ok(!joined.includes(control));
-      }
+  const args = { questions: [answer] };
+  const result = { content: [], details: { cancelled: false, answers: [answer] } };
+  const plain = {
+    fg: (_token: string, text: string) => text,
+    bold: (text: string) => text,
+  } as Theme;
+  for (const theme of [plain, ansiTheme]) {
+    const ctx = {
+      args,
+      state: {},
+      expanded: false,
+      isPartial: false,
+      isError: false,
+      outputPad: 1,
+      durationMs: undefined,
+      toolCallId: "ask-fixture",
+      cwd: process.cwd(),
+      executionStarted: true,
+      argsComplete: true,
+      showImages: false,
+      lastComponent: undefined,
+      invalidate() {},
+      keyText: () => "alt+z",
+      keyHint: (_id: string, label: string) => `alt+z ${label}`,
+    };
+    const check = (lines: readonly string[], width: number) => {
+      assertCardLines(lines, width);
+      assertSanitized(lines);
+      if (theme === plain) assert.ok(!lines.join("").includes(ESC));
+    };
+    const output = () => askRenderer.renderResult(result, ctx, theme, ctx);
+    const orphan = output();
+    const call = askRenderer.renderCall(args, theme, ctx);
+    const merged = output();
+    for (const width of [80, 1, 12, 32, 200, 80]) {
+      const lines = [...call.render(width), ...merged.render(width)];
+      check(lines, width);
+      const row = assertCompactRow(lines, width);
+      assert.doesNotMatch(row, /e…/u);
+      if (width === 80) assert.match(row, /^ ✓ ask Choose ⏎ a flow\? · 中文.*…$/u);
+      if (width === 200) assert.ok(row.endsWith(custom));
+      assertCompactRow(orphan.render(width), width);
+    }
+    // HTML paints the call before the result and toggles only the result.
+    assert.match(assertCompactRow(output().render(80), 80), /^ ✓ .*中文.*…$/u);
+    const expanded = { ...ctx, expanded: true };
+    const full = askRenderer.renderResult(result, expanded, theme, expanded);
+    for (const width of [20, 80, 200]) {
+      const lines = full.render(width);
+      check(lines, width);
+      const text = plainText(lines).replace(/\s+/gu, "");
+      assert.ok(text.includes("askChooseaflow?"));
+      assert.ok(text.includes(`Auth—Chooseaflow?→Other:${custom.replaceAll(" ", "")}`));
     }
   }
-
-  dirty.updateResult({
-    content: [{ type: "text", text: 'Duplicate question id "q1".' }],
-    isError: true,
-  });
-  assert.deepEqual(cardLines(dirty), ["ask  check中文问题", 'Duplicate question id "q1".']);
 });

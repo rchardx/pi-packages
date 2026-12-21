@@ -470,15 +470,15 @@ export function createAskComponent(
     pushPrefixedWrapped(lines, " ", theme.fg("text", theme.bold(question.question)), safeWidth);
     lines.push("");
 
+    const pointer = (focused: boolean) => (focused ? ` ${theme.fg("accent", ">")} ` : "   ");
     for (const [index, option] of question.options.entries()) {
       const focusedRow = index === cursorIndex;
-      const pointer = focusedRow ? ` ${theme.fg("accent", "❯")} ` : "   ";
       const checked = activeState.selectedIndices.has(index);
       const marker = question.multiSelect ? (checked ? "[✓] " : "[ ] ") : "";
       const rowColor = focusedRow ? "accent" : checked ? "success" : "text";
       pushPrefixedWrapped(
         lines,
-        pointer,
+        pointer(focusedRow),
         theme.fg(rowColor, `${marker}${option.label}`),
         safeWidth,
       );
@@ -489,7 +489,6 @@ export function createAskComponent(
     }
 
     const otherFocused = cursorIndex === otherIndex;
-    const otherPointer = otherFocused ? ` ${theme.fg("accent", "❯")} ` : "   ";
     const otherChecked = activeState.useCustom && activeState.customText.length > 0;
     const otherMarker = question.multiSelect ? (otherChecked ? "[✓] " : "[ ] ") : "";
     const otherDisplay = activeState.customText
@@ -498,20 +497,24 @@ export function createAskComponent(
     const otherColor = otherFocused || editingCustom ? "accent" : otherChecked ? "success" : "text";
     pushPrefixedWrapped(
       lines,
-      otherPointer,
+      pointer(otherFocused),
       theme.fg(otherColor, `${otherMarker}${otherDisplay}`),
       safeWidth,
     );
 
     if (question.multiSelect) {
       const confirmFocused = cursorIndex === confirmIndex;
-      const confirmPointer = confirmFocused ? ` ${theme.fg("accent", "❯")} ` : "   ";
       const ready = isAnswered(activeState);
       const confirmLabel = ready
         ? "✓ Confirm selection"
         : "Confirm selection (choose at least one)";
       const confirmColor = !ready ? "dim" : confirmFocused ? "accent" : "success";
-      pushPrefixedWrapped(lines, confirmPointer, theme.fg(confirmColor, confirmLabel), safeWidth);
+      pushPrefixedWrapped(
+        lines,
+        pointer(confirmFocused),
+        theme.fg(confirmColor, confirmLabel),
+        safeWidth,
+      );
     }
 
     if (editingCustom) {

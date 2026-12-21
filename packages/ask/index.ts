@@ -1,5 +1,5 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { renderAskCall, renderAskResult } from "./src/render.ts";
+import { askRenderer } from "./src/render.ts";
 import { runRpcAsk } from "./src/rpc.ts";
 import {
   type AskDetails,
@@ -45,8 +45,7 @@ export default function askExtension(pi: ExtensionAPI) {
     prepareLoadout() {
       return interactiveAvailable ? undefined : { hiddenDeclarations: [TOOL_NAME] };
     },
-    renderCall: renderAskCall,
-    renderResult: renderAskResult,
+    ...askRenderer,
     async execute(
       _toolCallId,
       params,

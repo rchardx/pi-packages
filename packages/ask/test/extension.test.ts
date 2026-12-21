@@ -124,64 +124,70 @@ async function createAskRuntime(
   return { runtime, session: runtime.session, executeAsk };
 }
 
-test("ask dispatches interactive UI in tui/rpc modes and reports blocked program status", async (t) => {
-  initTheme("dark");
-  const tui = await createAskRuntime(t, { bind: false });
+const sampleQuestion = {
+  id: "auth",
+  header: "Auth",
+  question: "Which auth?\nDevice code works over SSH.",
+  options: [{ label: "Device code" }, { label: "Localhost" }],
+};
 
-  let sendInput: ((data: string) => void) | undefined;
-  const programStatuses: Array<ProgramStatus | undefined> = [];
-  const terminal: Terminal = {
-    columns: 100,
-    rows: 30,
-    kittyProtocolActive: false,
-    start(onInput) {
-      sendInput = onInput;
-    },
-    stop() {},
-    write() {},
-    moveBy() {},
-    hideCursor() {},
-    showCursor() {},
-    clearLine() {},
-    clearFromCursor() {},
-    clearScreen() {},
-    setTitle() {},
-    setProgress() {},
-    setProgramStatus(status) {
-      programStatuses.push(status);
-    },
-    async drainInput() {},
-  };
-  const interactive = new InteractiveMode(tui.runtime, { terminal, tuiMode: "regular" });
-  await interactive.init();
-  t.after(() => interactive.stop());
+for (const tuiMode of ["regular", "fullscreen"] as const) {
+  test(`ask dispatches the ${tuiMode} form with blocked question status`, async (t) => {
+    initTheme("dark");
+    const tui = await createAskRuntime(t, { bind: false });
 
-  const registered = tui.session.getToolDefinition("ask");
-  assert.equal(registered?.executionMode, "sequential");
-  assert.equal(registered?.exposure, "model-only");
+    let sendInput: ((data: string) => void) | undefined;
+    const programStatuses: Array<ProgramStatus | undefined> = [];
+    const terminal: Terminal = {
+      columns: 100,
+      rows: 30,
+      kittyProtocolActive: false,
+      start(onInput) {
+        sendInput = onInput;
+      },
+      stop() {},
+      write() {},
+      moveBy() {},
+      hideCursor() {},
+      showCursor() {},
+      clearLine() {},
+      clearFromCursor() {},
+      clearScreen() {},
+      setTitle() {},
+      setProgress() {},
+      setProgramStatus(status) {
+        programStatuses.push(status);
+      },
+      async drainInput() {},
+    };
+    const interactive = new InteractiveMode(tui.runtime, { terminal, tuiMode });
+    await interactive.init();
+    t.after(() => interactive.stop());
 
-  const sampleQuestion = {
-    id: "auth",
-    header: "Auth",
-    question: "Which auth?\nDevice code works over SSH.",
-    options: [{ label: "Device code" }, { label: "Localhost" }],
-  };
-  const pendingAsk = tui.executeAsk("call-tui", { questions: [sampleQuestion] });
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.ok(programStatuses.some((s) => s?.kind === "question" && s.message === "Which auth?"));
-  assert.ok(sendInput);
-  sendInput("\r");
-  assert.deepEqual((await pendingAsk).content, [
-    { type: "text", text: "Answer (auth): Device code" },
-  ]);
+    const registered = tui.session.getToolDefinition("ask");
+    assert.equal(registered?.renderShell, "self");
+    assert.equal(registered?.executionMode, "sequential");
+    assert.equal(registered?.exposure, "model-only");
 
-  const preAborted = new AbortController();
-  preAborted.abort(new Error("pre-cancelled"));
-  await assert.rejects(
-    tui.executeAsk("call-preaborted", { questions: [sampleQuestion] }, preAborted.signal),
-    /pre-cancelled/u,
-  );
+    const pendingAsk = tui.executeAsk("call-tui", { questions: [sampleQuestion] });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.ok(programStatuses.some((s) => s?.kind === "question" && s.message === "Which auth?"));
+    assert.ok(sendInput);
+    sendInput("\r");
+    assert.deepEqual((await pendingAsk).content, [
+      { type: "text", text: "Answer (auth): Device code" },
+    ]);
 
+    const preAborted = new AbortController();
+    preAborted.abort(new Error("pre-cancelled"));
+    await assert.rejects(
+      tui.executeAsk("call-preaborted", { questions: [sampleQuestion] }, preAborted.signal),
+      /pre-cancelled/u,
+    );
+  });
+}
+
+test("ask dispatches RPC dialogs without the TUI", async (t) => {
   const rpc = await createAskRuntime(t, {
     mode: "rpc",
     uiOverrides: { select: async (_title, options) => options[1] },
