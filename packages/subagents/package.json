@@ -25,6 +25,9 @@
     ".": "./index.ts",
     "./protocol": "./src/protocol.ts"
   },
+  "dependencies": {
+    "@rchardx/pi-ui": "0.1.0"
+  },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "*",
     "@earendil-works/pi-tui": "*",

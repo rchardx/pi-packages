@@ -5,14 +5,14 @@ import { join } from "node:path";
 import { before, test } from "node:test";
 import { setImmediate, setTimeout as sleep } from "node:timers/promises";
 import { stripVTControlCharacters } from "node:util";
-import { initTheme, type MessageRenderer, type Theme } from "@earendil-works/pi-coding-agent";
-import { type Component, visibleWidth } from "@earendil-works/pi-tui";
 import {
-  ansiKeyHint,
-  ansiTheme,
-  assertCardLines,
-  assertClippedTitle,
-} from "../../../scripts/card-assertions.ts";
+  initTheme,
+  type MessageRenderer,
+  type Theme,
+  type ToolRenderers,
+} from "@earendil-works/pi-coding-agent";
+import { CURSOR_MARKER, visibleWidth } from "@earendil-works/pi-tui";
+import { ansiTheme, assertCardLines, assertCompactRow } from "../../../scripts/card-assertions.ts";
 import { completeSubagentArgs } from "../index.ts";
 import {
   ActivityWindow,
@@ -67,16 +67,11 @@ import {
   WAIT_COALESCE_MS,
 } from "../src/protocol.ts";
 import {
-  renderCancelCall,
-  renderCancelResult,
-  renderListCall,
-  renderListResult,
-  renderSendCall,
-  renderSendResult,
-  renderSubagentCall,
-  renderSubagentResult,
-  renderWaitCall,
-  renderWaitResult,
+  cancelRenderer,
+  listRenderer,
+  sendRenderer,
+  subagentRenderer,
+  waitRenderer,
 } from "../src/render.ts";
 import type { Execution } from "../src/runner.ts";
 import { Tasks } from "../src/tasks.ts";
@@ -93,12 +88,6 @@ const plainTheme = {
   fg: (_token: string, text: string) => text,
   bold: (text: string) => text,
 } as unknown as Theme;
-
-const resultContext = (durationMs?: number): Parameters<typeof renderSendResult>[3] => ({
-  isError: false,
-  durationMs,
-  keyHint: (_binding, label) => `alt+o ${label}`,
-});
 
 function customMsg<T>(customType: string, details: T): CustomMessageInput<T> {
   return {
@@ -118,10 +107,6 @@ function msgOptions(expanded: boolean, outputPad = 1): CustomMessageOptions {
     keyText: () => "ctrl+o",
     keyHint: (_binding, label) => `ctrl+o ${label}`,
   };
-}
-
-function renderLines(component: Component, width = 120): string[] {
-  return component.render(width).map((line) => stripVTControlCharacters(line).trimEnd());
 }
 
 before(() => {
@@ -526,85 +511,204 @@ test("notification cards wrap summaries and expand into Markdown with full IDs",
   }
 });
 
-test("tool renderers derive solely from details, wrap expanded UUIDs, and distinguish active state", () => {
-  const expanded = { expanded: true, isPartial: false };
-  const result = <T>(details: T) => ({ content: [], details });
+const ids = [CHILD_ID, OTHER_CHILD_ID];
+const controls = `${ESC}_Gf=100;payload${ESC}\\${ESC}[2J${ESC}]52;c;YQ==\u0007${CURSOR_MARKER}\u0000`;
+const prompt = `${controls}Review 大e\u0301\n\n${"details ".repeat(30)}**last line**`;
+const agent = { id: CHILD_ID, role: "reviewer", task: prompt };
+const cancelled = { id: CHILD_ID, status: "cancelled", requests: 1, tokens: 42, report: prompt };
+const scoped = { ids, all: true, timeoutSeconds: 300 };
+const timeout = { ids, outcome: "timeout", waitedMs: 300_000, unsettled: 1 };
 
-  assert.deepEqual(
-    renderLines(renderSubagentCall({ task: "Inspect", role: "explorer" }, plainTheme)),
-    ["subagent (explorer)  Inspect"],
-  );
-  assertClippedTitle(renderSubagentCall({}, ansiTheme));
-  const started = result({ id: CHILD_ID, task: "## Real task\n\nCheck **pricing.py**." });
-  assert.deepEqual(
-    renderLines(renderSubagentResult(started, expanded, plainTheme, resultContext(300))),
-    [`Started ${CHILD_ID} · 0.3s · alt+o to collapse`, "", "Real task", "", "Check pricing.py."],
-  );
+const toolCases = [
+  [
+    subagentRenderer,
+    agent,
+    agent,
+    "✓ subagent (reviewer)  Review 大e\u0301",
+    "started ebb6911b",
+    "last line",
+  ],
+  [
+    sendRenderer,
+    { to: CHILD_ID, message: prompt },
+    { to: CHILD_ID, message: prompt },
+    "✓ subagent_send → ebb6911b",
+    "queued",
+    "last line",
+  ],
+  [
+    waitRenderer,
+    scoped,
+    timeout,
+    "✓ subagent_wait all ebb6911b, 11111111",
+    "timeout · 1 still active",
+    OTHER_CHILD_ID,
+  ],
+  [
+    listRenderer,
+    {},
+    { agents: [{ ...agent, elapsedMs: 12_000 }] },
+    "✓ subagent_list",
+    "1 running",
+    "reviewer · 12s",
+  ],
+  [
+    cancelRenderer,
+    { id: CHILD_ID },
+    cancelled,
+    "- subagent_cancel ebb6911b",
+    "cancelled",
+    "1 request · 42 tokens",
+  ],
+] as const;
 
-  assert.deepEqual(renderLines(renderSendCall({ to: CHILD_ID, message: "Ping" }, plainTheme)), [
-    "subagent_send → ebb6911b  Ping",
-  ]);
-  const sent = result({ to: CHILD_ID, message: "Use port **9090**." });
-  assert.deepEqual(renderLines(renderSendResult(sent, expanded, plainTheme, resultContext(100))), [
-    `main → ${CHILD_ID} · queued · 0.1s · alt+o to collapse`,
-    "",
-    "Use port 9090.",
-  ]);
-
-  assert.deepEqual(renderLines(renderListCall({}, plainTheme)), ["subagent_list"]);
-  const list = result({
-    agents: [{ id: CHILD_ID, role: "explorer", elapsedMs: 12_000, task: "Inspect repository" }],
-  });
-  const header = renderListResult(list, expanded, ansiTheme, {
-    ...resultContext(),
-    keyHint: ansiKeyHint,
-  }).render(100)[0];
-  assert.ok(header?.includes(ansiTheme.fg("dim", " · ") + ansiKeyHint("", "to collapse")));
-  const narrow = renderLines(renderListResult(list, expanded, plainTheme, resultContext()), 24);
-  assert.ok(
-    narrow
-      .map((line) => line.trim())
-      .join("")
-      .includes(CHILD_ID),
-    "Full UUID wraps on narrow screens",
-  );
-
-  const ids = [CHILD_ID, OTHER_CHILD_ID];
-  assert.deepEqual(
-    renderLines(renderWaitCall({ ids, all: true, timeoutSeconds: 300 }, plainTheme)),
-    ["subagent_wait  all · ebb6911b, 11111111 · 300s"],
-  );
-  const wait = result({ outcome: "timeout" as const, waitedMs: 300_000, unsettled: 1, ids });
-  const waitLines = (expanded: boolean) =>
-    renderLines(
-      renderWaitResult(wait, { expanded, isPartial: false }, plainTheme, resultContext()),
+function toolRow(
+  tool: (typeof toolCases)[number][0],
+  args: unknown,
+  details: unknown,
+  {
+    theme = plainTheme,
+    outputPad = 0,
+    expanded = false,
+    isPartial = false,
+    isError = false,
+    output = "",
+  } = {},
+) {
+  // Exercise the renderer boundary where Pi may supply incomplete arguments or no details.
+  const renderer = tool as Required<ToolRenderers>;
+  assert.equal(renderer.renderShell, "self");
+  const context = {
+    ...msgOptions(expanded, outputPad),
+    keyHint: (_action: string, label: string) => `alt+o ${label}`,
+    state: {},
+    args,
+    durationMs: isPartial ? undefined : 250,
+    isPartial,
+    isError,
+  } as Parameters<typeof renderer.renderCall>[2];
+  const call = () => renderer.renderCall(args, theme, context);
+  const result = () =>
+    renderer.renderResult(
+      {
+        content: output ? [{ type: "text", text: output }] : [],
+        details,
+      },
+      context,
+      theme,
+      context,
     );
-  assert.deepEqual(waitLines(false), ["1 targeted still active after 5m0s · alt+o to expand"]);
-  assert.deepEqual(waitLines(true), [
-    "1 targeted still active after 5m0s · alt+o to collapse",
-    "",
-    `- ${CHILD_ID}`,
-    `- ${OTHER_CHILD_ID}`,
-  ]);
+  function compose() {
+    const heading = call();
+    const outcome = result();
+    return (width = 120) => {
+      const lines = [...heading.render(width), ...outcome.render(width)];
+      const raw = lines.join("\n");
+      for (const unsafe of [CURSOR_MARKER, `${ESC}[2J`, "YQ==", "payload", "\u0000"]) {
+        assert.ok(!raw.includes(unsafe), JSON.stringify(raw));
+      }
+      if (!expanded) return assertCompactRow(lines, width);
+      assertCardLines(lines, width);
+      return stripVTControlCharacters(raw);
+    };
+  }
+  return { call, result, compose, context };
+}
 
-  assert.deepEqual(renderLines(renderCancelCall({ id: CHILD_ID }, plainTheme)), [
-    "subagent_cancel  ebb6911b",
-  ]);
-  const cancelled = result({
-    id: CHILD_ID,
-    status: "cancelled" as const,
-    report: "Stopped.",
-    requests: 2,
-    tokens: 180,
-  });
-  assert.deepEqual(
-    renderLines(renderCancelResult(cancelled, expanded, plainTheme, resultContext(200))),
+test("root tools compose one safe row, resize, and expand to full structured details", () => {
+  for (const [renderer, args, details, prefix, status, extra] of toolCases) {
+    for (const theme of [plainTheme, ansiTheme]) {
+      for (const outputPad of [0, 1]) {
+        const options = { theme, outputPad };
+        const render = toolRow(renderer, args, details, options).compose();
+        const wide = render(160);
+        assert.ok(wide.startsWith(" ".repeat(outputPad) + prefix), wide);
+        assert.ok(wide.includes(status), wide);
+        assert.doesNotMatch(wide, /to expand/u);
+        const expanded = toolRow(renderer, args, details, { ...options, expanded: true }).compose();
+        for (const width of [1, 12, 28, 48, 80]) render(width);
+        for (const width of [28, 80, 160]) {
+          const body = expanded(width);
+          assert.ok(body.replaceAll(/\s/gu, "").includes(CHILD_ID), body);
+          if (width === 160) {
+            assert.ok(body.includes(extra), body);
+            assert.match(body, /alt\+o to collapse/u);
+          }
+        }
+        assert.equal(render(160), wide);
+      }
+    }
+
+    const pending = toolRow(renderer, undefined, undefined, { isPartial: true, theme: ansiTheme });
+    const heading = pending.call().render(80);
+    assert.match(assertCompactRow(heading, 80), /^• subagent/u);
+    assert.doesNotMatch(stripVTControlCharacters(heading.join("")), / $/u);
+    const progress = toolRow(renderer, args, undefined, {
+      isPartial: true,
+      output: "loading",
+    }).compose();
+    assert.match(progress(80), /^… subagent.* · loading$/u);
+    const error = { isError: true, output: `${controls}Denied\nMore information` };
+    const failed = toolRow(renderer, args, undefined, error).compose();
+    assert.match(failed(100), /^✗ subagent.* · Denied · 0\.3s · alt\+o to expand$/u);
+    const diagnostic = toolRow(renderer, args, undefined, { ...error, expanded: true }).compose()();
+    assert.match(diagnostic, /More information/u);
+    if (renderer === waitRenderer || renderer === cancelRenderer || renderer === sendRenderer) {
+      assert.ok(diagnostic.includes(CHILD_ID), diagnostic);
+    }
+    if (renderer === waitRenderer) {
+      assert.ok(diagnostic.includes(OTHER_CHILD_ID), diagnostic);
+      assert.match(diagnostic, /limit 300s/u);
+      const waiting = toolRow(renderer, args, undefined, { isPartial: true });
+      assert.match(assertCompactRow(waiting.call().render(80), 80), /limit 300s/u);
+    }
+
+    // HTML paints the call before the result and only toggles the result.
+    const html = toolRow(renderer, args, details);
+    assert.ok(assertCompactRow(html.result().render(120), 120).includes(status));
+    assertCompactRow(html.call().render(120), 120);
+    assert.ok(assertCompactRow(html.result().render(120), 120).includes(status));
+    html.context.expanded = true;
+    const content = stripVTControlCharacters(html.result().render(160).join("\n"));
+    assert.ok(content.includes(CHILD_ID) && content.includes(extra), content);
+  }
+});
+
+test("waits distinguish scope, updates, idle and timeout, with one actual wait duration", () => {
+  for (const [args, details, text] of [
+    [{}, { outcome: "woke", waitedMs: 300 }, "any · update queued · 0.3s"],
+    [{ all: true }, { outcome: "idle", waitedMs: 0 }, "all · idle · 0.0s"],
     [
-      `${CHILD_ID} · cancelled · 2 requests · 180 tokens · 0.2s · alt+o to collapse`,
-      "",
-      "Stopped.",
+      { ids },
+      { outcome: "timeout", ids, waitedMs: 2000 },
+      "any ebb6911b, 11111111 · timeout · 2.0s",
     ],
-  );
+    [scoped, timeout, "all ebb6911b, 11111111  limit 300s · timeout · 1 still active · 5m 0s"],
+  ] as const) {
+    assert.equal(toolRow(waitRenderer, args, details).compose()(), `✓ subagent_wait ${text}`);
+  }
+});
+
+test("empty lists and cancellation races report the returned state, not the requested action", () => {
+  assert.match(toolRow(listRenderer, {}, { agents: [] }).compose()(), /no subagents running/u);
+  for (const [status, icon, phrase] of [
+    ["completed", "✓", "completed"],
+    ["failed", "!", "failed"],
+    ["limit_reached", "!", "limit reached"],
+    ["timed_out", "!", "timed out"],
+    ["cancelled", "-", "cancelled"],
+  ]) {
+    const result = { ...cancelled, status };
+    const args = { id: CHILD_ID };
+    assert.equal(
+      toolRow(cancelRenderer, args, result).compose()(),
+      `${icon} subagent_cancel ebb6911b · ${phrase} · 0.3s`,
+    );
+    assert.match(
+      toolRow(cancelRenderer, args, result, { expanded: true }).compose()(),
+      /last line/u,
+    );
+  }
 });
 
 test("AgentInbox and Mailbox bound messages, coalesce wakes, and scope waitForUpdates", async (t) => {
