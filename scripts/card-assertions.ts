@@ -14,6 +14,26 @@ export function ansiKeyHint(_action: string, label: string): string {
   return ansiTheme.fg("dim", "ctrl+o") + ansiTheme.fg("muted", ` ${label}`);
 }
 
+/** Verify the painted rectangle before extracting content for inspector assertions. */
+export function assertPanel(lines: readonly string[], width: number, rows: number) {
+  assert.ok(lines.length > 0 && lines.length <= rows);
+  const text = lines.map((line) => {
+    assert.equal(visibleWidth(line), width, JSON.stringify(line));
+    assert.ok(!line.includes("\u001b]") && !line.includes("\u001b[48;"));
+    return stripVTControlCharacters(line);
+  });
+  if (width < 26 || rows < 3) return text.map((line) => line.trimEnd()).join("\n");
+  assert.match(text[0] ?? "", /^╭─ .*─╮$/u);
+  assert.match(text.at(-1) ?? "", /^╰─ .*─╯$/u);
+  return text
+    .map((line, index) => {
+      if (index === 0 || index === text.length - 1) return line.slice(3, -1).trimEnd();
+      assert.match(line, /^│ .* │$/u);
+      return line.slice(2, -2).trimEnd();
+    })
+    .join("\n");
+}
+
 /** Check the whole composed content, excluding Pi's leading spacer. */
 export function assertCompactRow(lines: readonly string[], width: number): string {
   assert.equal(lines.length, 1, JSON.stringify(lines));

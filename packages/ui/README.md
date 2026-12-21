@@ -55,6 +55,17 @@ for messages, `!` for warnings and `-` with a cancelled or skipped summary.
 The label and path are plain text. Sanitize untrusted values with `sanitizeToolText`
 before styling other fields or building unpadded expanded components.
 
+### Inspector panels
+
+`/background`, `/subagents` and `/context` use a shared, unfilled frame.
+The title and controls sit in the border, leaving the interior for content.
+A `›` marks the selected item without a background highlight. On very small
+terminals the frame gives way to the content.
+
+The `@rchardx/pi-ui/panel` subpath provides `renderPanel` and `panelItem`.
+Lay out wrapped or scrollable content using the inner width and height supplied
+by `renderPanel`. The caller owns selection, scrolling and updates.
+
 ### Two-line inline statusline footer
 
 Pi's built-in footer renders extension statuses from `ctx.ui.setStatus()` on a

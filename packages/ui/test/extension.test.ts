@@ -259,7 +259,9 @@ test("/context snapshots the active window without sending a prompt or consuming
   const projection = t.mock.method(sm, "buildSessionProjection");
   const view = session.prompt("/context");
   await t.waitFor(() => assert.match(output(), /Estimated composition/u));
-  assert.match(output(), /Context\s+unknown \/ 200k · \?/u);
+  assert.match(output(), /╭─ Context ─+╮/u);
+  assert.match(output(), /│ Window\s+unknown \/ 200k · \?\s+│/u);
+  assert.match(output(), /╰─ escape close ─+╯/u);
   assert.match(output(), /Remaining\s+unknown/u);
   assert.match(output(), /Compactions\s+2/u);
   assert.match(output(), /Auto compact\s+on/u);

@@ -8,7 +8,6 @@ import { join } from "node:path";
 import { json } from "node:stream/consumers";
 import { type TestContext, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { stripVTControlCharacters } from "node:util";
 import {
   type AgentSession,
   type AgentToolResult,
@@ -31,10 +30,9 @@ import {
   type TUI,
   TUI_KEYBINDINGS,
   KeybindingsManager as TuiBindings,
-  visibleWidth,
 } from "@earendil-works/pi-tui";
 import { Check } from "typebox/value";
-import { ansiTheme } from "../../../scripts/card-assertions.ts";
+import { ansiTheme, assertPanel } from "../../../scripts/card-assertions.ts";
 import { environment } from "../index.ts";
 import { type Launch, record, SUBAGENT_TOOL_NAMES, subagentHostBridge } from "../src/protocol.ts";
 import { startChild } from "../src/runner.ts";
@@ -779,10 +777,8 @@ function inspectorUI(keys = new TuiBindings(TUI_KEYBINDINGS)) {
     key: (data: string) => panel.handleInput?.(data),
     render(width = 80) {
       const lines = panel.render(width);
-      assert.ok(lines.length <= terminal.rows);
-      assert.ok(lines.every((line) => visibleWidth(line) <= width));
       assert.ok(!lines.join("").includes("\u001b[31m"));
-      return lines.map((line) => stripVTControlCharacters(line).trimEnd()).join("\n");
+      return assertPanel(lines, width, terminal.rows);
     },
   };
 }
@@ -811,18 +807,19 @@ test(
     const first = await delegate(session, "First sleeper");
     const beforeOpening = parentRequests();
     const inspecting = session.prompt("/subagents");
-    await t.waitFor(() => assert.ok(view.render().includes(`> ${first.slice(0, 8)}`)), waitOptions);
+    await t.waitFor(() => assert.ok(view.render().includes(`› ${first.slice(0, 8)}`)), waitOptions);
     assert.equal(parentRequests(), beforeOpening);
     const second = await delegate(session, "Second 行 é\u001b[31m\u202e\n sleeper");
     assert.equal(statuses.get("subagents"), "subagents: 2 running");
     assert.ok(view.counts().renders > 0);
     const before = parentRequests();
     const messages = session.messages.length;
-    assert.match(view.render(), /q close · k\/j select · v view/u);
+    assert.match(view.render(), /^Subagents ─+ 2 running ─/u);
+    assert.match(view.render(), /q close · v view · k\/j select/u);
     view.key("k");
-    assert.ok(view.render().includes(`> ${second.slice(0, 8)}`));
+    assert.ok(view.render().includes(`› ${second.slice(0, 8)}`));
     view.key("j");
-    assert.ok(view.render().includes(`> ${first.slice(0, 8)}`));
+    assert.ok(view.render().includes(`› ${first.slice(0, 8)}`));
     view.key("j");
     view.key("\r");
     assert.ok(!view.render().includes(second));
@@ -838,7 +835,8 @@ test(
     view.terminal.rows = 8;
     for (const width of [1, 20, 120]) view.render(width);
     view.key("j");
-    assert.ok(!view.render().includes("Subagent ·"));
+    assert.ok(view.render().includes("Subagent ·"));
+    assert.ok(!view.render().includes(second));
     view.key("\u001b[F");
     assert.match(view.render(), /… bash sleep 30/u);
     view.key("\u001b[5~");
@@ -849,11 +847,11 @@ test(
     assert.ok(view.render().includes(second));
     view.key("q");
     assert.equal(view.counts().closed, 0);
-    assert.ok(view.render().includes(`> ${second.slice(0, 8)}`));
+    assert.ok(view.render().includes(`› ${second.slice(0, 8)}`));
     await session.prompt(`/subagents stop ${first}`);
     assert.ok(notices.at(-1)?.startsWith(`Stopped subagent ${first}:`));
     assert.equal(statuses.get("subagents"), "subagents: 1 running");
-    assert.ok(view.render().includes(`> ${second.slice(0, 8)}`));
+    assert.ok(view.render().includes(`› ${second.slice(0, 8)}`));
     view.key("q");
     await inspecting;
     assert.equal(parentRequests(), before);
@@ -887,7 +885,7 @@ test(
     const first = await delegate(session, "First");
     const second = await delegate(session, "Second");
     const inspecting = session.prompt("/subagents");
-    await t.waitFor(() => assert.ok(view.render().includes(`> ${first.slice(0, 8)}`)), waitOptions);
+    await t.waitFor(() => assert.ok(view.render().includes(`› ${first.slice(0, 8)}`)), waitOptions);
     view.key("\r");
     await t.waitFor(() => assert.match(view.render(), /… subagent_wait/u), waitOptions);
     const before = view.counts().renders;

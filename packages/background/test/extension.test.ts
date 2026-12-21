@@ -6,7 +6,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { stripVTControlCharacters } from "node:util";
 import {
   createAgentSessionFromServices,
   createAgentSessionRuntime,
@@ -25,10 +24,9 @@ import {
   type TUI,
   TUI_KEYBINDINGS,
   KeybindingsManager as TuiBindings,
-  visibleWidth,
 } from "@earendil-works/pi-tui";
 import { Check } from "typebox/value";
-import { ansiTheme, assertCompactRow } from "../../../scripts/card-assertions.ts";
+import { ansiTheme, assertCompactRow, assertPanel } from "../../../scripts/card-assertions.ts";
 import { MAX_JOBS, SessionJobs, TAIL_BYTES } from "../src/jobs.ts";
 import { showInspector } from "../src/snapshot.ts";
 
@@ -262,10 +260,7 @@ function mockInspector(bindings = new TuiBindings(TUI_KEYBINDINGS)) {
     renders: () => renders,
     render(width = 80) {
       assert.ok(overlay);
-      const lines = overlay.render(width);
-      assert.ok(lines.length <= terminal.rows);
-      assert.ok(lines.every((line) => visibleWidth(line) <= width && !line.includes("\u001b]")));
-      return lines.map((line) => stripVTControlCharacters(line).trimEnd()).join("\n");
+      return assertPanel(overlay.render(width), width, terminal.rows);
     },
   };
 }
@@ -490,7 +485,8 @@ test("busy jobs preview immediately until boundary delivery or abort, even durin
   const busyId = (busyJob.structuredContent as { job_id: string }).job_id;
   const stream = await waitFor(() => jobStream);
   const view = await openInspector(runtime);
-  assert.ok(view.render().includes(`> ${busyId}`));
+  assert.match(view.render(), /› .+… +\S+\n {2}bg_/u);
+  assert.ok(view.render().includes(busyId));
   view.panel.handleInput?.("\r");
   assert.match(view.render(), /No output yet\.\nFollowing output/u);
   const beforeOutput = view.renders();
@@ -660,14 +656,15 @@ test("/background list, RPC snapshots and explicit cancellation share the runnin
 
   const list = await openInspector(runtime);
   const frame = list.render(256);
-  assert.ok(frame.startsWith(`Background jobs · 2 running\n> ${srvId}`));
-  assert.ok(frame.includes(`\n    listening:${port}\n  ${keepId}`));
-  assert.ok(frame.includes("# styled-note\n    No output yet."));
+  assert.match(frame, /^Background ─+ 2 running ─\n› /u);
+  assert.ok(frame.includes(`\n  ${srvId} · listening:${port}\n  `));
+  assert.match(frame, /# styled-note +\S+\n/u);
+  assert.ok(frame.includes(`  ${keepId} · No output yet.`));
   list.panel.handleInput?.("\u001b[B");
   list.panel.handleInput?.("\r");
   assert.match(list.render(256), /# styled-note\nNo output yet\.\nFollowing output · escape back/u);
   list.panel.handleInput?.("\u001b");
-  assert.ok(list.render().includes(`> ${keepId}`));
+  assert.match(list.render(256), /› .*# styled-note/u);
   list.panel.handleInput?.("\u001b");
   await list.closed;
   assert.equal(notifications.length, 1);
@@ -737,34 +734,35 @@ test("The picker keeps job identity across resize, remapped navigation and exits
     "tui.select.cancel": "q",
   });
   const { panel, render, closed, terminal } = await openInspector(runtime, "/background", bindings);
-  assert.match(render(), /k\/j select · v view · q close/u);
+  assert.match(render(), /q close · v view · k\/j select/u);
   terminal.rows = 5;
   panel.handleInput?.("j");
   panel.handleInput?.("j");
-  assert.ok(render().includes(`> ${last}`));
+  assert.ok(render().includes("› sleep 30 # last"));
   panel.handleInput?.("k");
   for (const width of [1, 20, 80, 160]) render(width);
-  assert.ok(render().includes(`> ${middle}`));
-  assert.match(render(), /测试 e\u0301\n/u);
+  assert.match(render(), /› sleep 30 # 测试 e\u0301 +\S+\n/u);
 
   await executeCancel("cancel-first", { job_id: first });
   panel.handleInput?.("v");
   assert.ok(render().startsWith(`Background · ${middle}`));
   assert.match(render(), /q back/u);
   panel.handleInput?.("q");
-  assert.ok(render().includes(`> ${middle}`));
+  assert.ok(render().includes("› sleep 30 # 测试"));
 
   await executeCancel("cancel-middle", { job_id: middle });
   panel.handleInput?.("v");
   assert.ok(render().includes(`${middle} no longer running.`));
-  assert.ok(!render().includes(`> ${last}`));
+  assert.ok(!render().includes("› sleep 30 # last"));
   panel.handleInput?.("j");
   panel.handleInput?.("v");
-  assert.ok(render().startsWith(`Background · ${last} · running`));
+  assert.ok(render().startsWith(`Background · ${last}`));
+  assert.match(render(), /─ running · /u);
   assert.equal(statuses.get("background"), "background: 1 running");
   await executeCancel("cancel-last", { job_id: last });
   panel.invalidate();
-  assert.ok(render().startsWith(`Background · ${last} · stopped`));
+  assert.ok(render().startsWith(`Background · ${last}`));
+  assert.match(render(), /─ stopped · /u);
   panel.handleInput?.("q");
   assert.match(render(), /No background jobs running\./u);
   panel.handleInput?.("q");
