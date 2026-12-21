@@ -8,6 +8,7 @@ import type {
   Theme,
 } from "@earendil-works/pi-coding-agent";
 import { type Component, type TUI, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { pathLabel } from "./path.ts";
 
 const PRIORITY_STATUS_KEYS: readonly string[] = ["swarm", "subagents", "background"];
 
@@ -306,7 +307,7 @@ function renderLocationRow(
     const prefix = [full, location, cwd].find((text) => visibleWidth(text) <= remaining);
     if (prefix) segments.unshift(theme.fg("dim", prefix));
     else if (remaining > visibleWidth(ellipsis) || !segments.length) {
-      segments.unshift(truncateToWidth(theme.fg("dim", cwd), remaining, ellipsis));
+      segments.unshift(theme.fg("dim", pathLabel(cwd).fit(remaining)));
     }
   }
   return segments.join(separator);

@@ -14,6 +14,7 @@ import {
   visibleWidth,
 } from "@earendil-works/pi-tui";
 import { INLINE_SGR_RESET, sanitizeToolText } from "./inline.ts";
+import { pathLabel } from "./path.ts";
 
 export { sanitizeToolText };
 
@@ -24,10 +25,12 @@ export type CompactContext<Args = unknown> = Omit<
   args: Args;
 };
 
-/** Plain label; remaining fields are display text and may include trusted theme styles. */
+/** Plain label and path; remaining fields may include trusted theme styles. */
 export interface CompactCall {
   label: string;
   target?: string;
+  /** File or directory following the label and optional target. */
+  path?: string;
   preview?: string;
   suffix?: string;
 }
@@ -104,12 +107,16 @@ function glyph(status: Outcome["status"], theme: Theme): string {
   return theme.fg(color, icon);
 }
 
-function heading(call: CompactCall, theme: Theme, includePreview = true): string {
+function title(call: CompactCall, theme: Theme): string {
   const label = theme.fg("toolTitle", theme.bold(sanitizeToolText(call.label)));
+  return label + (call.target ? ` ${call.target}` : "");
+}
+
+function heading(call: CompactCall, theme: Theme): string {
   return (
-    label +
-    (call.target ? ` ${call.target}` : "") +
-    (includePreview && call.preview ? `  ${call.preview}` : "")
+    title(call, theme) +
+    (call.path ? ` ${theme.fg("accent", sanitizeToolText(call.path))}` : "") +
+    (call.preview ? `  ${call.preview}` : "")
   );
 }
 
@@ -160,7 +167,12 @@ function compactLine(
   const flat = (text: string) => text.replace(/\r\n?|\n/gu, " ⏎ ").replaceAll("\t", "   ");
   const prefix = `${glyph(outcome.status, theme)} `;
   const detail = flat(outcome.summaryDetail ?? "");
-  const target = call ? flat(heading(call, theme, false)) : flat(outcome.summary) + detail;
+  const label = call ? flat(title(call, theme)) : flat(outcome.summary) + detail;
+  const path = call?.path ? flat(sanitizeToolText(call.path)) : "";
+  // Leave URLs alone without treating a Windows drive letter as a scheme.
+  const location = path && !/^[a-z][a-z\d+.-]+:/iu.test(path) ? pathLabel(path) : undefined;
+  const pathStart = location ? visibleWidth(label) + 1 : 0;
+  const target = path ? `${label} ${theme.fg("accent", path)}` : label;
   const preview = call?.preview ? flat(`  ${call.preview}`) : "";
   const suffix = flat(call?.suffix ?? "");
   const summary = call ? flat(outcome.summary) : "";
@@ -176,8 +188,16 @@ function compactLine(
     return clipped + (clipped.includes("\u001b[") ? INLINE_SGR_RESET : "") + ellipsis;
   }
 
+  function fitTarget(columns: number): string {
+    const budget = columns - pathStart;
+    if (!location || budget <= 0) return clip(target, columns);
+    const keepSuffix = budget >= location.basenameWidth + suffixWidth;
+    const shortened = location.fit(keepSuffix ? budget - suffixWidth : budget);
+    return `${label} ${theme.fg("accent", shortened)}${keepSuffix ? suffix : ""}`;
+  }
+
   function clipCall(columns: number): string {
-    if (columns < targetWidth + suffixWidth) return clip(target, columns);
+    if (columns < targetWidth + suffixWidth) return fitTarget(columns);
     const available = columns - suffixWidth;
     const body = preview && available >= targetWidth + 3 ? target + preview : target;
     return clip(body, available) + suffix;
@@ -186,30 +206,46 @@ function compactLine(
   const targetWidth = visibleWidth(target);
   const suffixWidth = visibleWidth(suffix);
   const summaryWidth = visibleWidth(summary);
-  const primaryWidth = targetWidth + summaryWidth;
+  const filenameWidth = location ? pathStart + location.basenameWidth : 0;
   // Label-only calls (notably server/tool names) need the label itself to identify the action.
-  const targetFloor = Math.min(targetWidth, call?.target ? 10 : 14);
+  const targetFloor = Math.min(targetWidth, call?.target || path ? 10 : 14);
   return (width) => {
     const available = width - visibleWidth(prefix) - (summary ? visibleWidth(sep) : 0);
+    const filenameFloor =
+      filenameWidth + Math.min(summaryWidth, 16) <= available ? filenameWidth : 0;
+    const pathFits = location && available >= filenameWidth + summaryWidth;
+    // Only spend space left by the best fitting path, range and outcome on metadata.
+    const primaryWidth =
+      meta.length && pathFits
+        ? visibleWidth(fitTarget(available - summaryWidth)) + summaryWidth
+        : targetWidth + summaryWidth;
     // Keep room for a recognizable target and diagnostic before secondary badges and time.
     let tail = "";
     for (const part of meta) {
       const candidate = sep + part + tail;
       const hint = outcome.status === "error" && !tail;
-      const targetMin = hint ? targetFloor : Math.min(targetWidth, 14);
-      const summaryMin = Math.min(summaryWidth, hint ? 12 : 16);
+      const targetMin = Math.max(filenameFloor, hint ? targetFloor : Math.min(targetWidth, 14));
+      const summaryMin = Math.min(summaryWidth, hint && !filenameFloor ? 12 : 16);
       const minimum = primaryWidth <= available ? primaryWidth : targetMin + summaryMin;
       if (available - visibleWidth(candidate) < minimum) break;
       tail = candidate;
     }
     const middle = available - visibleWidth(tail);
-    if (middle < 6) return clip(prefix + target + suffix, width);
+    if (middle < 6) {
+      const columns = width - visibleWidth(prefix);
+      return location && columns > pathStart
+        ? prefix + clipCall(columns)
+        : clip(prefix + target + suffix, width);
+    }
     if (!summary) return prefix + clipCall(middle) + tail;
-    const callCols = Math.max(
-      tail ? targetFloor : 0,
-      middle - summaryWidth,
-      Math.min(targetWidth, Math.floor(middle * 0.4)),
-    );
+    const callCols = pathFits
+      ? middle - summaryWidth
+      : Math.max(
+          filenameFloor,
+          tail ? targetFloor : 0,
+          middle - summaryWidth,
+          Math.min(targetWidth, Math.floor(middle * 0.4)),
+        );
     const left = clipCall(callCols);
     const remaining = middle - visibleWidth(left);
     const result = remaining > summaryWidth ? summary + detail : summary;

@@ -244,7 +244,7 @@ test("ui keeps thinking labels and footer TUI-only, folds tool rows, and reuses 
   clear();
   capturedCtx.ui.setStatus("subagents", "subagents: 3 running");
   await waitForOutput((text) =>
-    text.includes("... · swarm: 1 working · subagents: 3 running · background: 1 running"),
+    text.includes("…-packages · swarm: 1 working · subagents: 3 running · background: 1 running"),
   );
   assert.equal(getEntriesSpy.mock.callCount(), 0);
   assert.equal(getSessionNameSpy.mock.callCount(), 0);
