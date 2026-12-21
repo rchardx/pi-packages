@@ -850,10 +850,27 @@ describe("compact tool rows", () => {
       assert.ok(rendered.length <= width, `width=${width}`);
       assert.match(
         rendered,
-        /^ ✗ edit packages\/.* · Error: Could not .* · \+1 line · 1\.2s · ctrl\+g to expand$/u,
+        /^ ✗ edit packages.* · Error: Could not .* · \+1 line · 1\.2s · ctrl\+g to expand$/u,
         `width=${width}`,
       );
     }
+
+    // Long MCP server/tool labels clip inside the call budget so diagnostics, duration, and hints survive.
+    const verboseMcp = card(
+      "mcp__github_enterprise__list_pull_request_review_comments",
+      { owner: "company", repo: "myrepo" },
+      undefined,
+      1,
+    );
+    verboseMcp.updateResult({
+      content: [text("Validation failed\nInvalid pull request number")],
+      isError: true,
+      durationMs: 400,
+    });
+    assert.match(
+      compact(verboseMcp, 80),
+      /^ ✗ github_enterp.* · Error: Validation .* · \+1 line · 0\.4s · ctrl\+g to expand$/u,
+    );
   });
 
   test("expanded source delegates clean input to Pi with horizontal pad and survives theme/expansion changes", async (ctx) => {

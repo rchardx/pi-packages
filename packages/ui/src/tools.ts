@@ -27,8 +27,7 @@ import {
 type RenderContext = Parameters<NonNullable<ToolDefinition["renderResult"]>>[3];
 
 interface CompactCallParts {
-  prefix: string;
-  body: string;
+  text: string;
   suffix: string;
 }
 
@@ -182,7 +181,7 @@ function compactRowLine(options: CompactLineOptions, theme: Pick<Theme, "fg">): 
     if (visibleWidth(callText) <= maxCols) return callText;
     if (!cleanBody) return clip(bodySuffix, maxCols);
     const suffixWidth = visibleWidth(bodySuffix);
-    if (suffixWidth > 0 && maxCols > suffixWidth + ellipsisWidth) {
+    if (suffixWidth > 0 && maxCols - suffixWidth >= 8) {
       return clip(cleanBody, maxCols - suffixWidth) + bodySuffix;
     }
     return clip(callText, maxCols);
@@ -203,17 +202,13 @@ function compactRowLine(options: CompactLineOptions, theme: Pick<Theme, "fg">): 
           return prefix + sep + clip(cleanSummary, middleBudget) + metaPart;
         }
         const sumWidth = visibleWidth(cleanSummary);
-        const minCallCols = Math.min(callWidth, Math.max(2, Math.floor(middleBudget / 3)));
+        const minCallCols = Math.min(callWidth, Math.max(4, Math.floor((middleBudget * 2) / 5)));
         const callCols = Math.max(middleBudget - sumWidth, minCallCols);
         const renderedCall = clipCallBody(callCols);
         const sumCols = middleBudget - visibleWidth(renderedCall);
         if (sumCols >= 1) {
           return prefix + renderedCall + sep + clip(cleanSummary, sumCols) + metaPart;
         }
-      }
-      if (metaWidth > 0 && callWidth === 0) {
-        const tightSumCols = contentWidth - prefixWidth - metaWidth - sepWidth;
-        if (tightSumCols >= 1) return prefix + sep + clip(cleanSummary, tightSumCols) + metaPart;
       }
     } else {
       const bodyBudget = contentWidth - prefixWidth - metaWidth;
@@ -354,51 +349,46 @@ function describeCompactCall(toolName: string, args: unknown, theme: Theme): Com
 
   if (toolName === "edit" || toolName === "write" || toolName === "read") {
     const rawPath = record?.path ?? record?.file_path;
-    const path = formatPathLabel(rawPath, theme);
-    const prefix = `${title(toolName)} `;
+    const text = `${title(toolName)} ${formatPathLabel(rawPath, theme)}`;
     if (toolName === "edit") {
       const count = Array.isArray(record?.edits) ? record.edits.length : 0;
-      return { prefix, body: path, suffix: count > 1 ? theme.fg("dim", ` (${count} edits)`) : "" };
+      return { text, suffix: count > 1 ? theme.fg("dim", ` (${count} edits)`) : "" };
     }
     if (toolName === "read") {
       const range = formatReadLineRange(
         record?.offset as number | undefined,
         record?.limit as number | undefined,
       );
-      return { prefix, body: path, suffix: range ? theme.fg("warning", range) : "" };
+      return { text, suffix: range ? theme.fg("warning", range) : "" };
     }
     const source = typeof record?.content === "string" ? record.content : "";
     const count = lineCount(source.replace(/\r\n?/gu, "\n"));
-    return { prefix, body: path, suffix: count ? theme.fg("dim", ` (${lineLabel(count)})`) : "" };
+    return { text, suffix: count ? theme.fg("dim", ` (${lineLabel(count)})`) : "" };
   }
 
   if (toolName === "bash" || toolName === "powershell") {
     const prompt = toolName === "powershell" ? "PS>" : "$";
     const rawCmd = record?.command;
-    const prefix = `${title(prompt)} `;
     const timeout =
       typeof record?.timeout === "number" && Number.isFinite(record.timeout)
         ? theme.fg("muted", ` (timeout ${record.timeout}s)`)
         : "";
     if (rawCmd != null && typeof rawCmd !== "string") {
-      return { prefix, body: theme.fg("error", "[invalid arg]"), suffix: timeout };
+      return { text: `${title(prompt)} ${theme.fg("error", "[invalid arg]")}`, suffix: timeout };
     }
     const command = singleLineCommand(rawCmd ?? "");
-    return {
-      prefix,
-      body: command ? title(command) : theme.fg("toolOutput", "..."),
-      suffix: timeout,
-    };
+    const cmdText = command ? title(command) : theme.fg("toolOutput", "...");
+    return { text: `${title(prompt)} ${cmdText}`, suffix: timeout };
   }
 
   if (toolName === "codemode") {
     const label = title(toolName);
     const rawCode = record?.code;
     if (rawCode !== undefined && rawCode !== null && typeof rawCode !== "string") {
-      return { prefix: label, body: "", suffix: ` ${theme.fg("error", "[invalid arg]")}` };
+      return { text: label, suffix: ` ${theme.fg("error", "[invalid arg]")}` };
     }
     const code = typeof rawCode === "string" ? sanitizeToolText(rawCode).trim() : "";
-    if (!code) return { prefix: label, body: "", suffix: "" };
+    if (!code) return { text: label, suffix: "" };
     const lines = code.split("\n");
     const firstMeaningful =
       lines
@@ -406,15 +396,12 @@ function describeCompactCall(toolName: string, args: unknown, theme: Theme): Com
         .find((line) => line.length > 0 && !line.startsWith("// @options:")) ?? "";
     const countSuffix = theme.fg("dim", ` (${lineLabel(lines.length)})`);
     const preview = firstMeaningful ? theme.fg("muted", singleLine(firstMeaningful, 96)) : "";
-    return preview
-      ? { prefix: `${label}  `, body: preview, suffix: countSuffix }
-      : { prefix: label, body: "", suffix: countSuffix };
+    return { text: preview ? `${label}  ${preview}` : label, suffix: countSuffix };
   }
 
   if (toolName === "find" || toolName === "grep" || toolName === "ls") {
     const { path, pattern, ...options } = record ?? {};
     const location = formatPathLabel(path, theme, ".");
-    const prefix = `${title(toolName)} `;
     let body = location;
     if (toolName !== "ls") {
       const value = typeof pattern === "string" ? singleLine(pattern, 80) : "";
@@ -427,14 +414,15 @@ function describeCompactCall(toolName: string, args: unknown, theme: Theme): Com
     }
     const extra = formatGenericArgs(options, false);
     if (extra) body += theme.fg("muted", ` ${extra}`);
-    return { prefix, body, suffix: "" };
+    return { text: `${title(toolName)} ${body}`, suffix: "" };
   }
 
-  const label = title(singleLine(formatMcpLabel(toolName), 80));
+  const label = title(singleLine(formatMcpLabel(toolName)));
   const formatted = formatGenericArgs(args, false);
-  return formatted
-    ? { prefix: `${label}  `, body: theme.fg("muted", formatted), suffix: "" }
-    : { prefix: label, body: "", suffix: "" };
+  return {
+    text: formatted ? `${label}  ${theme.fg("muted", formatted)}` : label,
+    suffix: "",
+  };
 }
 
 function renderExpandedCall(
@@ -474,7 +462,7 @@ function renderExpandedCall(
 
   if (toolName === "edit" || toolName === "write" || toolName === "read") {
     const call = describeCompactCall(toolName, args, theme);
-    const heading = `${icon} ${call.prefix}${call.body}${call.suffix}`;
+    const heading = `${icon} ${call.text}${call.suffix}`;
     if (toolName !== "write") return new Text(heading, pad, 0);
     const rawPath = record?.path ?? record?.file_path;
     const source = typeof record?.content === "string" ? sanitizeToolText(record.content) : "";
@@ -551,8 +539,8 @@ function renderCallComponent(
     state.callParts = call;
     return compactRowLine(
       {
-        prefix: `${callBullet(theme)} ${call.prefix}`,
-        body: call.body,
+        prefix: `${callBullet(theme)} `,
+        body: call.text,
         bodySuffix: call.suffix,
         outputPad: context.outputPad,
       },
@@ -620,11 +608,11 @@ function summarizeResult(
   const separator = dim(" · ");
 
   // Omit expand shortcut clutter on non-error collapsed rows; retain it on errors and all expanded views.
-  function pack(summary: string, body = "", expandable = true, extraMeta = ""): ResultSummary {
-    const showHint = expanded || (isError && expandable);
-    const hint = showHint
-      ? context.keyHint("app.tools.expand", expanded ? "to collapse" : "to expand")
-      : "";
+  function pack(summary: string, body = "", extraMeta = ""): ResultSummary {
+    const hint =
+      expanded || isError
+        ? context.keyHint("app.tools.expand", expanded ? "to collapse" : "to expand")
+        : "";
     const meta = [extraMeta, duration && dim(duration), hint].filter(Boolean).join(separator);
     return {
       summary,
@@ -638,13 +626,13 @@ function summarizeResult(
   // message is not the data being previewed.
   if (!isError && !isPartial) {
     if (toolName === "bash" && isBackgroundStartDetails(details)) {
-      return pack(dim(`Started background job ${sanitizeToolText(details.jobId)}`), "", false);
+      return pack(dim(`Started background job ${sanitizeToolText(details.jobId)}`));
     }
-    if (toolName === "write") return pack(dim("Written"), "", Boolean(args.content));
+    if (toolName === "write") return pack(dim("Written"));
     if (toolName === "edit") {
       const diff = typeof details.diff === "string" ? sanitizeToolText(details.diff) : "";
       const stats = countDiffLines(diff);
-      if (!stats) return pack(dim("Applied"), "", false);
+      if (!stats) return pack(dim("Applied"));
       const summary = `${theme.fg("success", `+${stats.added}`)} ${dim("/")} ${theme.fg("error", `-${stats.removed}`)}`;
       return pack(summary, expanded ? renderCardDiff(diff, filePath) : "");
     }
@@ -662,7 +650,7 @@ function summarizeResult(
     const lines = message.split("\n");
     const diagnostic = shell ? lines.at(-1) : lines[0];
     const extra = lines.length > 1 ? dim(`+${lineLabel(lines.length - 1)}`) : "";
-    return pack(theme.fg("error", `Error: ${singleLine(diagnostic ?? message)}`), "", true, extra);
+    return pack(theme.fg("error", `Error: ${singleLine(diagnostic ?? message)}`), "", extra);
   }
 
   const count = lineCount(output);
@@ -682,7 +670,7 @@ function summarizeResult(
         : count
           ? lineLabel(count)
           : "";
-    return pack(dim(progress ? `Running (${progress})` : "Running…"), body, Boolean(progress));
+    return pack(dim(progress ? `Running (${progress})` : "Running…"), body);
   }
 
   // Pi includes continuation and recovery notices in content. Use metadata
@@ -712,7 +700,7 @@ function summarizeResult(
         ),
       );
     }
-    return pack(parts.join(separator), body, Boolean(output || model || truncation));
+    return pack(parts.join(separator), body);
   }
 
   const parts: string[] = [];
@@ -736,11 +724,7 @@ function summarizeResult(
   ) {
     parts.push(warning("truncated"));
   }
-  return pack(
-    parts.join(separator),
-    body,
-    Boolean(count || rawCalls.length || Object.keys(args).length),
-  );
+  return pack(parts.join(separator), body);
 }
 
 function renderMergedCompactRow(
@@ -756,8 +740,8 @@ function renderMergedCompactRow(
   const icon = statusGlyph(options.isPartial, context.isError, theme);
   return compactRowLine(
     {
-      prefix: `${icon} ${call.prefix}`,
-      body: call.body,
+      prefix: `${icon} `,
+      body: call.text,
       bodySuffix: call.suffix,
       summary,
       meta,
