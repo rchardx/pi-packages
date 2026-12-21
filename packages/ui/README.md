@@ -75,6 +75,10 @@ mode to toggle it individually.
 
 ## Behavior notes
 
+- **Hidden thinking.** When thinking is hidden, the TUI omits the `Thinking...`
+  placeholder and its spacing. Use `Ctrl+T` (or your `app.thinking.toggle`
+  binding) to show thinking again; there is no hidden row to click. This does
+  not change reasoning effort, message history, or context usage.
 - **Presentation-only.** No tools, slash commands, or system-prompt sections are
   added or modified. Print, JSON, and RPC sessions do not install a custom
   footer; RPC clients continue receiving raw `setStatus` updates through Pi's

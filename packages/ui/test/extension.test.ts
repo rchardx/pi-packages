@@ -63,7 +63,7 @@ function createCaptureTerminal(initialColumns = 140) {
   };
 }
 
-test("ui skips non-tui footer, renders single-line tool rows until expanded, and preserves O(1) inline statusline", async (t: TestContext) => {
+test("ui keeps thinking labels and footer TUI-only, folds tool rows, and reuses statusline stats", async (t: TestContext) => {
   const root = await mkdtemp(join(tmpdir(), "pi-ui-"));
   const cwd = join(root, "projects", "pi-packages");
   await mkdir(cwd, { recursive: true });
@@ -81,13 +81,17 @@ test("ui skips non-tui footer, renders single-line tool rows until expanded, and
     }
   });
 
-  await writeFile(join(root, "settings.json"), JSON.stringify({ packages: [uiRoot] }));
+  await writeFile(
+    join(root, "settings.json"),
+    JSON.stringify({ packages: [uiRoot], hideThinkingBlock: true }),
+  );
 
   const initialSession = SessionManager.inMemory(cwd);
   initialSession.appendMessage({ role: "user", content: "Update config", timestamp: 1 });
   initialSession.appendMessage({
     role: "assistant",
     content: [
+      { type: "thinking", thinking: "Check the current port." },
       {
         type: "toolCall",
         id: "call-edit-1",
@@ -173,12 +177,14 @@ test("ui skips non-tui footer, renders single-line tool rows until expanded, and
   await runtime.session.bindExtensions({ mode: "print", onError });
   assert.ok(capturedCtx);
   const setFooter = t.mock.fn();
-  const uiContext = { ...capturedCtx.ui, setFooter };
+  const setHiddenThinkingLabel = t.mock.fn();
+  const uiContext = { ...capturedCtx.ui, setFooter, setHiddenThinkingLabel };
   for (const mode of ["rpc", "print", "json"] as const) {
     await runtime.session.bindExtensions({ mode, uiContext, onError });
     assert.deepEqual(onError.mock.calls, []);
     assert.equal(capturedCtx.hasUI, true);
     assert.equal(setFooter.mock.callCount(), 0, `No footer in ${mode} mode`);
+    assert.equal(setHiddenThinkingLabel.mock.callCount(), 0, `No label override in ${mode} mode`);
   }
 
   const getEntriesSpy = t.mock.method(runtime.session.sessionManager, "getEntries");
@@ -202,6 +208,7 @@ test("ui skips non-tui footer, renders single-line tool rows until expanded, and
     (text) =>
       text.includes("~/projects/pi-packages") && text.includes("✓ edit src/config.ts · +1 / -1"),
   );
+  assert.doesNotMatch(initialRendered, /Thinking\.\.\.|Check the current port\./u);
   // Collapsed by default on one self-rendered line: no diff lines and no expand-shortcut clutter.
   assert.equal(initialRendered.includes("const port = 8080;"), false);
   assert.equal(initialRendered.includes("to expand"), false);
