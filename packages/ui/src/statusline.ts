@@ -7,6 +7,7 @@ import {
   type KeybindingsManager,
   type ReadonlyFooterDataProvider,
   type SessionEntry,
+  sessionEntryToContextMessages,
   type Theme,
 } from "@earendil-works/pi-coding-agent";
 import {
@@ -628,6 +629,25 @@ export class StatuslineEditor extends CustomEditor {
   }
 }
 
+function seedSessionPromptHistory(
+  editor: Pick<CustomEditor, "addToHistory">,
+  entries: readonly SessionEntry[],
+): void {
+  for (const entry of entries) {
+    for (const message of sessionEntryToContextMessages(entry)) {
+      if (message.role !== "user") continue;
+      const text =
+        typeof message.content === "string"
+          ? message.content
+          : message.content
+              .filter((part) => part.type === "text")
+              .map((part) => part.text)
+              .join("");
+      if (text) editor.addToHistory(text);
+    }
+  }
+}
+
 export function installStatusline(
   pi: ExtensionAPI,
   ctx: ExtensionContext,
@@ -642,8 +662,9 @@ export function installStatusline(
     activeTheme = theme;
     return EMPTY_FOOTER;
   });
-  ctx.ui.setEditorComponent(
-    (tui, editorTheme, keybindings) =>
-      new StatuslineEditor(tui, editorTheme, keybindings, readers, () => activeTheme),
-  );
+  ctx.ui.setEditorComponent((tui, editorTheme, keybindings) => {
+    const editor = new StatuslineEditor(tui, editorTheme, keybindings, readers, () => activeTheme);
+    seedSessionPromptHistory(editor, ctx.sessionManager.buildContextEntries());
+    return editor;
+  });
 }

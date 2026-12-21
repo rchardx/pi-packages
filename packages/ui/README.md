@@ -92,10 +92,11 @@ mode to toggle it individually.
 - **Single footer and editor-chrome owner.** Pi allows one custom footer
   (`ctx.ui.setFooter`) and one custom editor component
   (`ctx.ui.setEditorComponent`) at a time. Do not combine this package with
-  another extension that replaces the footer or main editor component. On
-  `/reload`, Pi resets and recreates custom editors without transferring the
-  previous editor instance's in-memory Up/Down prompt history (initial startup
-  and session resume still populate prompt history from session messages).
+  another extension that replaces the footer or main editor component. Active
+  session user prompts remain recallable via Up/Down across startup, `/resume`,
+  `/fork`, and `/reload`; ephemeral non-message history (such as `!` shell
+  commands or prompts from a prior `/new` session) is not transferred when Pi
+  recreates custom editors.
 - **Public host data.** The bottom border computes token, cache, Pi-reported
   cumulative cost (shown when positive regardless of credential or billing
   plan), context, and model state from Pi's public session and settings APIs.

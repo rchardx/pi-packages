@@ -23,10 +23,13 @@ const ENV_KEYS = ["HOME", "USERPROFILE", "PI_OFFLINE", "PI_CODING_AGENT_DIR"] as
 
 function createCaptureTerminal(initialColumns = 140) {
   let columns = initialColumns;
+  let onInput: ((data: string) => void) | undefined;
   const chunks: string[] = [];
   const noop = () => {};
   const terminal: Terminal = {
-    start: noop,
+    start: (inputHandler) => {
+      onInput = inputHandler;
+    },
     stop: noop,
     async drainInput() {},
     write: (data) => void chunks.push(data),
@@ -47,6 +50,9 @@ function createCaptureTerminal(initialColumns = 140) {
   };
   return {
     terminal,
+    sendInput: (data: string) => {
+      onInput?.(data);
+    },
     setColumns: (next: number) => {
       columns = next;
     },
@@ -187,7 +193,7 @@ test("ui skips non-tui chrome, renders single-line tool rows until expanded, and
   const getSessionNameSpy = t.mock.method(runtime.session.sessionManager, "getSessionName");
 
   initTheme("dark");
-  const { terminal, setColumns, clear, rawOutput, output } = createCaptureTerminal();
+  const { terminal, sendInput, setColumns, clear, rawOutput, output } = createCaptureTerminal();
   const waitForOutput = async (predicate: (rendered: string) => boolean, timeoutMs = 2_000) => {
     const deadline = Date.now() + timeoutMs;
     while (!predicate(output())) {
@@ -258,7 +264,7 @@ test("ui skips non-tui chrome, renders single-line tool rows until expanded, and
   setColumns(140);
   const sm = runtime.session.sessionManager;
   const previousLeafId = sm.getLeafId();
-  const userId = sm.appendMessage({ role: "user", content: "Check tree cache", timestamp: 4 });
+  sm.appendMessage({ role: "user", content: "Check tree cache", timestamp: 4 });
   sm.appendUsage("subagent", "openai-codex", "gpt-6.3-astra", {
     input: 1_000,
     output: 200,
@@ -272,10 +278,11 @@ test("ui skips non-tui chrome, renders single-line tool rows until expanded, and
   assert.ok(previousLeafId);
   await runtime.session.navigateTree(previousLeafId);
   assert.equal(sm.getLeafId(), previousLeafId);
-  await runtime.session.navigateTree(userId);
+  clear();
   capturedCtx.ui.setStatus("swarm", "swarm: 2 working");
-  await waitForOutput((text) => text.includes("swarm: 2 working"));
-  assert.ok(getEntriesSpy.mock.callCount() >= 1);
+  await waitForOutput(
+    (text) => text.includes("swarm: 2 working") && text.includes("$0.040 · ↑1.1k ↓220"),
+  );
 
   getEntriesSpy.mock.resetCalls();
   getSessionNameSpy.mock.resetCalls();
@@ -284,4 +291,12 @@ test("ui skips non-tui chrome, renders single-line tool rows until expanded, and
   await waitForOutput((text) => text.includes("swarm: 1 working"));
   assert.equal(getEntriesSpy.mock.callCount(), 0);
   assert.equal(getSessionNameSpy.mock.callCount(), 0);
+
+  // In-session reload/rebind seeds active-branch user prompts into the recreated StatuslineEditor.
+  await runtime.session.reload();
+  assert.ok(capturedCtx);
+  assert.equal(capturedCtx.ui.getEditorText(), "");
+  sendInput("\u001b[A");
+  assert.equal(capturedCtx.ui.getEditorText(), "Update config");
+  capturedCtx.ui.setEditorText("");
 });
