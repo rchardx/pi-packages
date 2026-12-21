@@ -13,7 +13,7 @@ checkout and nightly snapshot setup.
 | Skill | Surface | Summary |
 | --- | --- | --- |
 | [design-review](skills/design-review/SKILL.md) | `/skill:design-review` (`disable-model-invocation: true`) | Interactive pre-implementation design review that challenges weak premises, settles consequential trade-offs via `ask`, and delivers a concise settled brief without modifying files |
-| [review-and-resolve](skills/review-and-resolve/SKILL.md) | `/skill:review-and-resolve` (`disable-model-invocation: true`) | Multi-round blind PR/MR review for blocking defects only. The main agent independently verifies each blocker, resolves root causes by simplifying the design, and uses tests as executable specifications |
+| [review-and-resolve](skills/review-and-resolve/SKILL.md) | `/skill:review-and-resolve` (`disable-model-invocation: true`) | Independent blind PR/MR reviews, root-cause fixes for verified blockers, and tests as executable specifications |
 
 ## Runtime modes and configuration
 
