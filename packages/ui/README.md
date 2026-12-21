@@ -27,10 +27,11 @@ rows:
   `outputPad` horizontal margin. Non-error collapsed rows omit trailing
   expand-keybinding text; failed rows keep the configured `app.tools.expand`
   shortcut hint.
-- **Expanded (`Ctrl+O` globally or left-click on an individual row):** renders
-  full syntax-highlighted file content (`write`/`read`), full intra-line diffs
-  via Pi's `renderDiff` (`edit`), complete `codemode` scripts, nested call rows,
-  and full command or MCP output with a collapse shortcut hint.
+- **Expanded (`Ctrl+O` globally, or left-click on an individual row in
+  fullscreen TUI mode):** renders full syntax-highlighted file content
+  (`write`/`read`), full intra-line diffs via Pi's `renderDiff` (`edit`),
+  complete `codemode` scripts, nested call rows, and full command or MCP output
+  with a collapse shortcut hint.
 - **Suite passthrough:** compact renderers owned by sibling suite packages
   (`ask`, `bash_cancel`, `subagent*`, `swarm`, `web_fetch`, `web_search`) and
   other custom tools pass through unchanged, including Pi's default rendering
@@ -74,8 +75,9 @@ and optional session name.
 Installed as part of the `pi-packages` suite; see
 [Installation and Nightly Snapshots](../../docs/installation.md) for local
 checkout and nightly snapshot setup. Press `Ctrl+O` (or your configured
-`app.tools.expand` keybinding) to expand or collapse all tool rows, or
-left-click any completed tool row to toggle it individually.
+`app.tools.expand` keybinding) in regular or fullscreen TUI mode to expand or
+collapse all tool rows, or left-click any completed tool row in fullscreen TUI
+mode to toggle it individually.
 
 ## Behavior notes
 

@@ -542,6 +542,39 @@ test("StatuslineEditor embeds both rows in borders, preserves autocomplete, and 
   assert.equal(scans, 5);
   assert.equal(nameReads, 5);
 
+  // Public setWorkingStatusIndicator wires working, compaction, and cleared states into the top border.
+  type SettledIndicator = Parameters<StatuslineEditor["setWorkingStatusIndicator"]>[0];
+  const workingIndicator = {
+    kind: "working",
+    renderInBorder: (w: number) => "⠋ Working... (esc to interrupt)".slice(0, w),
+    renderSpinnerInBorder: () => "⠋",
+  } as unknown as SettledIndicator;
+  const compactionIndicator = {
+    kind: "compaction",
+    renderInBorder: (w: number) => "⠋ Auto-compacting... (esc to cancel)".slice(0, w),
+    renderSpinnerInBorder: () => "⠋",
+  } as unknown as SettledIndicator;
+
+  editor.setWorkingStatusIndicator(workingIndicator);
+  assert.match(
+    editor.render(120)[0] ?? "",
+    /^── ⠋ Working\.\.\. \(esc to interrupt\) · .*\/repo \(main\) • audit · swarm: 1 working ──+$/u,
+  );
+  assert.match(editor.render(60)[0] ?? "", /^── ⠋ · .* · swarm: 1 working ──+$/u);
+
+  editor.setWorkingStatusIndicator(compactionIndicator);
+  assert.match(
+    editor.render(80)[0] ?? "",
+    /^── ⠋ Auto-compacting\.\.\. \(esc to cancel\) · .*swarm: 1 working ──+$/u,
+  );
+
+  editor.setWorkingStatusIndicator(undefined);
+  assert.doesNotMatch(editor.render(120)[0] ?? "", /Working|Auto-compacting/u);
+  assert.match(
+    editor.render(120)[0] ?? "",
+    /^── .*\/repo \(main\) • audit · swarm: 1 working ──+$/u,
+  );
+
   // Autocomplete dropdown renders below the bottom status border without being overwritten.
   editor.setAutocompleteProvider({
     async getSuggestions() {
