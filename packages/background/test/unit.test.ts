@@ -23,10 +23,11 @@ import {
   sanitizeDisplay,
   tailText,
 } from "../src/notify.ts";
+import { captureSnapshot } from "../src/snapshot.ts";
 
 const ESC = "\u001B";
 
-test("TailBuffer bounds UTF-8 output and strips VT500 escapes across chunks", () => {
+test("Output snapshots read only complete, sanitized UTF-8 from the bounded TailBuffer", () => {
   assert.equal(MAX_JOBS, 16);
   assert.equal(TAIL_BYTES, 64 * 1024);
 
@@ -46,17 +47,35 @@ test("TailBuffer bounds UTF-8 output and strips VT500 escapes across chunks", ()
   assert.equal(utf8Ring.truncated, false);
 
   const streamBuf = new TailBuffer();
+  const job = {
+    id: "bg_00000000",
+    command: `echo ${ESC}[31mred${ESC}[0m`,
+    startedAtMs: Date.now(),
+    tail: streamBuf,
+  };
+  const snapshot = () => captureSnapshot(job);
+  assert.equal(snapshot().output, "No output yet.");
+  assert.equal(snapshot().command, "echo red");
+  const emoji = Buffer.from("🚀");
+  streamBuf.append(emoji.subarray(0, 2));
+  assert.equal(snapshot().output, "No output yet.");
+  streamBuf.append(emoji.subarray(2));
   streamBuf.append(Buffer.from(`${ESC}[`));
+  assert.equal(snapshot().output, "🚀");
   streamBuf.append(Buffer.from("31m10%\r20%\rline1\r"));
+  assert.equal(snapshot().output, "🚀10%\n20%\nline1");
   streamBuf.append(Buffer.from(`\n${ESC}[0m${ESC}_Gf=100;`));
   for (let i = 0; i < 70; i++) streamBuf.append(Buffer.alloc(1_000, 65));
+  assert.equal(snapshot().marker, "");
   streamBuf.append(Buffer.from(`${ESC}\\OK\n`));
+  assert.equal(snapshot().output, "🚀10%\n20%\nline1\nOK");
   assert.equal(tailText(streamBuf.text(), 2), "line1\nOK");
   streamBuf.append(Buffer.alloc(TAIL_BYTES, 97));
   streamBuf.append(Buffer.from("TAIL"));
   assert.equal(streamBuf.bytes, TAIL_BYTES);
   assert.equal(streamBuf.truncated, true);
-  assert.ok(streamBuf.text().endsWith("aaaaTAIL"));
+  assert.equal(snapshot().marker, "Earlier output discarded");
+  assert.equal(snapshot().output, `${"a".repeat(TAIL_BYTES - 4)}TAIL`);
 });
 
 test("stop claims a job immediately and shutdown waits for every in-flight exit", async () => {

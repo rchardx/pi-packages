@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { stripVTControlCharacters } from "node:util";
 import {
   createAgentSessionFromServices,
   createAgentSessionRuntime,
@@ -14,12 +15,21 @@ import {
   type ExtensionContext,
   type ExtensionToolContext,
   type ExtensionUIContext,
+  type KeybindingsManager,
   ModelRuntime,
   SessionManager,
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
+import {
+  type Component,
+  type TUI,
+  TUI_KEYBINDINGS,
+  KeybindingsManager as TuiBindings,
+  visibleWidth,
+} from "@earendil-works/pi-tui";
 import { Check } from "typebox/value";
-import { MAX_JOBS } from "../src/jobs.ts";
+import { ansiTheme } from "../../../scripts/card-assertions.ts";
+import { MAX_JOBS, TAIL_BYTES } from "../src/jobs.ts";
 
 const packagePath = fileURLToPath(new URL("../", import.meta.url));
 const ENV_KEYS = ["HOME", "USERPROFILE", "PI_OFFLINE", "PI_CODING_AGENT_DIR"] as const;
@@ -214,6 +224,40 @@ async function waitFor<T>(
   }
 }
 
+async function openSnapshot(
+  { session, uiContext }: Awaited<ReturnType<typeof createTestSession>>,
+  id: string,
+  bindings = new TuiBindings(TUI_KEYBINDINGS),
+) {
+  const terminal = { rows: 14 };
+  let overlay: (Component & { dispose?(): void }) | undefined;
+  uiContext.custom = (factory, options) =>
+    new Promise((done) => {
+      assert.equal(options?.overlay, true);
+      const panel = factory(
+        { terminal, requestRender() {} } as TUI,
+        ansiTheme,
+        bindings as KeybindingsManager,
+        done,
+      );
+      assert.ok(!(panel instanceof Promise));
+      overlay = panel;
+    });
+  const closed = session.prompt(`/background tail ${id}`);
+  const panel = await waitFor(() => overlay);
+  return {
+    panel,
+    terminal,
+    closed,
+    render(width = 80) {
+      const lines = panel.render(width);
+      assert.ok(lines.length <= terminal.rows);
+      assert.ok(lines.every((line) => visibleWidth(line) <= width));
+      return lines.map((line) => stripVTControlCharacters(line).trimEnd()).join("\n");
+    },
+  };
+}
+
 const notificationContents = (session: { messages: unknown }) =>
   (session.messages as Array<{ role: string; content?: unknown }>)
     .filter((message) => message.role === "custom")
@@ -365,7 +409,7 @@ test("foreground and background bash share Pi spawn context while enforcing outc
   assert.equal(statuses.has("background"), false);
 });
 
-test("SessionBoundaryDraft notifications, /background command, session rebinds, and bash_cancel uphold interactive lifecycle contracts", async (t) => {
+test("SessionBoundaryDraft notifications survive inspection during a turn and respect abort", async (t) => {
   const providerRequests: string[] = [];
   let holdNextRequest: ((res: http.ServerResponse) => void) | undefined;
 
@@ -384,10 +428,8 @@ test("SessionBoundaryDraft notifications, /background command, session rebinds, 
   t.after(() => new Promise<void>((resolve) => llmServer.close(() => resolve())));
   const llmPort = (llmServer.address() as net.AddressInfo).port;
 
-  const { session, uiContext, executeBash, executeCancel, notifications, statuses } =
-    await createTestSession(t, { baseUrl: `http://127.0.0.1:${llmPort}/v1`, mode: "tui" });
-  const cancelInfo = session.getAllTools().find((tool) => tool.name === "bash_cancel");
-  assert.ok(cancelInfo?.outputSchema);
+  const runtime = await createTestSession(t, { baseUrl: `http://127.0.0.1:${llmPort}/v1` });
+  const { session, executeBash, statuses } = runtime;
 
   const idleJob = await executeBash("bg-idle", {
     command: nodeScript('setTimeout(() => console.log("idle-wake-marker"), 30)'),
@@ -411,6 +453,9 @@ test("SessionBoundaryDraft notifications, /background command, session rebinds, 
     background: true,
   });
   const busyId = (busyJob.structuredContent as { job_id: string }).job_id;
+  const view = await openSnapshot(runtime, busyId);
+  const firstFrame = view.render();
+  assert.ok(firstFrame.includes(`Snapshot · ${busyId} · running`));
   await waitFor(() =>
     providerRequests.length === requestsBeforeBusy + 1 &&
     !session.isIdle &&
@@ -419,6 +464,10 @@ test("SessionBoundaryDraft notifications, /background command, session rebinds, 
       : undefined,
   );
   await Promise.resolve();
+  view.panel.invalidate();
+  assert.equal(view.render(), firstFrame);
+  view.panel.dispose?.();
+  await view.closed;
   session.clearQueue();
   releaseBusyTurn?.();
   await busyPrompt;
@@ -452,8 +501,14 @@ test("SessionBoundaryDraft notifications, /background command, session rebinds, 
   await waitFor(() => (session.isIdle ? true : undefined));
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(providerRequests.length, requestsBeforeAbort + 1);
+});
 
-  const notesBeforeCancelFlow = notificationContents(session).length;
+test("/background list, snapshots and explicit cancellation share the running jobs across modes", async (t) => {
+  const runtime = await createTestSession(t);
+  const { session, uiContext, executeBash, executeCancel, notifications, statuses } = runtime;
+  const cancelInfo = session.getAllTools().find((tool) => tool.name === "bash_cancel");
+  assert.ok(cancelInfo?.outputSchema);
+  const messages = session.messages.length;
   await session.prompt("/background");
   assert.equal(notifications.at(-1)?.message, "No background jobs running.");
 
@@ -462,7 +517,8 @@ test("SessionBoundaryDraft notifications, /background command, session rebinds, 
     .extensions.flatMap((ext) => [...ext.commands.values()])
     .find((cmd) => cmd.name === "background");
   assert.ok(commandDef?.getArgumentCompletions);
-  assert.equal(await commandDef.getArgumentCompletions("s"), null);
+  const { getArgumentCompletions } = commandDef;
+  assert.equal(await getArgumentCompletions(""), null);
 
   const port = await checkPortFree(0);
   const srv = await executeBash("srv", {
@@ -472,7 +528,7 @@ test("SessionBoundaryDraft notifications, /background command, session rebinds, 
     background: true,
   });
   const keep = await executeBash("keep", {
-    command: `${nodeScript("setTimeout(() => {}, 30000)")} # \u001B[31mstyled-note\u001B[0m`,
+    command: `${nodeScript("console.log(42); setTimeout(() => {}, 30000)")} > redirected.txt # \u001B[31mstyled-note\u001B[0m`,
     background: true,
   });
   const srvId = (srv.structuredContent as { job_id: string }).job_id;
@@ -494,15 +550,32 @@ test("SessionBoundaryDraft notifications, /background command, session rebinds, 
       }),
   );
 
-  assert.deepEqual(await commandDef.getArgumentCompletions("s"), [
-    { value: "stop ", label: "stop", description: "Stop a running background job (2 running)" },
-  ]);
-  assert.equal((await commandDef.getArgumentCompletions("stop "))?.length, 2);
+  const complete = async (prefix: string) =>
+    (await getArgumentCompletions(prefix))?.map(({ value }) => value);
+  assert.deepEqual(await complete(""), ["stop ", "tail "]);
+  for (const action of ["stop", "tail"]) {
+    assert.deepEqual(await complete(action.slice(0, 1)), [`${action} `]);
+    assert.deepEqual(await complete(`${action} bg_`), [
+      `${action} ${srvId}`,
+      `${action} ${keepId}`,
+    ]);
+    assert.equal(await complete(`${action} ${srvId} extra`), undefined);
+  }
+
+  const empty = await openSnapshot(runtime, keepId);
+  assert.match(empty.render(256), /# styled-note\nNo output yet\./u);
+  empty.panel.handleInput?.("\u001b");
+  await empty.closed;
+  assert.equal(statuses.get("background"), "background: 2 running");
 
   statuses.clear();
   await session.bindExtensions({ mode: "rpc", uiContext });
   assert.equal(statuses.get("background"), "background: 2 running");
 
+  await session.prompt(`/background tail ${srvId}`);
+  const rpc = notifications.at(-1)?.message ?? "";
+  assert.ok(rpc.startsWith(`Snapshot · ${srvId} · running · `));
+  assert.ok(rpc.endsWith(`\nlistening:${port}`));
   const cancelled = await executeCancel("c-srv", { job_id: ` ${srvId} ` });
   assert.ok(Check(cancelInfo.outputSchema, cancelled.structuredContent));
   assert.equal((cancelled.structuredContent as { output: string }).output, `listening:${port}`);
@@ -510,7 +583,16 @@ test("SessionBoundaryDraft notifications, /background command, session rebinds, 
   assert.equal(statuses.get("background"), "background: 1 running");
   await checkPortFree(port);
 
-  for (const badCmd of ["/background list", "/background stop", "/background stop bg_00000000"]) {
+  assert.deepEqual(await complete("tail "), [`tail ${keepId}`]);
+  for (const badCmd of [
+    "/background list",
+    "/background stop",
+    `/background stop ${srvId}`,
+    "/background tail",
+    `/background tail ${keepId} extra`,
+    `/background tail ${keepId.slice(0, -1)}`,
+    `/background tail ${srvId}`,
+  ]) {
     await session.prompt(badCmd);
     assert.equal(notifications.at(-1)?.type, "error");
   }
@@ -518,7 +600,50 @@ test("SessionBoundaryDraft notifications, /background command, session rebinds, 
 
   await session.prompt(`/background stop ${keepId}`);
   assert.equal(statuses.has("background"), false);
-  assert.equal(notificationContents(session).length, notesBeforeCancelFlow);
+  assert.equal(session.messages.length, messages);
+});
+
+test("Overflow is explicit in RPC and in a scrollable, resizable TUI snapshot", async (t) => {
+  const runtime = await createTestSession(t, { mode: "rpc" });
+  const { session, uiContext, executeBash, notifications, statuses } = runtime;
+  const job = await executeBash("overflow", {
+    command: nodeScript(
+      `console.error("discard me" + "a".repeat(${TAIL_BYTES}) + "\\n" + Array.from({ length: 40 }, (_, i) => "行" + i + " é").join("\\n")); setTimeout(() => {}, 30000)`,
+    ),
+    background: true,
+  });
+  const { job_id: id } = job.structuredContent as { job_id: string };
+  const rpc = await waitFor(async () => {
+    await session.prompt(`/background tail ${id}`);
+    const message = notifications.at(-1)?.message;
+    return message?.endsWith("行39 é") ? message : undefined;
+  });
+  const [, output = ""] = rpc.split("Earlier output discarded\n");
+  assert.ok(output.startsWith("aaa"));
+  assert.equal(Buffer.byteLength(output), TAIL_BYTES - 1);
+
+  await session.bindExtensions({ mode: "tui", uiContext });
+  const bindings = new TuiBindings(TUI_KEYBINDINGS, {
+    "tui.select.up": "k",
+    "tui.select.cancel": "q",
+  });
+  const view = await openSnapshot(runtime, id, bindings);
+  const frame = view.render();
+  assert.match(frame, /Earlier output discarded/u);
+  assert.match(frame, /行39 é\nq close · k\/down scroll/u);
+  view.panel.handleInput?.("k");
+  assert.ok(!view.render().includes("行39"));
+  view.panel.handleInput?.("\u001b[5~");
+  assert.ok(!view.render().includes("行38"));
+  view.terminal.rows = 9;
+  for (const width of [1, 20, 120]) view.render(width);
+  view.panel.handleInput?.("\u001b[F");
+  assert.ok(view.render(40).includes("行39"));
+  view.panel.handleInput?.("q");
+  await view.closed;
+  assert.equal(statuses.get("background"), "background: 1 running");
+  await session.prompt(`/background stop ${id}`);
+  assert.equal(session.messages.length, 0);
 });
 
 test("Codemode exposes structured bash output and the interactive-only limit in print mode", async (t) => {

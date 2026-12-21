@@ -33,6 +33,7 @@ import {
   sanitizeDisplay,
   tailText,
 } from "./src/notify.ts";
+import { showSnapshot } from "./src/snapshot.ts";
 
 const CANCEL_TOOL_NAME = "bash_cancel";
 
@@ -107,22 +108,24 @@ function completeBackgroundArgs(
   const [subcommand, jobId, ...rest] = prefix.trimStart().split(/\s+/u);
   if (rest.length > 0) return null;
   if (jobId === undefined) {
-    return "stop".startsWith(subcommand ?? "")
-      ? [
-          {
-            value: "stop ",
-            label: "stop",
-            description: `Stop a running background job (${jobs.length} running)`,
-          },
-        ]
-      : null;
+    const items = [
+      { label: "stop", description: "Stop a running background job" },
+      { label: "tail", description: "View a background output snapshot" },
+    ]
+      .filter(({ label }) => label.startsWith(subcommand ?? ""))
+      .map(({ label, description }) => ({
+        value: `${label} `,
+        label,
+        description: `${description} (${jobs.length} running)`,
+      }));
+    return items.length > 0 ? items : null;
   }
-  if (subcommand !== "stop") return null;
+  if (subcommand !== "stop" && subcommand !== "tail") return null;
   const now = Date.now();
   const items = jobs
     .filter((job) => job.id.startsWith(jobId))
     .map((job) => ({
-      value: `stop ${job.id}`,
+      value: `${subcommand} ${job.id}`,
       label: job.id,
       description: `${formatDuration(now - job.startedAtMs)} · ${oneLine(job.command)}`,
     }));
@@ -217,7 +220,7 @@ export default function background(pi: ExtensionAPI) {
   pi.registerMessageRenderer<NotificationDetails>(NOTIFICATION_TYPE, renderNotification);
 
   pi.registerCommand("background", {
-    description: "Show running background jobs (or stop <id>)",
+    description: "Show running background jobs, tail <id> for a snapshot, or stop <id>",
     getArgumentCompletions: (prefix) => completeBackgroundArgs(prefix, session.runningJobs()),
     handler: async (args, ctx) => {
       const trimmed = args.trim();
@@ -243,24 +246,28 @@ export default function background(pi: ExtensionAPI) {
       }
 
       const [subcommand, jobId, ...rest] = trimmed.split(/\s+/u);
-      if (subcommand !== "stop") {
+      if (subcommand !== "stop" && subcommand !== "tail") {
         ctx.ui.notify(
-          `Unknown /background subcommand "${oneLine(subcommand ?? "", 64)}". Usage: /background [stop <job-id>]`,
+          `Unknown /background subcommand "${oneLine(subcommand ?? "", 64)}". Usage: /background [tail <job-id> | stop <job-id>]`,
           "error",
         );
         return;
       }
       if (!jobId || rest.length > 0) {
-        ctx.ui.notify("Usage: /background stop <job-id>", "error");
+        ctx.ui.notify(`Usage: /background ${subcommand} <job-id>`, "error");
         return;
       }
-      const stopped = await session.stopJob(jobId);
-      if (!stopped) {
+      const job =
+        subcommand === "stop"
+          ? await session.stopJob(jobId)
+          : session.runningJobs().find(({ id }) => id === jobId);
+      if (!job) {
         ctx.ui.notify(`No running background job ${oneLine(jobId, 64)} in this session.`, "error");
         return;
       }
+      if (subcommand === "tail") return showSnapshot(ctx, job);
       updateStatus();
-      ctx.ui.notify(`Stopped background job ${stopped.id}: ${oneLine(stopped.command)}`, "info");
+      ctx.ui.notify(`Stopped background job ${job.id}: ${oneLine(job.command)}`, "info");
     },
   });
 
