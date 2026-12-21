@@ -63,7 +63,7 @@ function createCaptureTerminal(initialColumns = 140) {
   };
 }
 
-test("ui skips non-tui footer, collapses built-in tool transcripts until expanded, and preserves O(1) inline statusline", async (t: TestContext) => {
+test("ui skips non-tui footer, renders single-line tool rows until expanded, and preserves O(1) inline statusline", async (t: TestContext) => {
   const root = await mkdtemp(join(tmpdir(), "pi-ui-"));
   const cwd = join(root, "projects", "pi-packages");
   await mkdir(cwd, { recursive: true });
@@ -199,11 +199,12 @@ test("ui skips non-tui footer, collapses built-in tool transcripts until expande
   await mode.init();
   t.after(() => mode.stop());
   const initialRendered = await waitForOutput(
-    (text) => text.includes("~/projects/pi-packages") && text.includes("edit src/config.ts"),
+    (text) =>
+      text.includes("~/projects/pi-packages") && text.includes("✓ edit src/config.ts · +1 / -1"),
   );
-  // Collapsed by default: shows diff summary (+1 / -1) without rendering the diff lines.
-  assert.ok(initialRendered.includes("+1 / -1"));
+  // Collapsed by default on one self-rendered line: no diff lines and no expand-shortcut clutter.
   assert.equal(initialRendered.includes("const port = 8080;"), false);
+  assert.equal(initialRendered.includes("to expand"), false);
 
   assert.ok(capturedCtx);
   // Toggling setToolsExpanded(true) reveals the full diff, and false collapses it again.
@@ -245,7 +246,7 @@ test("ui skips non-tui footer, collapses built-in tool transcripts until expande
   setColumns(140);
   const sm = runtime.session.sessionManager;
   const previousLeafId = sm.getLeafId();
-  const userId = sm.appendMessage({ role: "user", content: "Check tree cache", timestamp: 4 });
+  sm.appendMessage({ role: "user", content: "Check tree cache", timestamp: 4 });
   sm.appendUsage("subagent", "openai-codex", "gpt-6.3-astra", {
     input: 1_000,
     output: 200,
@@ -254,15 +255,14 @@ test("ui skips non-tui footer, collapses built-in tool transcripts until expande
     totalTokens: 1_200,
     cost: { input: 0.02, output: 0.02, cacheRead: 0, cacheWrite: 0, total: 0.04 },
   });
-  getEntriesSpy.mock.resetCalls();
-  clear();
   assert.ok(previousLeafId);
   await runtime.session.navigateTree(previousLeafId);
   assert.equal(sm.getLeafId(), previousLeafId);
-  await runtime.session.navigateTree(userId);
+  clear();
   capturedCtx.ui.setStatus("swarm", "swarm: 2 working");
-  await waitForOutput((text) => text.includes("swarm: 2 working"));
-  assert.ok(getEntriesSpy.mock.callCount() >= 1);
+  await waitForOutput(
+    (text) => text.includes("swarm: 2 working") && text.includes("$0.040 · ↑1.1k ↓220"),
+  );
 
   getEntriesSpy.mock.resetCalls();
   getSessionNameSpy.mock.resetCalls();
