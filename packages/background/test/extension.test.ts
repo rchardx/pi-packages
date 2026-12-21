@@ -29,7 +29,8 @@ import {
 } from "@earendil-works/pi-tui";
 import { Check } from "typebox/value";
 import { ansiTheme, assertCompactRow } from "../../../scripts/card-assertions.ts";
-import { MAX_JOBS, TAIL_BYTES } from "../src/jobs.ts";
+import { MAX_JOBS, SessionJobs, TAIL_BYTES } from "../src/jobs.ts";
+import { showInspector } from "../src/snapshot.ts";
 
 const packagePath = fileURLToPath(new URL("../", import.meta.url));
 const ENV_KEYS = ["HOME", "USERPROFILE", "PI_OFFLINE", "PI_CODING_AGENT_DIR"] as const;
@@ -233,18 +234,20 @@ async function waitFor<T>(
   }
 }
 
-async function openInspector(
-  { session, uiContext }: Awaited<ReturnType<typeof createTestSession>>,
-  command = "/background",
-  bindings = new TuiBindings(TUI_KEYBINDINGS),
-) {
+function mockInspector(bindings = new TuiBindings(TUI_KEYBINDINGS)) {
   const terminal = { rows: 14 };
   let overlay: (Component & { dispose?(): void }) | undefined;
-  uiContext.custom = (factory, options) =>
+  let renders = 0;
+  const custom: ExtensionUIContext["custom"] = (factory, options) =>
     new Promise((done) => {
       assert.equal(options?.overlay, true);
       const panel = factory(
-        { terminal, requestRender() {} } as TUI,
+        {
+          terminal,
+          requestRender() {
+            renders++;
+          },
+        } as TUI,
         ansiTheme,
         bindings as KeybindingsManager,
         done,
@@ -252,19 +255,31 @@ async function openInspector(
       assert.ok(!(panel instanceof Promise));
       overlay = panel;
     });
-  const closed = session.prompt(command);
-  const panel = await waitFor(() => overlay);
   return {
-    panel,
+    custom,
     terminal,
-    closed,
+    panel: () => overlay,
+    renders: () => renders,
     render(width = 80) {
-      const lines = panel.render(width);
+      assert.ok(overlay);
+      const lines = overlay.render(width);
       assert.ok(lines.length <= terminal.rows);
       assert.ok(lines.every((line) => visibleWidth(line) <= width && !line.includes("\u001b]")));
       return lines.map((line) => stripVTControlCharacters(line).trimEnd()).join("\n");
     },
   };
+}
+
+async function openInspector(
+  { session, uiContext }: Awaited<ReturnType<typeof createTestSession>>,
+  command = "/background",
+  bindings?: TuiBindings,
+) {
+  const view = mockInspector(bindings);
+  uiContext.custom = view.custom;
+  const closed = session.prompt(command);
+  const panel = await waitFor(view.panel);
+  return { ...view, panel, closed };
 }
 
 const notificationContents = (session: { messages: unknown }) =>
@@ -422,10 +437,10 @@ test("busy jobs preview immediately until boundary delivery or abort, even durin
   const providerRequests: string[] = [];
   let holdNextRequest: ((res: http.ServerResponse) => void) | undefined;
 
-  let finishJob: (() => void) | undefined;
+  let jobStream: http.ServerResponse | undefined;
   const llmServer = http.createServer((req, res) => {
     if (req.url === "/busy-job") {
-      finishJob = () => res.end("busy-boundary-marker");
+      jobStream = res;
       return;
     }
     const chunks: Buffer[] = [];
@@ -473,9 +488,15 @@ test("busy jobs preview immediately until boundary delivery or abort, even durin
     background: true,
   });
   const busyId = (busyJob.structuredContent as { job_id: string }).job_id;
-  const finish = await waitFor(() => finishJob);
+  const stream = await waitFor(() => jobStream);
   const view = await openInspector(runtime);
   assert.ok(view.render().includes(`> ${busyId}`));
+  view.panel.handleInput?.("\r");
+  assert.match(view.render(), /No output yet\.\nFollowing output/u);
+  const beforeOutput = view.renders();
+  stream.write("streamed while busy\n");
+  await waitFor(() => (view.renders() > beforeOutput ? true : undefined));
+  assert.match(view.render(), /streamed while busy\nFollowing output/u);
 
   const failedJob = await executeBash("bg-failed", {
     command: "echo fatal >&2; exit 7",
@@ -487,8 +508,12 @@ test("busy jobs preview immediately until boundary delivery or abort, even durin
   assert.ok(failedRow.includes(`✗ background ${failedId} · exit 7 · echo fatal`));
   assert.doesNotMatch(failedRow, /expand/u);
   assert.equal(statuses.get("background"), "background: 1 running");
-  finish();
+  stream.end("busy-boundary-marker");
   await waitFor(() => (!statuses.has("background") ? true : undefined));
+  assert.match(
+    view.render(),
+    /exit 0[\s\S]*streamed while busy\nbusy-boundary-marker\nEnd of output/u,
+  );
   const both = previews.at(-1);
   assert.ok(both);
   for (const width of [1, 40, 140]) {
@@ -505,7 +530,7 @@ test("busy jobs preview immediately until boundary delivery or abort, even durin
   assert.equal(providerRequests.length, requestsBeforeBusy + 1);
   assert.equal(session.isIdle, false);
   assert.equal(notificationContents(session).length, 1);
-  view.panel.handleInput?.("\r");
+  view.panel.handleInput?.("\u001b");
   assert.match(view.render(), /No background jobs running\./u);
   view.panel.dispose?.();
   await view.closed;
@@ -522,7 +547,10 @@ test("busy jobs preview immediately until boundary delivery or abort, even durin
   const notes = notificationContents(session);
   assert.equal(notes.length, 3);
   assert.ok(notes[1]?.includes(failedId) && notes[1].endsWith("Last output:\nfatal"));
-  assert.ok(notes[2]?.includes(busyId) && notes[2].endsWith("Last output:\nbusy-boundary-marker"));
+  assert.ok(
+    notes[2]?.includes(busyId) &&
+      notes[2].endsWith("Last output:\nstreamed while busy\nbusy-boundary-marker"),
+  );
 
   const requestsBeforeAbort = providerRequests.length;
   let abortStreamReady = false;
@@ -576,7 +604,7 @@ test("shutdown clears undelivered TUI previews; RPC never mounts a widget", asyn
   }
 });
 
-test("/background list, snapshots and explicit cancellation share the running jobs across modes", async (t) => {
+test("/background list, RPC snapshots and explicit cancellation share the running jobs across modes", async (t) => {
   const runtime = await createTestSession(t);
   const { session, uiContext, executeBash, executeCancel, notifications, statuses } = runtime;
   const cancelInfo = session.getAllTools().find((tool) => tool.name === "bash_cancel");
@@ -637,7 +665,7 @@ test("/background list, snapshots and explicit cancellation share the running jo
   assert.ok(frame.includes("# styled-note\n    No output yet."));
   list.panel.handleInput?.("\u001b[B");
   list.panel.handleInput?.("\r");
-  assert.match(list.render(256), /# styled-note\nNo output yet\.\nescape back/u);
+  assert.match(list.render(256), /# styled-note\nNo output yet\.\nFollowing output · escape back/u);
   list.panel.handleInput?.("\u001b");
   assert.ok(list.render().includes(`> ${keepId}`));
   list.panel.handleInput?.("\u001b");
@@ -721,7 +749,7 @@ test("The picker keeps job identity across resize, remapped navigation and exits
 
   await executeCancel("cancel-first", { job_id: first });
   panel.handleInput?.("v");
-  assert.ok(render().startsWith(`Snapshot · ${middle}`));
+  assert.ok(render().startsWith(`Background · ${middle}`));
   assert.match(render(), /q back/u);
   panel.handleInput?.("q");
   assert.ok(render().includes(`> ${middle}`));
@@ -732,12 +760,11 @@ test("The picker keeps job identity across resize, remapped navigation and exits
   assert.ok(!render().includes(`> ${last}`));
   panel.handleInput?.("j");
   panel.handleInput?.("v");
-  const snapshot = render();
-  assert.ok(snapshot.startsWith(`Snapshot · ${last}`));
+  assert.ok(render().startsWith(`Background · ${last} · running`));
   assert.equal(statuses.get("background"), "background: 1 running");
   await executeCancel("cancel-last", { job_id: last });
   panel.invalidate();
-  assert.equal(render(), snapshot);
+  assert.ok(render().startsWith(`Background · ${last} · stopped`));
   panel.handleInput?.("q");
   assert.match(render(), /No background jobs running\./u);
   panel.handleInput?.("q");
@@ -745,7 +772,7 @@ test("The picker keeps job identity across resize, remapped navigation and exits
   assert.equal(session.messages.length, 0);
 });
 
-test("Overflow is explicit in RPC and in a scrollable, resizable TUI snapshot", async (t) => {
+test("RPC snapshots and live TUI tails expose the same overflow and preserve remapped keys", async (t) => {
   const runtime = await createTestSession(t, { mode: "rpc" });
   const { session, uiContext, executeBash, notifications, statuses } = runtime;
   const job = await executeBash("overflow", {
@@ -772,7 +799,7 @@ test("Overflow is explicit in RPC and in a scrollable, resizable TUI snapshot", 
   const view = await openInspector(runtime, `/background tail ${id}`, bindings);
   const frame = view.render();
   assert.match(frame, /Earlier output discarded/u);
-  assert.match(frame, /行39 é\nq close · k\/down scroll/u);
+  assert.match(frame, /行39 é\nFollowing output · q close · k\/down scroll/u);
   view.panel.handleInput?.("k");
   assert.ok(!view.render().includes("行39"));
   view.panel.handleInput?.("\u001b[5~");
@@ -781,11 +808,142 @@ test("Overflow is explicit in RPC and in a scrollable, resizable TUI snapshot", 
   for (const width of [1, 20, 120]) view.render(width);
   view.panel.handleInput?.("\u001b[F");
   assert.ok(view.render(40).includes("行39"));
-  view.panel.handleInput?.("q");
-  await view.closed;
   assert.equal(statuses.get("background"), "background: 1 running");
   await session.prompt(`/background stop ${id}`);
+  assert.match(view.render(), /stopped[\s\S]*行39 é\nEnd of output/u);
+  view.panel.handleInput?.("q");
+  await view.closed;
   assert.equal(session.messages.length, 0);
+});
+
+test("Live output coalesces bursts, anchors to retained bytes and freezes at actual exit", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setInterval"] });
+  const session = new SessionJobs();
+  let write!: (data: Buffer) => void;
+  let finish!: (code: number) => void;
+  const complete = t.mock.fn();
+  const job = session.startJob(
+    "build",
+    undefined,
+    (_, onData) => {
+      write = onData;
+      return new Promise((resolve) => {
+        finish = resolve;
+      });
+    },
+    complete,
+  );
+  const view = mockInspector();
+  const closed = showInspector(
+    { mode: "tui", ui: view } as unknown as ExtensionContext,
+    session,
+    job,
+  );
+  const panel = view.panel();
+  assert.ok(panel);
+  const read = t.mock.method(job.tail, "text");
+  assert.match(view.render(), /running · 0s[\s\S]*No output yet/u);
+  t.mock.timers.tick(1000);
+  assert.equal(view.renders(), 1);
+  assert.match(view.render(), /running · 1s/u);
+  assert.equal(read.mock.callCount(), 1);
+
+  const block = Buffer.from(Array.from({ length: 512 }, (_, i) => `行${i} é\n`).join(""));
+  for (let i = 0; i < 512; i++) write(block);
+  assert.equal(job.tail.bytes, TAIL_BYTES);
+  assert.equal(view.renders(), 2);
+  assert.equal(read.mock.callCount(), 1);
+  assert.match(view.render(), /行511 é\nFollowing output/u);
+  panel.handleInput?.("\u001b[A");
+  assert.match(view.render(), /discarded\n行503 é[\s\S]*行510 é\nPaused/u);
+
+  write(Buffer.from("\u001b]0;hidden\u0007"));
+  assert.doesNotMatch(view.render(), /new output|hidden/u);
+  write(Buffer.from("extra\n"));
+  view.terminal.rows = 8;
+  for (const width of [1, 20, 80, 160]) {
+    const text = view.render(width);
+    if (width > 1) assert.match(text, /\n行503 é\n行504 é\nPaused · new output/u);
+  }
+  view.terminal.rows = 30;
+  assert.match(view.render(), /discarded\n行503 é[\s\S]*extra\nPaused · new output/u);
+  view.terminal.rows = 14;
+  assert.match(view.render(), /discarded\n行503 é[\s\S]*行510 é\nPaused · new output/u);
+
+  // Identical text is not evidence that the anchor is still in the ring.
+  for (let i = 0; i < 32; i++) write(block);
+  assert.match(view.render(), /Paused output discarded[\s\S]*Paused · new output/u);
+  panel.handleInput?.("\u001b[F");
+  assert.match(view.render(), /行511 é\nFollowing output/u);
+  // Reflow around a position inside a long line without moving that position.
+  view.terminal.rows = 6;
+  write(Buffer.from("0123456789ABCDEFGHIJ\n"));
+  assert.match(view.render(5), /\nABCDE\nFGHIJ\n/u);
+  panel.handleInput?.("\u001b[A");
+  assert.match(view.render(5), /\n56789\nABCDE\n/u);
+  assert.match(view.render(10), /\n0123456789\nABCDEFGHIJ\n/u);
+  assert.match(view.render(5), /\n56789\nABCDE\n/u);
+  panel.handleInput?.("\u001b[F");
+  write(Buffer.from("final "));
+  write(Buffer.from([0xe2, 0x82]));
+  finish(7);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(complete.mock.callCount(), 1);
+  assert.equal(session.runningJobs().length, 0);
+  const final = view.render();
+  assert.match(final, /exit 7 · 1s[\s\S]*final �\nEnd of output/u);
+  const renders = view.renders();
+  t.mock.timers.tick(5000);
+  assert.equal(view.renders(), renders);
+  assert.equal(view.render(), final);
+  panel.dispose?.();
+  await closed;
+  assert.equal(session.events.listenerCount("shutdown"), 0);
+});
+
+test("Only an open detail listens; session shutdown dismisses running and timed-out views", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  for (const timeout of [undefined, 0.01]) {
+    const session = new SessionJobs();
+    let write!: (data: Buffer) => void;
+    const complete = t.mock.fn();
+    const job = session.startJob(
+      "listen",
+      timeout,
+      (signal, onData) => {
+        write = onData;
+        return new Promise((resolve) => signal.addEventListener("abort", () => resolve(137)));
+      },
+      complete,
+    );
+    const view = mockInspector();
+    const closed = showInspector({ mode: "tui", ui: view } as unknown as ExtensionContext, session);
+    const panel = view.panel();
+    assert.ok(panel);
+    panel.handleInput?.("\r");
+    assert.match(view.render(), /Following output/u);
+    panel.handleInput?.("\u001b");
+    const list = view.render();
+    const renders = view.renders();
+    write(Buffer.from("updated"));
+    t.mock.timers.tick(2000);
+    assert.equal(view.renders(), renders);
+    assert.equal(view.render(), list);
+    panel.handleInput?.("\r");
+    assert.match(view.render(), /updated\nFollowing output/u);
+    if (timeout) {
+      await waitFor(() => job.result);
+      assert.match(view.render(), /timeout \(0\.01s\)/u);
+    }
+    await session.shutdown();
+    await closed;
+    assert.equal(complete.mock.callCount(), timeout ? 1 : 0);
+    assert.equal(session.events.listenerCount("change"), 0);
+    assert.equal(session.events.listenerCount("shutdown"), 0);
+    const afterClose = view.renders();
+    t.mock.timers.tick(2000);
+    assert.equal(view.renders(), afterClose);
+  }
 });
 
 test("Codemode exposes structured bash output and the interactive-only limit in print mode", async (t) => {

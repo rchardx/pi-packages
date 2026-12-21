@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { EventEmitter } from "node:events";
 import { StringDecoder } from "node:string_decoder";
 
 /** Concurrent background jobs allowed per session. */
@@ -166,6 +167,7 @@ export interface JobRecord {
   readonly startedAtMs: number;
   /** Bounded in-memory ring buffer of sanitized visible output. */
   readonly tail: TailBuffer;
+  result?: { outcome: JobOutcome | { kind: "stopped" }; durationMs: number };
 }
 
 const encoder = new TextEncoder();
@@ -192,7 +194,7 @@ export class TailBuffer {
   private hasPendingUtf8 = false;
   private start = 0;
   private size = 0;
-  private dropped = false;
+  private written = 0;
 
   constructor(capacity: number = TAIL_BYTES) {
     this.capacity = capacity;
@@ -231,8 +233,8 @@ export class TailBuffer {
   private writeBytes(src: Uint8Array): void {
     const { capacity, ring } = this;
     if (capacity <= 0 || src.length === 0) return;
+    this.written += src.length;
     if (src.length >= capacity) {
-      if (this.size + src.length > capacity) this.dropped = true;
       ring.set(src.subarray(src.length - capacity), 0);
       this.start = 0;
       this.size = capacity;
@@ -250,7 +252,6 @@ export class TailBuffer {
       const overflow = this.size + src.length - capacity;
       this.start = (this.start + overflow) % capacity;
       this.size = capacity;
-      this.dropped = true;
     }
   }
 
@@ -258,14 +259,19 @@ export class TailBuffer {
     return this.size;
   }
 
+  /** Absolute byte position in the sanitized stream, independent of ring wrap. */
+  get endOffset(): number {
+    return this.written;
+  }
+
   get truncated(): boolean {
-    return this.dropped;
+    return this.written > this.size;
   }
 
   clear(): void {
     this.start = 0;
     this.size = 0;
-    this.dropped = false;
+    this.written = 0;
     this.hasPendingUtf8 = false;
     this.decoder.end();
     this.sanitizer.reset();
@@ -284,7 +290,7 @@ export class TailBuffer {
       view = merged;
     }
     let offset = 0;
-    if (this.dropped) {
+    if (this.truncated) {
       while (offset < 3 && offset < view.length && ((view[offset] ?? 0) & 0xc0) === 0x80) {
         offset++;
       }
@@ -316,6 +322,7 @@ interface ActiveJob {
 }
 
 export class SessionJobs {
+  readonly events = new EventEmitter<{ change: [JobRecord]; shutdown: [] }>();
   // Stopping jobs still occupy a slot until Pi finishes process-tree cleanup.
   private readonly jobs = new Map<string, ActiveJob>();
   private shuttingDown = false;
@@ -330,7 +337,7 @@ export class SessionJobs {
     command: string,
     timeout: number | undefined,
     run: (signal: AbortSignal, onData: (chunk: Buffer) => void) => Promise<number>,
-    onComplete: (job: JobRecord, outcome: JobOutcome) => void,
+    onComplete: (job: JobRecord, outcome: JobOutcome, durationMs: number) => void,
   ): JobRecord {
     if (this.shuttingDown) {
       throw new Error("Background execution is unavailable because the session is shutting down.");
@@ -347,9 +354,12 @@ export class SessionJobs {
     do {
       id = `bg_${randomBytes(4).toString("hex")}`;
     } while (this.jobs.has(id));
-    const job = { id, command, startedAtMs: Date.now(), tail: new TailBuffer() };
+    const job: JobRecord = { id, command, startedAtMs: Date.now(), tail: new TailBuffer() };
     const settled = run(signal, (chunk) => {
-      if (!controller.signal.aborted) job.tail.append(chunk);
+      if (controller.signal.aborted) return;
+      const before = job.tail.endOffset;
+      job.tail.append(chunk);
+      if (job.tail.endOffset !== before) this.events.emit("change", job);
     })
       .then(
         (exitCode): JobOutcome => ({ kind: "exit", exitCode }),
@@ -361,12 +371,20 @@ export class SessionJobs {
       .then((outcome) => {
         this.jobs.delete(id);
         job.tail.flush();
-        // Explicit cancellation owns the result. Only a deadline wakes the session.
-        if (controller.signal.aborted) return;
-        onComplete(
-          job,
-          timeout !== undefined && signal.aborted ? { kind: "timeout", seconds: timeout } : outcome,
-        );
+        // The open detail sees the same settlement as the notification, plus
+        // explicit stops, which never wake the session.
+        job.result = {
+          durationMs: Date.now() - job.startedAtMs,
+          outcome: controller.signal.aborted
+            ? { kind: "stopped" }
+            : timeout !== undefined && signal.aborted
+              ? { kind: "timeout", seconds: timeout }
+              : outcome,
+        };
+        if (job.result.outcome.kind !== "stopped") {
+          onComplete(job, job.result.outcome, job.result.durationMs);
+        }
+        this.events.emit("change", job);
       });
     this.jobs.set(id, { job, controller, settled });
     return job;
@@ -382,6 +400,7 @@ export class SessionJobs {
 
   async shutdown(): Promise<void> {
     this.shuttingDown = true;
+    this.events.emit("shutdown");
     const active = Array.from(this.jobs.values());
     for (const { controller } of active) controller.abort();
     await Promise.allSettled(active.map(({ settled }) => settled));

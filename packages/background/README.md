@@ -40,10 +40,10 @@ Each background job retains the last **64KiB** of sanitized UTF-8 output in a
 fixed circular buffer (no automatic background log files are written to disk);
 notifications and cancellation results include up to the last **40 lines / 4,000
 characters** with terminal escape and control sequences stripped across UTF-8
-stream chunks and `CR`/`CRLF` progress updates normalized to newlines. When a workflow needs live server logs or full
-untruncated output, redirect `stdout`/`stderr` to a file in the shell command
-itself (for example `npm run dev > /tmp/dev.log 2>&1`) and inspect it with
-`read` or `grep`.
+stream chunks and `CR`/`CRLF` progress updates normalized to newlines. To keep
+a full log, redirect `stdout`/`stderr` to a file in the shell command itself
+(for example `npm run dev > /tmp/dev.log 2>&1`) and inspect it with `read` or
+`grep`.
 
 ## Usage
 
@@ -70,7 +70,7 @@ Background jobs · 2 running
 up/down select · enter view · escape close
 ```
 
-Use Up/Down to select a job and Enter to open its output snapshot. Esc
+Use Up/Down to select a job and Enter to follow its output. Esc
 returns to the same selection; Esc again closes the picker. The list is a
 snapshot that refreshes on return. If the selected job has exited, choose
 another job. These actions use Pi's configured selection keys.
@@ -78,21 +78,25 @@ another job. These actions use Pi's configured selection keys.
 RPC receives the job list as text. With no running jobs, `/background`
 displays `No background jobs running.`
 
-To open a snapshot directly:
+To follow a job directly:
 
 ```text
 /background tail bg_6f6bb444
 ```
 
-In the TUI, this opens a read-only **snapshot** at the end of the captured
-output. Use Up/Down or Page Up/Page Down to scroll, Home/End to jump, and Esc
-to close a directly opened snapshot (default bindings). RPC receives a text
-notification instead.
-The snapshot shows the command preview, running state and elapsed time at
-capture, and marks when earlier output was discarded from the 64 KiB buffer.
-Only captured stdout and stderr are visible; buffered or redirected output
-may be absent. Reopen to refresh. Closing never stops the job, and completion
-notifications are unchanged even if the job exits while the snapshot is open.
+In the TUI, either path opens the same live view of captured stdout and stderr.
+Only the open detail refreshes as output arrives and elapsed time changes.
+Buffered or redirected output may be absent.
+
+- Scroll up to pause. Use Up/Down or Page Up/Page Down to scroll and Home to
+  jump to the oldest retained output. **End resumes following.** While paused,
+  the view flags new output and warns if the 64 KiB buffer discarded your place.
+- If the job exits, times out or is stopped, the view keeps the final status,
+  duration and captured output until you leave. Finished jobs are not archived.
+- Esc closes a directly opened view. Closing never stops the job. Viewing does
+  not change completion notifications or cause a manual stop to wake the model.
+
+RPC receives a one-time text snapshot of the running job instead.
 
 To stop a running job from the prompt or from the model:
 

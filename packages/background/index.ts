@@ -108,7 +108,7 @@ function completeBackgroundArgs(
   if (jobId === undefined) {
     const items = [
       { label: "stop", description: "Stop a running background job" },
-      { label: "tail", description: "View a background output snapshot" },
+      { label: "tail", description: "Follow a background job's output" },
     ]
       .filter(({ label }) => label.startsWith(subcommand ?? ""))
       .map(({ label, description }) => ({
@@ -247,7 +247,7 @@ export default function background(pi: ExtensionAPI) {
   pi.registerMessageRenderer<NotificationDetails>(NOTIFICATION_TYPE, renderNotification);
 
   pi.registerCommand("background", {
-    description: "Show running background jobs, tail <id> for a snapshot, or stop <id>",
+    description: "Show running background jobs, tail <id> to follow output, or stop <id>",
     getArgumentCompletions: (prefix) => completeBackgroundArgs(prefix, session.runningJobs()),
     handler: async (args, ctx) => {
       const trimmed = args.trim();
@@ -342,13 +342,13 @@ export default function background(pi: ExtensionAPI) {
         command,
         timeout,
         backgroundRunner(toolCallId, command, bashOptions, ctx),
-        (finished, outcome) => {
+        (finished, outcome, durationMs) => {
           updateStatus();
           pending.push({
             type: "custom_message",
             customType: NOTIFICATION_TYPE,
             display: true,
-            ...buildNotification(finished, outcome, Date.now() - finished.startedAtMs),
+            ...buildNotification(finished, outcome, durationMs),
           });
           wakeIdleSession();
         },
