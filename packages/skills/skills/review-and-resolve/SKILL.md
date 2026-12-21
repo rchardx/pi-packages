@@ -1,62 +1,71 @@
 ---
 name: review-and-resolve
-description: Drive a pull or merge request (PR/MR) to merge-ready quality through fresh independent blind reviewer subagents—eliminating root causes through simplification, keeping test suites coherent, dismissing false positives or speculative defenses with source evidence, escalating genuine trade-offs, and updating the PR until no verified defects remain.
+description: Review a pull or merge request for merge blockers only. Run independent blind reviews, verify blockers against source, and simplify the design to resolve their root causes until no verified blockers remain.
 disable-model-invocation: true
 ---
 
 # Review and Resolve
 
-Drive a pull or merge request (PR/MR, referred to as PR below) to merge-ready
-quality through fresh, independent blind `subagent` reviews and root-cause
-resolution. Runs closed-loop by default with authority to validate, modify
-code, and update the PR; run a single read-only review and triage pass only
-when asked not to change code or the PR. Require a clean working tree
-(`git status --porcelain` empty) checked out on the target PR before
-starting—if dirty, stop immediately and ask the user to commit or stash first.
+Drive a pull or merge request (PR below) to merge readiness. By default,
+validate changes, modify code, and update the PR. If asked not to change code
+or the PR, run one read-only review and triage pass instead.
 
 ## Principles
 
-- **Fresh blind review every round:** Every review pass—initial and post-fix
-  alike—launches a new read-only reviewer `subagent` (using the `reviewer` role
-  when configured) with objective context only: PR goal, current full diff
-  against its base, applicable project rules, and the root-cause simplification
-  and test-coherence standards below. Withhold prior findings, fix summaries,
-  rebuttals, round history, and your own rationale, and ask the reviewer to
-  judge the live code and contracts directly rather than anchoring on PR
-  threads or commit history. Each reviewer answers anew whether the current PR
-  is merge-ready, returning either concrete impact-ordered findings
-  (`file:line`, trigger, broken contract or concrete maintenance hazard—no
-  stylistic nits or speculative preferences) or `CLEAR`. Wait for completion
-  (`subagent_wait`) without concurrent edits or mutating commands; on stall or
-  failure, cancel (`subagent_cancel`) and retry once, halting on repeated
-  failure rather than assuming `CLEAR`.
-- **Think globally, simplify at the root:** Evaluate both findings and fixes
-  across the affected design—ownership boundaries, data flow, state invariants,
-  and neighboring paths—while keeping changes deliberately scoped to the PR's
-  problem rather than unrelated churn. Synthesize verified findings by shared
-  root cause instead of patching item-by-item, and freely replace or delete an
-  earlier round's fix when a cleaner design supersedes it. Eliminate defects by
-  removing the redundant state, cache, indirection, fallback, or split
-  authority that makes failure possible rather than layering local guards or
-  special-case branches. Optimize for long-term maintainability and cognitive
-  clarity over minimal diff size, and trust documented internal contracts
-  instead of adding speculative defenses—never cutting real correctness,
-  concurrency, cancellation, resource, or external-boundary guarantees.
-- **Keep test suites coherent:** Treat tests as an executable specification of
-  current contracts and invariants, not an append-only history of past fixes.
-  Refactor, consolidate, update, or prune affected suites as a whole, adding
-  cases only for genuine behavioral gaps and avoiding mechanical
-  one-test-per-finding additions or re-testing host and dependency guarantees.
-- **Source-backed triage and honest convergence:** You hold cross-round memory
-  and design accountability; verify every reviewer claim against live source
-  rather than treating findings as orders. In read-only mode, report verified
-  issues and brief notes on dismissed false positives, then stop. Otherwise,
-  whenever code changes, pass relevant checks, update the PR, and run a fresh
-  full blind review on the updated state. Escalate genuine design trade-offs,
-  ambiguous requirements, or recurring contested calls via `ask`. Converge once
-  no verified defects remain—either a fresh blind review of the current PR
-  returns `CLEAR`, or any remaining findings are conclusively disproved by
-  `file:line` and contract evidence (never add defensive clutter just to
-  appease a repeated false positive, and distinguish rebuttal-closed
-  convergence from reviewer `CLEAR`)—then pass full validation gates and
-  summarize root-cause changes, dismissed findings, and residual risks.
+### Review for blockers, not improvements
+
+The reviewer asks of each finding: **Would I block this PR on this issue
+alone?** Report only defects that meet that bar. Give `file:line`, a concrete
+trigger, the contract or mandatory requirement violated, and the resulting
+impact. Order blockers by impact. Omit cleanup, refactoring opportunities,
+speculative risks, and optional hardening. If none qualify, return `CLEAR`
+without suggestions.
+
+### Resolve by simplifying the design
+
+As the main agent, group verified blockers by root cause. Trace ownership,
+data flow, and invariants across affected paths. Prefer making invalid states
+impossible by removing redundant state, split authority, or indirection over
+adding guards, fallbacks, or special cases. Trust documented internal contracts;
+validate at actual trust boundaries. Preserve correctness under concurrency
+and cancellation, and respect resource limits.
+
+Choose the simplest design that makes the required behavior clear over time,
+not necessarily the smallest diff. Replace earlier fixes when warranted, but
+avoid unrelated refactoring and abstractions for hypothetical needs.
+
+### Treat tests as executable specifications
+
+Would you write this case if designing the suite from scratch for today's
+contract? Organize tests around observable behavior and invariants, not
+implementation details or bug history. Review the affected suite as a whole:
+reuse, rewrite, consolidate, or remove cases so each specifies something
+distinct. Add a regression case only for a real coverage gap, never merely
+because a finding was reported. Do not retest host or dependency guarantees.
+
+## Workflow
+
+1. **Verify prerequisites.** Require the target PR checked out and a clean tree
+   (`git status --porcelain` empty). If dirty, stop and ask the user to
+   commit or stash first.
+2. **Run a fresh blind review.** Each round, launch a new read-only `subagent`
+   (`reviewer` role when configured). Give it only the PR goal, current full
+   diff against the base, applicable project rules, and the blocker standard
+   above. Withhold round history, prior findings, fixes, rebuttals, and your
+   rationale. Ask it to judge live source and contracts, not PR threads or
+   commit history. Wait with `subagent_wait` without edits or mutating commands.
+   On stall or failure, cancel with `subagent_cancel` and retry once; stop on
+   repeated failure.
+3. **Triage independently.** Verify both the defect and its blocking impact
+   against live source and contracts. Dismiss false positives with `file:line`
+   evidence. Drop valid but nonblocking observations without fixes, follow-up
+   suggestions, or another review. Use `ask` for genuine trade-offs, ambiguous
+   requirements, or recurring disputes. In read-only mode, report verified
+   blockers and briefly explain dismissed false positives, then stop.
+4. **Resolve and repeat.** Fix verified blockers using the design and test
+   principles above. After any changes, pass relevant checks, update the PR,
+   and return to step 2 for a full review of the new state.
+5. **Finish** when the current PR has no verified blockers and all findings
+   are accounted for. Pass full validation gates and summarize root-cause
+   changes, dismissed false positives, and residual risks. Distinguish a
+   reviewer `CLEAR` from closure by main-agent triage.
