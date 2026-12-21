@@ -753,6 +753,19 @@ describe("compact tool rows", () => {
     }
   });
 
+  test("retains nested parents as more workspace context fits", () => {
+    for (const parent of ["foo", "bar"]) {
+      const file = `${parent}/index.ts`;
+      const path = `packages/ui/src/${file}`;
+      const tool = card("read", { path });
+      for (let budget = file.length; budget <= path.length; budget++) {
+        const row = compact(tool, visibleWidth("• read ") + budget);
+        assert.ok(row.endsWith(file), row);
+        if (budget >= `ui/…/${file}`.length) assert.ok(row.includes("ui/"), row);
+      }
+    }
+  });
+
   test("budgets typed paths separately from patterns, options, counts and outcomes", () => {
     const path = "C:\\work\\packages\\swarm\\src\\render.ts";
     for (const [name, args, title, suffix] of [
@@ -1009,6 +1022,15 @@ describe("compact tool rows", () => {
       assert.match(compact(read, width), /^ ✗ read .*render\.ts:12-32 · Error: missing file/u);
     }
     assert.match(compact(read, 100), /0\.2s · ctrl\+g to expand$/u);
+
+    read.updateResult({
+      content: [text(`ENOENT: no such file or directory, ${"detail ".repeat(24)}`)],
+      isError: true,
+      durationMs: 200,
+    });
+    for (let width = 46; width <= 100; width++) {
+      assert.match(compact(read, width), /^ ✗ read .*render\.ts:12-32 · Error: ENOENT/u);
+    }
 
     // Long single-line and multi-line diagnostics clip before trailing line badges, duration, and expand hint.
     const longDiagnostic = card(

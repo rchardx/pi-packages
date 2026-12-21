@@ -17,19 +17,18 @@ export function pathLabel(path: string) {
       return `…${sliceByColumn(name, basenameWidth - tail, tail, true)}`;
     }
 
-    // Prefer the workspace name even when several packages share the same source tree.
+    // Keep the nearest meaningful parent when adding workspace context.
     const workspace = parts.lastIndexOf("packages");
     const parent = parts.findLastIndex((part) => part !== "src" && part !== "packages");
     let result = name;
-    for (const index of [workspace >= 0 ? workspace + 1 : -1, parent]) {
+    const outer = workspace >= 0 && workspace + 1 < parent ? workspace + 1 : -1;
+    for (const index of [parent, outer]) {
       const part = parts[index];
       if (!part || index === 0) continue;
       const full = [...parts.slice(index), name].join(separator);
-      const short = `${part}${separator}${gap}${name}`;
+      const short = `${part}${separator}${gap}${result}`;
       if (visibleWidth(full) <= columns) result = full;
       else if (index < parts.length - 1 && visibleWidth(short) <= columns) result = short;
-      else continue;
-      break;
     }
 
     const first = parts[0];

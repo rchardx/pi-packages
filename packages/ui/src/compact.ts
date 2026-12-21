@@ -211,9 +211,13 @@ function compactLine(
   const targetFloor = Math.min(targetWidth, call?.target || path ? 10 : 14);
   return (width) => {
     const available = width - visibleWidth(prefix) - (summary ? visibleWidth(sep) : 0);
-    const filenameFloor =
-      filenameWidth + Math.min(summaryWidth, 16) <= available ? filenameWidth : 0;
     const pathFits = location && available >= filenameWidth + summaryWidth;
+    const pathBudget = available - (pathFits ? summaryWidth : Math.min(summaryWidth, 16));
+    let filenameFloor = 0;
+    if (location && pathBudget >= filenameWidth) {
+      filenameFloor = filenameWidth;
+      if (pathBudget >= filenameWidth + suffixWidth) filenameFloor += suffixWidth;
+    }
     // Only spend space left by the best fitting path, range and outcome on metadata.
     const primaryWidth =
       meta.length && pathFits
