@@ -26,7 +26,9 @@ rows:
   `outputPad` horizontal margin. Non-error collapsed rows omit trailing
   expand-keybinding text. Failed rows keep a short diagnostic and the configured
   `app.tools.expand` shortcut when space permits. Narrow rows prioritize the
-  target and outcome over previews, secondary counts, and duration.
+  target and outcome over previews, secondary counts, and duration. Failed file
+  rows reserve space for the path, range or count, and a short diagnostic
+  before adding the shortcut or duration.
   File and directory arguments keep their full path when it fits. Narrower
   rows favor the filename and distinguishing parents, such as
   `subagents/…/render.ts` for `packages/subagents/src/render.ts`. If the

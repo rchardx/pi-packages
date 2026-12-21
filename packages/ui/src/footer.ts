@@ -306,8 +306,9 @@ function renderLocationRow(
     const full = session ? `${location} • ${session}` : location;
     const prefix = [full, location, cwd].find((text) => visibleWidth(text) <= remaining);
     if (prefix) segments.unshift(theme.fg("dim", prefix));
-    else if (remaining > visibleWidth(ellipsis) || !segments.length) {
-      segments.unshift(theme.fg("dim", pathLabel(cwd).fit(remaining)));
+    else {
+      const directory = pathLabel(cwd).fit(remaining);
+      if (directory !== "…" || !segments.length) segments.unshift(theme.fg("dim", directory));
     }
   }
   return segments.join(separator);

@@ -211,25 +211,22 @@ function compactLine(
   const targetFloor = Math.min(targetWidth, call?.target || path ? 10 : 14);
   return (width) => {
     const available = width - visibleWidth(prefix) - (summary ? visibleWidth(sep) : 0);
-    const pathFits = location && available >= filenameWidth + summaryWidth;
-    const pathBudget = available - (pathFits ? summaryWidth : Math.min(summaryWidth, 16));
-    let filenameFloor = 0;
-    if (location && pathBudget >= filenameWidth) {
-      filenameFloor = filenameWidth;
-      if (pathBudget >= filenameWidth + suffixWidth) filenameFloor += suffixWidth;
-    }
-    // Only spend space left by the best fitting path, range and outcome on metadata.
-    const primaryWidth =
-      meta.length && pathFits
-        ? visibleWidth(fitTarget(available - summaryWidth)) + summaryWidth
-        : targetWidth + summaryWidth;
+    const diagnostic = Math.min(summaryWidth, 16);
+    const pathFits = location && available >= filenameWidth + suffixWidth + summaryWidth;
+    const reserved = pathFits ? summaryWidth : diagnostic;
+    const pathBudget = available - reserved;
+    const pathFloor =
+      location && pathBudget >= filenameWidth ? visibleWidth(fitTarget(pathBudget)) : 0;
+    // Only spend space left by the fitted path, range and diagnostic on metadata.
+    const primaryWidth = location ? pathFloor + reserved : targetWidth + summaryWidth;
     // Keep room for a recognizable target and diagnostic before secondary badges and time.
     let tail = "";
     for (const part of meta) {
+      if (location && !pathFloor) break;
       const candidate = sep + part + tail;
       const hint = outcome.status === "error" && !tail;
-      const targetMin = Math.max(filenameFloor, hint ? targetFloor : Math.min(targetWidth, 14));
-      const summaryMin = Math.min(summaryWidth, hint && !filenameFloor ? 12 : 16);
+      const targetMin = hint ? targetFloor : Math.min(targetWidth, 14);
+      const summaryMin = hint ? Math.min(summaryWidth, 12) : diagnostic;
       const minimum = primaryWidth <= available ? primaryWidth : targetMin + summaryMin;
       if (available - visibleWidth(candidate) < minimum) break;
       tail = candidate;
@@ -242,10 +239,9 @@ function compactLine(
         : clip(prefix + target + suffix, width);
     }
     if (!summary) return prefix + clipCall(middle) + tail;
-    const callCols = pathFits
-      ? middle - summaryWidth
+    const callCols = pathFloor
+      ? Math.max(pathFloor, middle - summaryWidth)
       : Math.max(
-          filenameFloor,
           tail ? targetFloor : 0,
           middle - summaryWidth,
           Math.min(targetWidth, Math.floor(middle * 0.4)),

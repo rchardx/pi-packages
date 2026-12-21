@@ -191,6 +191,13 @@ test("renderStatuslineRows budgets whole location, status and usage fields on re
     "claude-opus-4-6 • high (anthropic) · 9.9%/1.0M (auto) · $0.809",
   ]);
   assert.equal(rows(statuses.length)[0], statuses);
+  const shortCwd = baseState({
+    cwd: "/repo/packages/ui",
+    extensionStatuses: new Map([["job", "active"]]),
+  });
+  for (const width of [11, 12]) {
+    assert.equal(renderStatuslineRows(shortCwd, width, plainTheme)[0], "ui · active");
+  }
   assert.equal(rows(54)[0], "swarm: 1 working, 1 waiting · subagents: 2 running");
   assert.deepEqual(rows(45), [
     "swarm: 1 working, 1 waiting · subagents: 2...",
@@ -864,11 +871,11 @@ describe("compact tool rows", () => {
     for (let width = 52; width <= 64; width++) {
       assert.match(
         compact(wideError, width),
-        /^ ✗ read .* · Error: query.* · ctrl\+g to expand$/u,
+        /^ ✗ read …大+ · Error: query failed$/u,
         `width=${width}`,
       );
     }
-    assert.match(compact(wideError, 64), /Error: query failed · 2\.3s · ctrl\+g to expand$/u);
+    assert.match(compact(wideError, 240), /Error: query failed · 2\.3s · ctrl\+g to expand$/u);
 
     const path = `~/${"p".repeat(100)}/file.ts`;
     const pattern = `${"x".repeat(90)}END`;
@@ -1038,7 +1045,22 @@ describe("compact tool rows", () => {
       assert.match(compact(read, width), /^ ✗ read .*render\.ts:12-32 · Error: ENOENT/u);
     }
 
-    // Long single-line and multi-line diagnostics clip before trailing line badges, duration, and expand hint.
+    assert.match(compact(read, 80), /subagents\/src\/render\.ts:12-32 · Error: ENOENT/u);
+    const longName = card("read", {
+      path: "packages/subagents/src/authentication-controller.ts",
+      offset: 12,
+      limit: 21,
+    });
+    longName.updateResult({
+      content: [text("ENOENT: no such file or directory")],
+      isError: true,
+      durationMs: 200,
+    });
+    for (const width of [45, 46]) {
+      assert.match(compact(longName, width), /^✗ read ….*troller\.ts · Error: ENOENT: no/u);
+    }
+
+    // Preserve the path and short diagnostic before adding optional metadata.
     const longDiagnostic = card(
       "edit",
       { path: "packages/ui/src/tools.ts", edits: [{ oldText: "a", newText: "b" }] },
@@ -1057,9 +1079,10 @@ describe("compact tool rows", () => {
     for (const width of [80, 100, 120, 140]) {
       const rendered = compact(longDiagnostic, width);
       assert.ok(rendered.length <= width, `width=${width}`);
+      assert.equal(rendered.includes("+1 line"), width >= 100);
       assert.match(
         rendered,
-        /^ ✗ edit .*tools\.ts · Error: Could not .* · \+1 line · 1\.2s · ctrl\+g to expand$/u,
+        /^ ✗ edit packages\/ui\/src\/tools\.ts · Error: Could not .* · 1\.2s · ctrl\+g to expand$/u,
         `width=${width}`,
       );
     }
