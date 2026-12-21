@@ -228,13 +228,16 @@ test("bash_cancel merges the stop request with its own outcome and expands the c
     assert.equal(assertCompactRow(partial(80), 80), `${pad}… bash_cancel ${jobId} · stopping…`);
     const details = { jobId, command, tail };
     const collapsed = render(context, details);
+    const primary = `- bash_cancel ${jobId} · cancelled`;
+    const exact = primary.length + 2 * context.outputPad;
+    assert.equal(assertCompactRow(collapsed(exact), exact), pad + primary);
     const wide = `${pad}- bash_cancel ${jobId} · cancelled · npm test 测试 e\u0301 ⏎ second · 0.2s`;
     for (const width of [100, 1, 18, 40, 100]) {
       const lines = collapsed(width);
       const row = assertCompactRow(lines, width);
       assert.ok(!lines.join("").includes(ESC + "]"));
       if (width === 100) assert.equal(row, wide);
-      if (width === 40) assert.match(row, /cancelled/u);
+      if (width === 40) assert.ok(row.includes(`${jobId} · cancelled`));
     }
     const open = { ...context, expanded: true };
     const lines = render(open, details)(100);
@@ -290,11 +293,13 @@ test("standalone completion rows retain the job lifetime, actual outcome and exp
     assert.ok(collapsed);
     const ok = status === "exit 0";
     const expected = ` ${ok ? "✓" : "✗"} background ${jobId} · ${status} · npm test 测试 e\u0301 ⏎ second · 1m 12s${ok ? "" : " · ctrl+o to expand"}`;
-    for (const width of [120, 2, 16, 36, 80, 120]) {
+    for (const width of [120, 2, 16, 36, 40, 60, 80, 120]) {
       const lines = collapsed.render(width);
       const row = assertCompactRow(lines, width);
       assert.ok(!lines.join("").includes(ESC + "]"));
       if (width === 120) assert.equal(row, expected);
+      if (width === 40 || width === 60)
+        assert.ok(row.includes(`${jobId} · ${details.outcome === "error" ? "error" : status}`));
     }
     const lines = render(details, true)?.render(120) ?? [];
     assertCardLines(lines, 120);

@@ -132,11 +132,18 @@ export function renderStartResult(
   return new Text(theme.fg("dim", parts.join(" · ")), 0, 0);
 }
 
-function jobSummary(status: string, details: CancelDetails, expanded: boolean, theme: Theme) {
+function jobSummary(
+  status: string,
+  details: CancelDetails,
+  expanded: boolean,
+  theme: Theme,
+  diagnostic = "",
+) {
   const command = sanitizeDisplay(details.command);
   const tail = expanded ? sanitizeDisplay(details.tail).trim() : "";
   return {
-    summary: command ? `${status} · ${theme.fg("muted", command)}` : status,
+    summary: status,
+    summaryDetail: diagnostic + (command ? ` · ${theme.fg("muted", command)}` : ""),
     ...(tail ? { body: new Text(theme.fg("toolOutput", tail), 0, 0) } : {}),
   };
 }
@@ -188,7 +195,6 @@ export const renderNotification: MessageRenderer<NotificationDetails> = (
   }
 
   const error = typeof details.error === "string" ? sanitizeDisplay(details.error).trim() : "";
-  if (error) status += `: ${error}`;
   const ok = outcome === "completed";
   return compactMessage(
     {
@@ -196,7 +202,13 @@ export const renderNotification: MessageRenderer<NotificationDetails> = (
       target: theme.fg("accent", sanitizeDisplay(details.jobId)),
       status: ok ? "success" : "error",
       durationMs,
-      ...jobSummary(theme.fg(ok ? "muted" : "error", status), details, options.expanded, theme),
+      ...jobSummary(
+        theme.fg(ok ? "muted" : "error", status),
+        details,
+        options.expanded,
+        theme,
+        error ? theme.fg("error", `: ${error}`) : "",
+      ),
     },
     options,
     theme,
