@@ -32,6 +32,7 @@
     ]
   },
   "dependencies": {
-    "@rchardx/pi-subagents": "0.1.0"
+    "@rchardx/pi-subagents": "0.1.0",
+    "@rchardx/pi-ui": "0.1.0"
   }
 }
