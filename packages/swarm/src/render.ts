@@ -1,29 +1,19 @@
 import {
-  type AgentToolResult,
   getMarkdownTheme,
   type MessageRenderer,
   type Theme,
-  type ToolDefinition,
-  type ToolRenderResultOptions,
 } from "@earendil-works/pi-coding-agent";
-import { Box, Container, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
+import { Container, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
+import { formatDuration, sanitizeDisplayText } from "@rchardx/pi-subagents/protocol";
+import { compactMessage, compactTool } from "@rchardx/pi-ui/compact";
 import {
-  durationPart,
-  errorText,
-  formatDuration,
-  joinMetadata,
-  oneLineText,
-  sanitizeDisplayText,
-  singleLine,
-} from "@rchardx/pi-subagents/protocol";
-import type { BoardUpdateDetails, SwarmInput, SwarmOutput } from "./protocol.ts";
-
-export { formatDuration };
-
-type RenderContext = Pick<
-  Parameters<NonNullable<ToolDefinition["renderResult"]>>[3],
-  "durationMs" | "isError" | "keyHint"
->;
+  type BoardPost,
+  type BoardUpdateDetails,
+  normalizeTargetName,
+  type SwarmInput,
+  type SwarmOutput,
+  type WorkerSnapshot,
+} from "./protocol.ts";
 
 export function formatStatusBarText(
   counts: {
@@ -39,140 +29,140 @@ export function formatStatusBarText(
   return active ? "swarm: idle" : undefined;
 }
 
-export function renderSwarmCall(args: Partial<SwarmInput> | undefined, theme: Theme) {
-  const action = typeof args?.action === "string" ? singleLine(args.action, 16) : "";
-  const target =
-    args?.action === "post" && Array.isArray(args.to)
-      ? args.to
-          .filter((item): item is string => typeof item === "string")
-          .map((item) => `@${singleLine(item.replace(/^@+/u, ""), 24)}`)
-          .join(", ")
-      : typeof args?.name === "string"
-        ? singleLine(args.name, 32)
-        : "";
-  const roleTag =
-    args?.action === "add" && typeof args.role === "string" && args.role.trim()
-      ? theme.fg("dim", ` (${singleLine(args.role, 24)})`)
-      : "";
-  const previewSource =
-    args?.action === "add" ? args.brief : args?.action === "post" ? args.message : undefined;
-  const preview = typeof previewSource === "string" ? singleLine(previewSource, 80) : "";
-  const head =
-    theme.fg("toolTitle", theme.bold("swarm")) +
-    (action ? ` ${theme.fg("accent", action)}` : "") +
-    (target ? ` ${theme.fg("toolTitle", theme.bold(target))}` : "") +
-    roleTag;
-  return oneLineText(head + (preview ? `  ${theme.fg("muted", preview)}` : ""), theme);
+function count(n: number, unit: string): string {
+  return `${n} ${unit}${n === 1 ? "" : "s"}`;
 }
 
-export function renderSwarmResult(
-  result: AgentToolResult<SwarmOutput>,
-  { expanded }: ToolRenderResultOptions,
+function addresses(names: string[]): string {
+  return names.map((name) => `@${normalizeTargetName(sanitizeDisplayText(name))}`).join(", ");
+}
+
+function postHeading(post: BoardPost): string {
+  return sanitizeDisplayText(`#${post.id} [${post.from} → ${addresses(post.to)}]`);
+}
+
+function boardBody(
+  workers: BoardUpdateDetails["workers"] | WorkerSnapshot[],
+  posts: BoardPost[],
   theme: Theme,
-  context: RenderContext,
 ) {
-  if (context.isError) return errorText(result, theme);
-  const details = result.details;
-  const view = new Container();
-
-  if (details.action === "status") {
-    const workers = details.workers ?? [];
-    const posts = details.posts ?? [];
-    if (workers.length === 0 && posts.length === 0) {
-      return new Text(theme.fg("dim", "No swarm workers active"), 0, 0);
-    }
-    const headerLine = joinMetadata(
-      [
-        `${workers.length} worker${workers.length === 1 ? "" : "s"}`,
-        `${posts.length} recent post${posts.length === 1 ? "" : "s"}`,
-        ...durationPart(context.durationMs),
-      ],
-      theme,
-      context.keyHint("app.tools.expand", expanded ? "to collapse" : "to expand"),
-    );
-    view.addChild(new Text(headerLine, 0, 0));
-    if (expanded) {
-      if (workers.length > 0) {
-        view.addChild(new Spacer(1));
-        for (const worker of workers) {
-          const parts = [
-            `- ${worker.name}`,
-            ...(worker.role ? [worker.role] : []),
-            worker.state,
-            formatDuration(worker.elapsedMs),
-            worker.briefSummary,
-          ];
-          view.addChild(new Text(theme.fg("muted", sanitizeDisplayText(parts.join(" · "))), 0, 0));
-        }
-      }
-      if (posts.length > 0) {
-        view.addChild(new Spacer(1));
-        for (const post of posts) {
-          const line = `#${post.id} [${post.from} -> ${post.to.map((t) => `@${t}`).join(", ")}] ${singleLine(post.message, 96)}`;
-          view.addChild(new Text(theme.fg("muted", sanitizeDisplayText(line)), 0, 0));
-        }
-      }
-    }
-    return view;
+  const body = new Container();
+  for (const worker of workers) {
+    const parts = [`@${worker.name}`, worker.role, worker.state];
+    if ("elapsedMs" in worker) parts.push(formatDuration(worker.elapsedMs), worker.briefSummary);
+    const line = sanitizeDisplayText(parts.filter(Boolean).join(" · "));
+    body.addChild(new Text(theme.fg("muted", line), 0, 0));
   }
-
-  const summary =
-    details.action === "add"
-      ? `Started @${details.name ?? "worker"}${details.role ? ` (${details.role})` : ""} · #${details.postId ?? 1}`
-      : details.action === "kill"
-        ? details.killed && details.killed.length > 0
-          ? `Killed ${details.killed.map((n) => `@${n}`).join(", ")}`
-          : "No active workers to kill"
-        : `Posted #${details.postId ?? 1} to ${(details.to ?? []).map((n) => `@${n}`).join(", ")}`;
-  const body = details.body ? sanitizeDisplayText(details.body).trim() : "";
-  const headerLine = joinMetadata(
-    [sanitizeDisplayText(summary), ...durationPart(context.durationMs)],
-    theme,
-    body ? context.keyHint("app.tools.expand", expanded ? "to collapse" : "to expand") : undefined,
-  );
-  view.addChild(new Text(headerLine, 0, 0));
-  if (expanded && body) {
-    view.addChild(new Spacer(1));
-    view.addChild(new Markdown(body, 0, 0, getMarkdownTheme()));
+  for (const [index, post] of posts.entries()) {
+    if (workers.length || index) body.addChild(new Spacer(1));
+    const header = postHeading(post);
+    const title =
+      post.kind === "notice" ? theme.fg("warning", `! ${header}`) : theme.fg("accent", header);
+    body.addChild(new Text(title, 0, 0));
+    // Each post owns its Markdown scope, even if a worker left a fence open.
+    body.addChild(new Markdown(sanitizeDisplayText(post.message), 0, 0, getMarkdownTheme()));
   }
-  return view;
+  return body;
 }
+
+type CallArgs = Partial<SwarmInput> | undefined;
+
+function describeCall(args: CallArgs, theme: Theme) {
+  const action = args?.action;
+  const targets =
+    action === "post" && Array.isArray(args?.to)
+      ? args.to.filter((name) => typeof name === "string")
+      : typeof args?.name === "string"
+        ? [args.name]
+        : [];
+  const role = action === "add" && typeof args?.role === "string" ? args.role : "";
+  const body = action === "add" ? args?.brief : action === "post" ? args?.message : undefined;
+  return {
+    label: typeof action === "string" && action ? `swarm ${sanitizeDisplayText(action)}` : "swarm",
+    target:
+      (targets.length ? theme.fg("accent", addresses(targets)) : "") +
+      (role ? theme.fg("dim", ` (${sanitizeDisplayText(role)})`) : ""),
+    preview: typeof body === "string" && body ? theme.fg("muted", sanitizeDisplayText(body)) : "",
+  };
+}
+
+export const swarmRenderer = compactTool<CallArgs, SwarmOutput | undefined>({
+  call: describeCall,
+  expandedCall(args, theme, context, icon) {
+    const { label, target, preview } = describeCall(args, theme);
+    // On success the result supplies the accepted brief or message as Markdown.
+    const title = [icon, theme.fg("toolTitle", theme.bold(label)), target];
+    if (context.isPartial || context.isError) title.push(preview);
+    return new Text(title.filter(Boolean).join(" "), 0, 0);
+  },
+  result({ details, content }, { args, expanded, isError, isPartial }, theme) {
+    if (isError || isPartial || !details?.action) {
+      const text = content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n");
+      const diagnostic = sanitizeDisplayText(text).trim();
+      return {
+        summary: isError
+          ? theme.fg("error", diagnostic || "Failed")
+          : diagnostic || (isPartial ? "Working" : "No output"),
+      };
+    }
+    if (details.action === "status") {
+      const { workers = [], posts = [] } = details;
+      const latest = posts.at(-1);
+      if (!workers.length && !latest) return { summary: "No swarm workers active" };
+      const summary = `${count(workers.length, "worker")} · ${count(posts.length, "recent post")}`;
+      if (expanded) return { summary, body: boardBody(workers, posts, theme) };
+      const preview = latest ? sanitizeDisplayText(` · ${latest.from}: ${latest.message}`) : "";
+      return { summary: summary + preview };
+    }
+    if (details.action === "kill") {
+      return {
+        summary: details.killed?.length
+          ? `Killed ${addresses(details.killed)}`
+          : "No active workers to kill",
+      };
+    }
+    const id = details.postId === undefined ? "" : sanitizeDisplayText(` #${details.postId}`);
+    let summary: string;
+    if (details.action === "add") {
+      const name = details.name && !args?.name ? ` ${addresses([details.name])}` : "";
+      const role =
+        details.role && details.role !== args?.role
+          ? ` (${sanitizeDisplayText(details.role)})`
+          : "";
+      summary = `Started${name}${role}${id}`;
+    } else {
+      const broadcast = args?.to?.some((name) => normalizeTargetName(name) === "all");
+      const recipients =
+        details.to?.length && (!args?.to?.length || broadcast)
+          ? ` to ${addresses(details.to)}`
+          : "";
+      summary = `Posted${id}${recipients}`;
+    }
+    return expanded && details.body
+      ? { summary, body: new Markdown(sanitizeDisplayText(details.body), 0, 0, getMarkdownTheme()) }
+      : { summary };
+  },
+});
 
 export const renderBoardNotification: MessageRenderer<BoardUpdateDetails> = (
   message,
   options,
   theme,
 ) => {
-  const posts = message.details?.posts;
-  const latest = posts?.at(-1);
-  if (!posts || !latest) return undefined;
-
-  const hasNotice = posts.some((post) => post.kind === "notice");
-  const icon = hasNotice ? theme.fg("warning", "!") : theme.fg("success", "●");
-  const countLabel =
-    posts.length === 1
-      ? `#${latest.id} ${latest.from} -> ${latest.to.map((t) => `@${t}`).join(", ")}`
-      : `${posts.length} board posts`;
-  const sep = theme.fg("dim", " · ");
-  const preview = singleLine(latest.message, 72);
-  const headline =
-    `${icon} ${theme.fg("customMessageText", theme.bold("swarm board"))}` +
-    `${sep}${theme.fg("muted", sanitizeDisplayText(countLabel))}` +
-    (preview ? `${sep}${theme.fg("muted", preview)}` : "");
-
-  const box = new Box(options.outputPad, 1, (text) => theme.bg("customMessageBg", text));
-  box.addChild(options.expanded ? new Text(headline, 0, 0) : oneLineText(headline, theme));
-  if (options.expanded) {
-    for (const post of posts) {
-      const targets = post.to.map((name) => `@${singleLine(name, 32)}`).join(", ");
-      const header = `#${post.id} [${singleLine(post.from, 32)} -> ${targets}]`;
-      const body = sanitizeDisplayText(post.message).trim();
-      box.addChild(new Spacer(1));
-      box.addChild(new Text(theme.fg("accent", sanitizeDisplayText(header)), 0, 0));
-      if (body) {
-        box.addChild(new Markdown(body, 0, 0, getMarkdownTheme()));
-      }
-    }
-  }
-  return box;
+  const { posts = [], workers = [] } = message.details ?? {};
+  const latest = posts.at(-1);
+  if (!latest) return undefined;
+  return compactMessage(
+    {
+      label: "swarm board",
+      status: posts.some((post) => post.kind === "notice") ? "warning" : "message",
+      target: count(posts.length, "post"),
+      summary: options.expanded
+        ? ""
+        : `${postHeading(latest)} ${sanitizeDisplayText(latest.message)}`,
+      ...(options.expanded ? { body: boardBody(workers, posts, theme) } : {}),
+    },
+    options,
+    theme,
+  );
 };

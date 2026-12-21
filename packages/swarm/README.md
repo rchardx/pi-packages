@@ -35,8 +35,14 @@ states (`starting`, `working`, `waiting`).
 
 Continue chatting or steering the coordinator directly in Pi's main editor on
 follow-up turns without repeating `/swarm`. Enter `/swarm` with no arguments at
-any time to inspect a read-only summary of active workers and recent board posts
-without starting a model turn.
+any time to inspect a read-only, multi-line summary of active workers and recent
+board posts without starting a model turn.
+
+In the TUI, each coordinator operation and each `swarm:board` update occupies
+one collapsed row. Board updates show the latest addressed post and mark
+batches containing system notices with `!` instead of `→`. Use `Ctrl+O` (or
+your configured `app.tools.expand` shortcut) to inspect full briefs, messages,
+the worker roster, recent posts, and error details.
 
 To stop one active worker or exit swarm mode directly from the prompt (with TUI
 argument completion for `stop`, `all`, and live worker names):

@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { stripVTControlCharacters } from "node:util";
 import { type ExtensionToolContext, initTheme, type Theme } from "@earendil-works/pi-coding-agent";
-import type { Component } from "@earendil-works/pi-tui";
+import { type Component, CURSOR_MARKER } from "@earendil-works/pi-tui";
 import type {
   ManagedChildHandle,
   ManagedSpawnRequest,
@@ -19,22 +19,13 @@ import {
   MAX_STATUS_POSTS,
   SWARM_WORKER_ENV,
   type SwarmInput,
+  type SwarmOutput,
   type SwarmPostOutput,
   validateWorkerName,
 } from "../src/protocol.ts";
-import {
-  formatStatusBarText,
-  renderBoardNotification,
-  renderSwarmCall,
-  renderSwarmResult,
-} from "../src/render.ts";
+import { formatStatusBarText, renderBoardNotification, swarmRenderer } from "../src/render.ts";
 
-import {
-  ansiKeyHint,
-  ansiTheme,
-  assertCardLines,
-  assertClippedTitle,
-} from "../../../scripts/card-assertions.ts";
+import { ansiTheme, assertCardLines, assertCompactRow } from "../../../scripts/card-assertions.ts";
 
 function gate() {
   let release!: () => void;
@@ -470,24 +461,7 @@ test("turn start and status consume one shared cursor, but read-only inspection 
   assert.doesNotMatch(board.consumeStatus().text, /Unseen board posts/u);
 });
 
-const theme = {
-  fg: (_color: string, text: string) => text,
-  bg: (_color: string, text: string) => text,
-  bold: (text: string) => text,
-} as unknown as Theme;
-
-function render(component: Component | undefined) {
-  assert.ok(component);
-  return stripVTControlCharacters(component.render(100).join("\n"));
-}
-
-const keys = {
-  keyHint: (_action: string, label: string) => `ctrl+o ${label}`,
-  keyText: () => "ctrl+o",
-};
-
-test("roster, status bar, stop completions, and tool cards derive from live state and details", async () => {
-  initTheme("dark");
+test("roster, status bar, and stop completions derive from live state", async () => {
   const { board, add } = fixture();
   assert.equal(formatStatusReport([], [], false), "No swarm workers active.");
   assert.equal(
@@ -541,110 +515,227 @@ test("roster, status bar, stop completions, and tool cards derive from live stat
   const parserCompletion = complete("stop Pa");
   assert.equal(parserCompletion?.length, 1);
   assert.equal(parserCompletion?.[0]?.value, "stop parser");
+});
 
-  const args: SwarmInput = { action: "post", to: ["@validator"], message: "Raw args" };
-  const ctx = { ...keys, isError: false, durationMs: 120, expanded: true, isPartial: false };
-  assert.match(render(renderSwarmCall(args, theme)), /swarm post @validator/u);
-  const post = render(
-    renderSwarmResult(
-      {
-        content: [],
-        details: { action: "post", postId: 3, to: ["validator"], body: "REAL_POST" },
-      },
-      ctx,
-      theme,
-      ctx,
-    ),
-  );
-  assert.match(post, /Posted #3 to @validator · 0\.1s · ctrl\+o to collapse/u);
-  assert.match(post, /REAL_POST/u);
-  assert.doesNotMatch(post, /Raw args/u);
-  const kill = render(
-    renderSwarmResult(
-      {
-        content: [],
-        details: { action: "kill", killed: ["parser"], state: "killed" },
-      },
-      ctx,
-      theme,
-      ctx,
-    ),
-  );
-  assert.equal(kill.trim(), "Killed @parser · 0.1s");
+const plainTheme = {
+  fg: (_color: string, text: string) => text,
+  bold: (text: string) => text,
+} as Theme;
 
-  const call = renderSwarmCall(
-    { action: "add", name: "parser", brief: "Inspect ".repeat(20) },
-    ansiTheme,
-  );
-  assertClippedTitle(call);
-  assertCardLines(call.render(36), 36);
-  const statusExpanded = renderSwarmResult(
-    {
-      content: [],
-      details: {
-        action: "status",
-        workers: [
-          {
-            name: "parser",
-            role: "explorer",
-            state: "working",
-            elapsedMs: 4000,
-            briefSummary: "Inspect parser spans and end_marker_token",
-          },
-        ],
-        posts: [],
-      },
-    },
-    ctx,
-    ansiTheme,
-    { ...ctx, keyHint: ansiKeyHint },
-  );
-  const header = statusExpanded.render(100)[0];
-  assert.ok(header?.includes(ansiTheme.fg("dim", " · ") + ansiKeyHint("", "to collapse")));
-  assert.ok(
-    stripVTControlCharacters(statusExpanded.render(40).join(""))
-      .replaceAll(/\s+/gu, " ")
-      .includes("end_marker_token"),
+const unsafe = ["\u001b[2J", "\u001b]52;c;YQ==\u0007", CURSOR_MARKER, "\u0000"];
+const hostile = `${unsafe.join("")}\u001b_Gf=100;image-payload\u001b\\`;
+const unsafeId = `3${hostile}` as unknown as number;
+const body = `Inspect${hostile} 结果e\u0301\tcarefully\n${"Long ".repeat(40)}END_MARKER`;
+
+function context(
+  args?: Partial<SwarmInput>,
+  outputPad = 0,
+): Parameters<typeof swarmRenderer.renderCall>[2] {
+  return {
+    args,
+    toolCallId: "swarm",
+    invalidate() {},
+    lastComponent: undefined,
+    cwd: ".",
+    executionStarted: true,
+    argsComplete: true,
+    showImages: false,
+    state: {},
+    expanded: false,
+    isError: false,
+    isPartial: false,
+    outputPad,
+    durationMs: 120,
+    keyHint: (_action: string, label: string) => `alt+z ${label}`,
+    keyText: () => "alt+z",
+  };
+}
+
+function checkView(components: Component[], outputPad: number, expanded = false) {
+  let text = "";
+  for (const width of [80, 32, 180, 80]) {
+    const lines = components.flatMap((part) => part.render(width));
+    const raw = lines.join("");
+    for (const seq of unsafe) assert.ok(!raw.includes(seq));
+    assert.doesNotMatch(raw, /image-payload/u);
+    if (expanded) {
+      assertCardLines(lines, width);
+      text = lines.map((line) => stripVTControlCharacters(line).trimEnd()).join("\n");
+    } else {
+      text = assertCompactRow(lines, width);
+      assert.equal(text.length - text.trimStart().length, outputPad);
+    }
+  }
+  return text.trim();
+}
+
+test("swarm composes one row per operation and expands accepted bodies, roster and full recent posts", async () => {
+  initTheme("dark");
+  assert.equal(swarmRenderer.renderShell, "self");
+  const { board, add } = fixture();
+  const one = await add("one", { role: "explorer", brief: body });
+  await add("two");
+  one.settle("First report");
+  board.postFromCoordinator(["two"], body);
+  const { workers, posts } = board.consumeStatus();
+  const cases: [SwarmInput, SwarmOutput, RegExp, RegExp][] = [
+    [
+      { action: "add", name: "one", role: "explorer", brief: body },
+      { action: "add", name: one.name, role: "explorer", postId: one.postId, body: one.body },
+      /swarm add @one \(explorer\).*Inspect.*Started #1/u,
+      /END_MARKER/u,
+    ],
+    [
+      { action: "post", to: ["@All"], message: "Draft" },
+      { action: "post", postId: 3, to: ["one", "two"], body },
+      /swarm post @all.*Posted #3 to @one, @two/u,
+      /END_MARKER/u,
+    ],
+    [
+      { action: "status" },
+      { action: "status", workers, posts },
+      /2 workers · 4 recent posts · coordinator: Inspect/u,
+      /@one · explorer · waiting[\s\S]*@two · working[\s\S]*First report[\s\S]*#4 \[coordinator → @two\][\s\S]*END_MARKER/u,
+    ],
+    [
+      { action: "status" },
+      { action: "status", workers: [], posts: [] },
+      /No swarm workers active/u,
+      /No swarm workers active/u,
+    ],
+    [
+      { action: "kill", name: "all" },
+      { action: "kill", killed: ["one", "two"] },
+      /swarm kill @all · Killed @one, @two/u,
+      /Killed @one, @two/u,
+    ],
+    [
+      { action: "kill", name: "all" },
+      { action: "kill", killed: [] },
+      /No active workers to kill/u,
+      /No active workers to kill/u,
+    ],
+  ];
+  for (const theme of [plainTheme, ansiTheme]) {
+    for (const pad of [0, 1]) {
+      for (const [args, details, expected, full] of cases) {
+        const ctx = context(args, pad);
+        const view = (expanded: boolean) => {
+          ctx.expanded = expanded;
+          const call = swarmRenderer.renderCall(args, theme, ctx);
+          const output = swarmRenderer.renderResult({ content: [], details }, ctx, theme, ctx);
+          return checkView([call, output], pad, expanded);
+        };
+        const row = view(false);
+        assert.match(row, /^✓ swarm .* · 0\.1s$/u);
+        assert.match(row, expected);
+        const open = view(true);
+        assert.match(open, full);
+        assert.match(open, /alt\+z to collapse/u);
+        assert.doesNotMatch(open, /Draft/u);
+        assert.equal(view(false), row);
+      }
+    }
+  }
+});
+
+test("pending and streaming calls, errors and HTML's separate result slot preserve the diagnostic and arguments", () => {
+  initTheme("dark");
+  const ctx = context();
+  const call = () => swarmRenderer.renderCall(ctx.args, ansiTheme, ctx);
+  const result = (text: string, details?: SwarmOutput) =>
+    swarmRenderer.renderResult({ content: [{ type: "text", text }], details }, ctx, ansiTheme, ctx);
+  assert.equal(checkView([call()], 0), "• swarm");
+  ctx.args = { action: "post", to: ["@One"], message: body };
+  ctx.isPartial = true;
+  assert.match(checkView([call(), result("Queuing")], 0), /^… swarm post @one .* · Queuing$/u);
+  ctx.isPartial = false;
+  ctx.isError = true;
+  const failure = `Rejected${hostile}\n${"why ".repeat(30)}DIAGNOSTIC`;
+  const error = checkView([call(), result(failure)], 0);
+  assert.match(error, /^✗ swarm post @one.* · Rejected.*alt\+z to expand$/u);
+  ctx.expanded = true;
+  assert.match(checkView([call(), result(failure)], 0, true), /END_MARKER[\s\S]*DIAGNOSTIC/u);
+
+  const details: SwarmOutput = { action: "post", postId: unsafeId, to: ["one"], body };
+  const orphan = context();
+  const output = swarmRenderer.renderResult({ content: [], details }, orphan, plainTheme, orphan);
+  assert.equal(checkView([output], 0), "✓ Posted #3 to @one · 0.1s");
+  ctx.expanded = false;
+  ctx.isError = false;
+  ctx.durationMs = undefined;
+  assert.match(checkView([call()], 0), /^• swarm post @one/u);
+  assert.match(checkView([result("", details)], 0), /^✓ Posted #3/u);
+  ctx.expanded = true;
+  assert.match(
+    checkView([result("", details)], 0, true),
+    /swarm post @one[\s\S]*Posted #3[\s\S]*END_MARKER/u,
   );
 });
 
-test("notifications preview the latest post and isolate unclosed Markdown across board posts", async () => {
+test("board batches preview only the latest post, flag notices and isolate Markdown across addressed messages", async () => {
   initTheme("dark");
   const { board, add } = fixture();
   const worker = await add("one");
   await worker.post(["coordinator"], "```ts\nunclosedFence()");
   await worker.post(["coordinator"], "SECOND_POST_VISIBLE\n\n<!-- unclosed block comment");
-  await worker.post(["coordinator"], "THIRD_POST_VISIBLE");
+  await worker.post(["coordinator"], body);
   worker.settle("Done");
   const update = board.takePendingCoordinatorUpdate();
   assert.ok(update);
   const message = { ...update, role: "custom" as const, display: true, timestamp: 1 };
-  const options = { ...keys, outputPad: 1, expanded: false };
+  const options = context();
   assert.equal(
-    renderBoardNotification({ ...message, details: { posts: [], workers: [] } }, options, theme),
+    renderBoardNotification(
+      { ...message, details: { posts: [], workers: [] } },
+      options,
+      plainTheme,
+    ),
     undefined,
   );
-  const preview = render(renderBoardNotification(message, options, theme));
-  assert.match(preview, /3 board posts · THIRD_POST_VISIBLE/u);
-  assert.doesNotMatch(preview, /SECOND_POST_VISIBLE/u);
-  const lines = render(renderBoardNotification(message, { ...options, expanded: true }, theme))
-    .split("\n")
-    .map((line) => line.trim());
-  let cursor = -1;
-  for (const expected of [
-    "#2 [one -> @coordinator]",
-    "```ts",
-    "```",
-    "#3 [one -> @coordinator]",
-    "SECOND_POST_VISIBLE",
-    "#4 [one -> @coordinator]",
-    "THIRD_POST_VISIBLE",
-  ]) {
-    cursor = lines.indexOf(expected, cursor + 1);
-    assert.notEqual(cursor, -1, `Missing or out of order: ${expected}`);
+  for (const theme of [plainTheme, ansiTheme]) {
+    for (const outputPad of [0, 1]) {
+      const view = (expanded: boolean) => {
+        const board = renderBoardNotification(message, { ...options, outputPad, expanded }, theme);
+        assert.ok(board);
+        return checkView([board], outputPad, expanded);
+      };
+      const preview = view(false);
+      assert.match(
+        preview,
+        /^→ swarm board 3 posts · #4 \[one → @coordinator\] Inspect 结果e\u0301/u,
+      );
+      assert.doesNotMatch(preview, /SECOND_POST_VISIBLE/u);
+      const full = view(true);
+      assert.match(full, /@one · waiting/u);
+      let cursor = -1;
+      for (const expected of [
+        "#2 [one → @coordinator]",
+        "```ts",
+        "```",
+        "#3 [one → @coordinator]",
+        "SECOND_POST_VISIBLE",
+        "#4 [one → @coordinator]",
+        "END_MARKER",
+      ]) {
+        cursor = full.indexOf(expected, cursor + 1);
+        assert.notEqual(cursor, -1, `Missing or out of order: ${expected}`);
+      }
+    }
   }
-
-  const collapsed = renderBoardNotification(message, options, ansiTheme);
-  assert.ok(collapsed);
-  assertCardLines(collapsed.render(36), 36);
+  worker.request.onExit?.({ status: "failed", report: `crash${hostile}`, requests: 1, tokens: 0 });
+  const notice = board.takePendingCoordinatorUpdate();
+  assert.ok(notice);
+  const warnings = notice.details.posts.map((post) => ({ ...post, id: unsafeId }));
+  const posts = [...warnings, ...message.details.posts.slice(-1)];
+  const mixed = { ...message, details: { workers: [], posts } };
+  const warning = renderBoardNotification(mixed, options, ansiTheme);
+  assert.ok(warning);
+  assert.match(checkView([warning], 0), /^! swarm board 2 posts · #4 .*Inspect/u);
+  const open = renderBoardNotification(mixed, { ...options, expanded: true }, ansiTheme);
+  assert.ok(open);
+  assert.match(
+    checkView([open], 0, true),
+    /! #3 \[system → @coordinator\][\s\S]*crash[\s\S]*END_MARKER/u,
+  );
 });
