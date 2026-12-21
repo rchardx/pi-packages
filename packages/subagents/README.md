@@ -84,10 +84,17 @@ In `tui` mode, argument completion suggests `stop` and running UUIDs with role,
 elapsed time, and task preview. Stopping a child terminates its process group,
 records `cancelled` status, updates the status indicator, and confirms without
 emitting `subagent:result` or waking an idle parent (an active `subagent_wait`
-resolves once no targeted children remain active). Tool calls and incoming
-`subagent:result` / `subagent:message` cards render compact lowercase summaries
-when collapsed and reveal full UUIDs, metadata, and sanitized Markdown bodies
-when expanded.
+resolves once no targeted children remain active).
+
+Each root tool call and its result share one collapsed row in the TUI. A launch
+shows the role, task preview, and short ID; **started** confirms dispatch, not
+completion. Sends show the recipient and queue status. Waits show the scope,
+outcome, and time spent waiting. Lists show the running count or an empty
+state. Cancellation shows the actual outcome, even if the child finished first.
+
+Expand a row with Pi's tool shortcut (default `Ctrl+O`) to see full UUIDs,
+tasks, messages, wait targets, and available usage counts and reports. Incoming
+`subagent:result` and `subagent:message` cards are separate events.
 
 ### Live session communication
 

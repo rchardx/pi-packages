@@ -2,228 +2,183 @@ import {
   type AgentToolResult,
   getMarkdownTheme,
   type Theme,
-  type ToolDefinition,
-  type ToolRenderResultOptions,
 } from "@earendil-works/pi-coding-agent";
-import { Container, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
+import { Markdown, Text } from "@earendil-works/pi-tui";
+import { type CompactContext, type CompactResult, compactTool } from "@rchardx/pi-ui/compact";
 import type { WaitOutcome } from "./inbox.ts";
 import { statusPhrase } from "./notify.ts";
 import {
-  durationPart,
-  errorText,
   formatDuration,
-  joinMetadata,
   MAIN_AGENT_ID,
-  oneLineText,
   type Result,
   type RunningAgent,
   sanitizeDisplayText,
-  singleLine,
 } from "./protocol.ts";
 
 export type WaitDetails = WaitOutcome & { ids?: string[] };
+type LaunchArgs = { task?: string; role?: string };
+type SendArgs = { to?: string; message?: string };
+type WaitArgs = { timeoutSeconds?: number; all?: boolean; ids?: string[] };
 
-type RenderContext = Pick<
-  Parameters<NonNullable<ToolDefinition["renderResult"]>>[3],
-  "durationMs" | "isError" | "keyHint"
->;
+function clean(value: unknown): string {
+  return typeof value === "string" ? sanitizeDisplayText(value).trim() : "";
+}
 
-function markdownResult(
-  summary: string,
-  body: string | undefined,
-  expanded: boolean,
-  theme: Theme,
-  context: RenderContext,
+function shortId(value: unknown): string {
+  return clean(value).slice(0, 8);
+}
+
+function markdown(summary: string, body: unknown, expanded: boolean): CompactResult {
+  const text = expanded && clean(body);
+  return text ? { summary, body: new Markdown(text, 0, 0, getMarkdownTheme()) } : { summary };
+}
+
+function targets(summary: string, ids?: unknown[]): CompactResult {
+  const text = ids?.map(clean).filter(Boolean).join("\n");
+  return text ? { summary, body: new Text(text, 0, 0) } : { summary };
+}
+
+// Errors and streaming updates don't carry a terminal result. Keep the full diagnostic on expansion.
+function terminal<Details, Args = unknown>(
+  describe: (details: Details, context: CompactContext<Args>) => CompactResult,
+  requestedIds?: (args: Args) => unknown[],
 ) {
-  const headerLine = joinMetadata(
-    [sanitizeDisplayText(summary), ...durationPart(context.durationMs)],
-    theme,
-    context.keyHint("app.tools.expand", expanded ? "to collapse" : "to expand"),
-  );
-  const view = new Container();
-  view.addChild(new Text(headerLine, 0, 0));
-  const text = expanded && body && sanitizeDisplayText(body).trim();
-  if (text) {
-    view.addChild(new Spacer(1));
-    view.addChild(new Markdown(text, 0, 0, getMarkdownTheme()));
-  }
-  return view;
-}
-
-export function renderSubagentCall(
-  args: Partial<{ task: string; role: string }> | undefined,
-  theme: Theme,
-) {
-  const role = typeof args?.role === "string" ? singleLine(args.role, 64) : "";
-  const task =
-    typeof args?.task === "string" ? singleLine(args.task, Number.POSITIVE_INFINITY) : "";
-  const title =
-    theme.fg("toolTitle", theme.bold("subagent")) +
-    (role ? ` ${theme.fg("accent", `(${role})`)}` : "");
-  return oneLineText(title + (task ? `  ${theme.fg("muted", task)}` : ""), theme);
-}
-
-export function renderSubagentResult(
-  result: AgentToolResult<{ id: string; role?: string; task?: string }>,
-  { expanded }: ToolRenderResultOptions,
-  theme: Theme,
-  context: RenderContext,
-) {
-  if (context.isError) return errorText(result, theme);
-  const { id, task } = result.details;
-  return markdownResult(
-    `Started ${expanded ? id : id.slice(0, 8)}`,
-    task,
-    expanded,
-    theme,
-    context,
-  );
-}
-
-export function renderCancelCall(args: Partial<{ id: string }> | undefined, theme: Theme) {
-  const id = typeof args?.id === "string" ? singleLine(args.id, 64).slice(0, 8) : "";
-  return oneLineText(
-    theme.fg("toolTitle", theme.bold("subagent_cancel")) + (id ? `  ${theme.fg("muted", id)}` : ""),
-    theme,
-  );
-}
-
-export function renderCancelResult(
-  result: AgentToolResult<{ id: string } & Result>,
-  { expanded }: ToolRenderResultOptions,
-  theme: Theme,
-  context: RenderContext,
-) {
-  if (context.isError) return errorText(result, theme);
-  const { details } = result;
-  const requestLabel = details.requests === 1 ? "1 request" : `${details.requests} requests`;
-  const summary = [
-    ...(expanded ? [details.id] : []),
-    statusPhrase(details.status),
-    requestLabel,
-    `${details.tokens} tokens`,
-  ].join(" · ");
-  return markdownResult(summary, details.report, expanded, theme, context);
-}
-
-export function renderListCall(_args: unknown, theme: Theme) {
-  return oneLineText(theme.fg("toolTitle", theme.bold("subagent_list")), theme);
-}
-
-export function renderListResult(
-  result: AgentToolResult<{ agents: RunningAgent[] }>,
-  { expanded }: ToolRenderResultOptions,
-  theme: Theme,
-  context: RenderContext,
-) {
-  if (context.isError) return errorText(result, theme);
-  const { agents } = result.details;
-  if (agents.length === 0) return new Text(theme.fg("dim", "No subagents running"), 0, 0);
-  const headerLine = joinMetadata(
-    [`${agents.length} running`, ...durationPart(context.durationMs)],
-    theme,
-    context.keyHint("app.tools.expand", expanded ? "to collapse" : "to expand"),
-  );
-  const view = new Container();
-  view.addChild(new Text(headerLine, 0, 0));
-  if (expanded) {
-    view.addChild(new Spacer(1));
-    for (const agent of agents) {
-      const parts = [`- ${sanitizeDisplayText(agent.id)}`];
-      if (agent.role) parts.push(sanitizeDisplayText(agent.role));
-      parts.push(formatDuration(agent.elapsedMs), singleLine(agent.task, 120));
-      view.addChild(new Text(theme.fg("muted", parts.join(" · ")), 0, 0));
+  return (result: AgentToolResult<Details>, context: CompactContext<Args>, theme: Theme) => {
+    if (!context.isError && !context.isPartial && result.details) {
+      return describe(result.details, context);
     }
-  }
-  return view;
+    const output = clean(
+      result.content.flatMap((item) => (item.type === "text" ? [item.text] : [])).join("\n"),
+    );
+    const message =
+      (context.expanded ? output : output.split("\n", 1)[0]) ||
+      (context.isError ? "Tool execution failed" : context.isPartial ? "working" : "done");
+    const summary = context.isError ? theme.fg("error", message) : message;
+    return context.expanded ? targets(summary, requestedIds?.(context.args)) : { summary };
+  };
 }
 
-export function renderSendCall(
-  args: Partial<{ to: string; message: string }> | undefined,
-  theme: Theme,
-) {
-  const target = typeof args?.to === "string" ? singleLine(args.to, 64).slice(0, 8) : "";
-  const preview =
-    typeof args?.message === "string" ? singleLine(args.message, Number.POSITIVE_INFINITY) : "";
-  const title =
-    theme.fg("toolTitle", theme.bold("subagent_send")) +
-    (target ? ` ${theme.fg("accent", `→ ${target}`)}` : "");
-  return oneLineText(title + (preview ? `  ${theme.fg("muted", preview)}` : ""), theme);
+function roleTag(role: unknown, theme: Theme) {
+  const name = clean(role);
+  return name ? theme.fg("accent", `(${name})`) : "";
 }
 
-export function renderSendResult(
-  result: AgentToolResult<{ to: string; message?: string }>,
-  { expanded }: ToolRenderResultOptions,
-  theme: Theme,
-  context: RenderContext,
-) {
-  if (context.isError) return errorText(result, theme);
-  const { to, message } = result.details;
-  const summary = expanded ? `${MAIN_AGENT_ID} → ${to} · queued` : `Queued for ${to.slice(0, 8)}`;
-  return markdownResult(summary, message, expanded, theme, context);
-}
+export const subagentRenderer = compactTool<LaunchArgs, LaunchArgs & { id: string }>({
+  call(args, theme) {
+    const task = clean(args?.task);
+    return {
+      label: "subagent",
+      target: roleTag(args?.role, theme),
+      preview: task && theme.fg("muted", task),
+    };
+  },
+  expandedCall(args, theme, context, icon) {
+    const title = `${icon} ${theme.fg("toolTitle", theme.bold("subagent"))}`;
+    const task = context.isPartial || context.isError ? clean(args?.task) : "";
+    return new Text([title, roleTag(args?.role, theme), task].filter(Boolean).join(" "), 0, 0);
+  },
+  result: terminal(({ id, task }, { expanded, args }) =>
+    markdown(`started ${expanded ? clean(id) : shortId(id)}`, task ?? args?.task, expanded),
+  ),
+});
 
-export function renderWaitCall(
-  args: Partial<{ timeoutSeconds: number; all: boolean; ids: string[] }> | undefined,
-  theme: Theme,
-) {
-  const ids = Array.isArray(args?.ids)
-    ? args.ids
-        .filter((id): id is string => typeof id === "string")
-        .map((id) => singleLine(id, 64).slice(0, 8))
-        .filter((id) => id.length > 0)
-    : [];
-  const summary = [
-    ...(args?.all === true ? ["all"] : []),
-    ...(ids.length > 0 ? [ids.join(", ")] : []),
-    ...(typeof args?.timeoutSeconds === "number" ? [`${args.timeoutSeconds}s`] : []),
-  ].join(" · ");
-  return oneLineText(
-    theme.fg("toolTitle", theme.bold("subagent_wait")) +
-      (summary ? `  ${theme.fg("muted", summary)}` : ""),
-    theme,
-  );
-}
+export const sendRenderer = compactTool<SendArgs, { to: string; message?: string }>({
+  call(args, theme) {
+    const to = shortId(args?.to);
+    const message = clean(args?.message);
+    return {
+      label: "subagent_send",
+      target: to ? theme.fg("accent", `→ ${to}`) : "",
+      preview: message && theme.fg("muted", message),
+    };
+  },
+  expandedCall(args, theme, context, icon) {
+    const title = `${icon} ${theme.fg("toolTitle", theme.bold("subagent_send"))}`;
+    const inputs =
+      context.isPartial || context.isError ? [clean(args?.to), clean(args?.message)] : [];
+    return new Text([title, ...inputs].filter(Boolean).join(" "), 0, 0);
+  },
+  result: terminal(({ to, message }, { expanded, args }) =>
+    markdown(
+      expanded ? `${MAIN_AGENT_ID} → ${clean(to)} · queued` : "queued",
+      message ?? args?.message,
+      expanded,
+    ),
+  ),
+});
 
-export function renderWaitResult(
-  result: AgentToolResult<WaitDetails>,
-  { expanded }: ToolRenderResultOptions,
-  theme: Theme,
-  context: RenderContext,
-) {
-  if (context.isError) return errorText(result, theme);
-  const { details } = result;
-  const ids = details.ids ?? [];
-  const scoped = ids.length > 0;
-  const phrase =
-    details.outcome === "woke"
-      ? `Update queued · ${formatDuration(details.waitedMs)}`
-      : details.outcome === "idle"
-        ? scoped
-          ? "No targeted subagents active"
-          : "No active subagents"
-        : "unsettled" in details
-          ? scoped
-            ? `${details.unsettled} targeted still active after ${formatDuration(details.waitedMs)}`
-            : `${details.unsettled} still active after ${formatDuration(details.waitedMs)}`
-          : scoped
-            ? `No matching updates within ${formatDuration(details.waitedMs)}`
-            : `No updates within ${formatDuration(details.waitedMs)}`;
-  if (!scoped) {
-    return new Text(theme.fg("dim", phrase), 0, 0);
-  }
-  const headerLine = joinMetadata(
-    [phrase],
-    theme,
-    context.keyHint("app.tools.expand", expanded ? "to collapse" : "to expand"),
-  );
-  const view = new Container();
-  view.addChild(new Text(headerLine, 0, 0));
-  if (expanded) {
-    view.addChild(new Spacer(1));
-    for (const id of ids) {
-      view.addChild(new Text(theme.fg("muted", `- ${sanitizeDisplayText(id)}`), 0, 0));
-    }
-  }
-  return view;
-}
+export const cancelRenderer = compactTool<{ id?: string }, Result & { id: string }>({
+  call(args, theme) {
+    const id = shortId(args?.id);
+    return { label: "subagent_cancel", target: id && theme.fg("accent", id) };
+  },
+  result: terminal(
+    ({ id, status, requests, tokens, report }, { expanded }) => {
+      const phrase = clean(statusPhrase(status));
+      const warning = status !== "completed" && status !== "cancelled";
+      const summary = expanded ? `${clean(id)} · ${phrase}` : phrase;
+      return {
+        ...markdown(summary, report, expanded),
+        ...(warning ? { status: "warning" } : status === "cancelled" ? { status } : {}),
+        ...(expanded
+          ? { meta: `${requests} request${requests === 1 ? "" : "s"} · ${tokens} tokens` }
+          : {}),
+      };
+    },
+    (args) => [args?.id],
+  ),
+});
+
+export const listRenderer = compactTool<unknown, { agents: RunningAgent[] }>({
+  call: () => ({ label: "subagent_list" }),
+  result: terminal(({ agents }, { expanded }) => {
+    if (!agents.length) return { summary: "no subagents running" };
+    const summary = `${agents.length} running`;
+    if (!expanded) return { summary };
+    const lines = agents.map(({ id, role, elapsedMs, task }) =>
+      [`- ${clean(id)}`, clean(role), formatDuration(elapsedMs), clean(task)]
+        .filter(Boolean)
+        .join(" · "),
+    );
+    return { summary, body: new Text(lines.join("\n"), 0, 0) };
+  }),
+});
+
+const wait = compactTool<WaitArgs, WaitDetails>({
+  call(args, theme) {
+    const ids = Array.isArray(args?.ids) ? args.ids.map(shortId).filter(Boolean) : [];
+    const scope = args?.all === true ? "all" : "any";
+    return {
+      label: "subagent_wait",
+      preview: typeof args?.timeoutSeconds === "number" ? `limit ${args.timeoutSeconds}s` : "",
+      target: theme.fg("accent", [scope, ids.join(", ")].filter(Boolean).join(" ")),
+    };
+  },
+  result: terminal(
+    (details, { expanded }) => {
+      const summary =
+        details.outcome === "woke"
+          ? "update queued"
+          : details.outcome === "idle"
+            ? "idle"
+            : "unsettled" in details
+              ? `timeout · ${details.unsettled} still active`
+              : "timeout";
+      return expanded ? targets(summary, details.ids) : { summary };
+    },
+    (args) => (Array.isArray(args?.ids) ? args.ids : []),
+  ),
+});
+
+// Report time spent waiting, not the surrounding tool execution as a second duration.
+export const waitRenderer: typeof wait = {
+  ...wait,
+  renderResult(result, options, theme, context) {
+    return wait.renderResult(result, options, theme, {
+      ...context,
+      durationMs: context.isError
+        ? context.durationMs
+        : (result.details?.waitedMs ?? context.durationMs),
+    });
+  },
+};
