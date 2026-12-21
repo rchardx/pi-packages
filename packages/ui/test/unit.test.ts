@@ -871,6 +871,23 @@ describe("compact tool rows", () => {
       compact(verboseMcp, 80),
       /^ ✗ github_enterp.* · Error: Validation .* · \+1 line · 0\.4s · ctrl\+g to expand$/u,
     );
+
+    // Narrow split panes shed +N lines and duration progressively while preserving the error hint.
+    const paddedShellError = card("bash", { command: `echo ${"x".repeat(80)}` }, undefined, 1);
+    paddedShellError.updateResult({
+      content: [text("Oops\n\nCommand exited with code 1")],
+      isError: true,
+      durationMs: 1000,
+    });
+    assert.match(
+      compact(paddedShellError, 48),
+      /^ ✗ \$ .* · Error: .* · 1\.0s · ctrl\+g to expand$/u,
+    );
+    for (let width = 32; width <= 56; width++) {
+      const rendered = compact(paddedShellError, width);
+      assert.ok(rendered.length <= width, `width=${width}`);
+      assert.match(rendered, /ctrl\+g to expand$/u, `width=${width}`);
+    }
   });
 
   test("expanded source delegates clean input to Pi with horizontal pad and survives theme/expansion changes", async (ctx) => {

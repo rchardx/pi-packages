@@ -33,7 +33,7 @@ interface CompactCallParts {
 
 interface ResultSummary {
   summary: string;
-  meta: string;
+  meta: string[];
   calls: string[];
   body: string;
 }
@@ -43,7 +43,7 @@ interface CompactLineOptions {
   body?: string | undefined;
   bodySuffix?: string | undefined;
   summary?: string | undefined;
-  meta?: string | undefined;
+  meta?: readonly string[] | undefined;
   outputPad?: number | undefined;
 }
 
@@ -157,12 +157,14 @@ function compactRowLine(options: CompactLineOptions, theme: Pick<Theme, "fg">): 
   const { prefix, bodySuffix = "", outputPad = 0 } = options;
   const cleanBody = (options.body ?? "").replaceAll("\n", " ⏎ ").replaceAll("\t", "   ");
   const cleanSummary = (options.summary ?? "").replaceAll("\n", " ⏎ ").replaceAll("\t", "   ");
-  const cleanMeta = (options.meta ?? "").replaceAll("\n", " ⏎ ").replaceAll("\t", "   ");
+  const cleanMetas = (options.meta ?? [])
+    .map((item) => item.replaceAll("\n", " ⏎ ").replaceAll("\t", "   "))
+    .filter(Boolean);
   const sep = theme.fg("dim", " · ");
   const sepWidth = visibleWidth(sep);
   const summaryPart = cleanSummary ? sep + cleanSummary : "";
-  const metaPart = cleanMeta ? sep + cleanMeta : "";
-  const full = prefix + cleanBody + bodySuffix + summaryPart + metaPart;
+  const fullMetaPart = cleanMetas.length > 0 ? sep + cleanMetas.join(sep) : "";
+  const full = prefix + cleanBody + bodySuffix + summaryPart + fullMetaPart;
   const ellipsis = theme.fg("dim", "…");
   const ellipsisWidth = visibleWidth(ellipsis);
   const ending = INLINE_SGR_RESET + ellipsis;
@@ -192,28 +194,39 @@ function compactRowLine(options: CompactLineOptions, theme: Pick<Theme, "fg">): 
     if (visibleWidth(full) <= contentWidth) return full;
 
     const prefixWidth = visibleWidth(prefix);
-    const metaWidth = visibleWidth(metaPart);
     const callWidth = visibleWidth(cleanBody + bodySuffix);
 
-    if (cleanSummary) {
-      const middleBudget = contentWidth - prefixWidth - metaWidth - sepWidth;
-      if (middleBudget >= 4) {
-        if (callWidth === 0) {
-          return prefix + sep + clip(cleanSummary, middleBudget) + metaPart;
+    // Shed lower-priority leading metadata (+N lines, then duration) before dropping the expand hint or outcome.
+    for (let i = 0; i <= cleanMetas.length; i++) {
+      const metaPart = i < cleanMetas.length ? sep + cleanMetas.slice(i).join(sep) : "";
+      const metaWidth = visibleWidth(metaPart);
+
+      if (cleanSummary) {
+        const middleBudget = contentWidth - prefixWidth - metaWidth - sepWidth;
+        const minMiddle = callWidth === 0 ? 4 : i < cleanMetas.length - 1 ? 10 : 6;
+        if (middleBudget >= minMiddle) {
+          if (callWidth === 0) {
+            return prefix + sep + clip(cleanSummary, middleBudget) + metaPart;
+          }
+          const sumWidth = visibleWidth(cleanSummary);
+          const minCallFloor = middleBudget >= 10 ? 4 : 2;
+          const minCallCols = Math.min(
+            callWidth,
+            Math.max(minCallFloor, Math.floor((middleBudget * 2) / 5)),
+          );
+          const callCols = Math.max(middleBudget - sumWidth, minCallCols);
+          const renderedCall = clipCallBody(callCols);
+          const sumCols = middleBudget - visibleWidth(renderedCall);
+          if (sumCols >= 1) {
+            return prefix + renderedCall + sep + clip(cleanSummary, sumCols) + metaPart;
+          }
         }
-        const sumWidth = visibleWidth(cleanSummary);
-        const minCallCols = Math.min(callWidth, Math.max(4, Math.floor((middleBudget * 2) / 5)));
-        const callCols = Math.max(middleBudget - sumWidth, minCallCols);
-        const renderedCall = clipCallBody(callCols);
-        const sumCols = middleBudget - visibleWidth(renderedCall);
-        if (sumCols >= 1) {
-          return prefix + renderedCall + sep + clip(cleanSummary, sumCols) + metaPart;
+      } else {
+        const bodyBudget = contentWidth - prefixWidth - metaWidth;
+        const minBody = i < cleanMetas.length ? 4 : 1;
+        if (bodyBudget >= minBody && callWidth > 0) {
+          return prefix + clipCallBody(bodyBudget) + metaPart;
         }
-      }
-    } else {
-      const bodyBudget = contentWidth - prefixWidth - metaWidth;
-      if (bodyBudget >= 1 && callWidth > 0) {
-        return prefix + clipCallBody(bodyBudget) + metaPart;
       }
     }
 
@@ -613,7 +626,9 @@ function summarizeResult(
       expanded || isError
         ? context.keyHint("app.tools.expand", expanded ? "to collapse" : "to expand")
         : "";
-    const meta = [extraMeta, duration && dim(duration), hint].filter(Boolean).join(separator);
+    const meta = [extraMeta, duration && dim(duration), hint].filter((item): item is string =>
+      Boolean(item),
+    );
     return {
       summary,
       meta,
@@ -764,7 +779,7 @@ function renderResultComponent(
     const icon = statusGlyph(options.isPartial, context.isError, theme);
     return compactRowLine({ prefix: `${icon} `, body: summary, meta, outputPad: pad }, theme);
   }
-  const header = [summary, meta].filter(Boolean).join(theme.fg("dim", " · "));
+  const header = [summary, ...meta].filter(Boolean).join(theme.fg("dim", " · "));
   const sections = [header];
   if (calls.length) sections.push(calls.join("\n"));
   if (body) sections.push(body);
