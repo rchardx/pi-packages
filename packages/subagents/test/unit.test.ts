@@ -14,6 +14,12 @@ import {
   assertClippedTitle,
 } from "../../../scripts/card-assertions.ts";
 import { completeSubagentArgs } from "../index.ts";
+import {
+  ActivityWindow,
+  formatActivity,
+  formatPartialProgress,
+  partialText,
+} from "../src/activity.ts";
 import { parentOptions } from "../src/cli.ts";
 import {
   formatRolesPrompt,
@@ -28,14 +34,12 @@ import {
   buildNotification,
   formatDuration,
   formatMessage,
-  formatPartialProgress,
   MESSAGE_TYPE,
   NOTIFICATION_TYPE,
   renderMessageNotification,
   renderNotification,
   sanitizeDisplayText,
   singleLine,
-  summarizeToolCall,
 } from "../src/notify.ts";
 import {
   boundedUtf8,
@@ -46,6 +50,7 @@ import {
   isProgress,
   isToolReachable,
   type Launch,
+  MAX_ACTIVITY_ENTRIES,
   MAX_CONCURRENT,
   MAX_HEADLINE_BYTES,
   MAX_MESSAGE_BYTES,
@@ -359,7 +364,7 @@ test("command completion exposes running IDs only in persistent modes", () => {
   assert.equal(isPersistentHostMode("json"), false);
 });
 
-test("summaries and partial reports bound UTF-8 independently and strip terminal escapes", () => {
+test("display helpers bound UTF-8 and strip terminal escapes", () => {
   assert.equal(sanitizeDisplayText(`${ESC}[31mred${ESC}[0m\r\nnext\u0007`), "red\nnext");
   const emojiSummary = singleLine(`Task ${"🚀".repeat(20)}`, 10);
   assert.equal([...emojiSummary].length, 10);
@@ -368,29 +373,108 @@ test("summaries and partial reports bound UTF-8 independently and strip terminal
 
   const utf8Cap = boundedUtf8("中文😀".repeat(200), 100);
   assert.ok(Buffer.byteLength(utf8Cap) <= 100 && !utf8Cap.includes("\uFFFD"));
+});
 
-  assert.equal(summarizeToolCall("grep", { pattern: "TODO", path: "src" }), "grep TODO in src");
-  assert.equal(summarizeToolCall("mcp__db__exec", { query: "SELECT 1" }), "mcp__db__exec");
+test("one activity window drives concurrent live summaries and interrupted reports", () => {
+  const calls = new ActivityWindow();
+  assert.equal(formatActivity(), "Processing…");
+  assert.equal(formatActivity(calls.snapshot()), "Processing…");
+  const read = { toolCallId: "private-id", toolName: "read" };
+  const grep = { toolCallId: "b", toolName: "grep" };
+  calls.record({ type: "tool_execution_start", ...read, args: { path: `${ESC}[31msrc\na.ts` } });
+  calls.record({ type: "tool_execution_start", ...grep, args: { pattern: "TODO", path: "src" } });
+  assert.equal(formatActivity(calls.snapshot()), "… grep TODO in src (+1 more)");
+  calls.record({ type: "tool_execution_end", ...grep, result: "private output", isError: false });
+  const progress = {
+    requests: 1,
+    tokens: 2,
+    partial: "Last assistant message:\nChecking.",
+    activity: calls.snapshot(),
+  };
+  assert.equal(isProgress(progress), true);
+  assert.equal(formatActivity(progress.activity), "… read src a.ts");
+  const partial = formatPartialProgress(progress);
+  assert.equal(
+    partial,
+    "Last assistant message:\nChecking.\n\nRecent tool activity:\n- read src a.ts (interrupted)\n- grep TODO in src",
+  );
+  assert.doesNotMatch(JSON.stringify(progress), /private/u);
+  calls.record({ type: "tool_execution_end", ...read, result: {}, isError: true });
+  assert.equal(formatActivity(calls.snapshot()), "✗ read src a.ts");
+  assert.match(
+    formatPartialProgress({ ...progress, activity: calls.snapshot() }) ?? "",
+    /read src a\.ts \(error\)$/u,
+  );
+  const other = { toolCallId: "c", toolName: "mcp__db__exec" };
+  calls.record({ type: "tool_execution_start", ...other, args: { query: "SELECT 1" } });
+  calls.record({ type: "tool_execution_end", ...other, result: {}, isError: false });
+  assert.equal(formatActivity(calls.snapshot()), "✓ mcp__db__exec");
+});
 
-  const partial = formatPartialProgress(
-    "Updated src/auth.ts.",
-    [
-      { summary: "edit src/auth.ts", state: "ok" },
-      { summary: "bash npm test", state: "running" },
-    ],
-    5,
-  );
-  assert.ok(partial);
-  const longIncomplete = formatIncompleteReport("e".repeat(MAX_REPORT_BYTES), partial);
+test("activity, assistant text and IPC stay bounded independently and reject invalid previews", () => {
+  const calls = new ActivityWindow();
+  const long = "😀".repeat(500);
+  for (let i = 0; i <= MAX_ACTIVITY_ENTRIES; i++) {
+    calls.record({
+      type: "tool_execution_start",
+      toolCallId: String(i),
+      toolName: "grep",
+      args: { pattern: long, path: long },
+    });
+  }
+  const activity = calls.snapshot();
+  assert.equal(activity.entries.length, MAX_ACTIVITY_ENTRIES);
+  assert.equal(activity.running, MAX_ACTIVITY_ENTRIES + 1);
+  assert.match(formatActivity(activity), /… \(\+8 more\)$/u);
+  const base = { requests: 1, tokens: 2, activity };
+  for (const text of [long.repeat(10), '"'.repeat(MAX_PROGRESS_BYTES)]) {
+    const progress = { ...base, partial: `Last assistant message:\n${partialText(text)}` };
+    const wire = JSON.stringify({ type: "progress", progress });
+    assert.ok(Buffer.byteLength(wire) <= MAX_PROGRESS_BYTES && !wire.includes("\uFFFD"));
+    assert.equal(isProgress(progress), true);
+    const partial = formatPartialProgress(progress);
+    assert.ok(partial);
+    assert.match(partial, /\[truncated\]\n\nRecent tool activity \(last 8 of 9\):/u);
+    const longIncomplete = formatIncompleteReport("e".repeat(MAX_REPORT_BYTES), partial);
+    assert.equal(
+      Buffer.byteLength(longIncomplete),
+      MAX_HEADLINE_BYTES + Buffer.byteLength(`\n\n${partial}`),
+    );
+  }
+  assert.equal(isProgress({ ...base, partial: "x".repeat(MAX_PROGRESS_BYTES) }), false);
+  assert.equal(isProgress({ ...base, activity: { ...activity, running: 1 } }), false);
   assert.equal(
-    Buffer.byteLength(longIncomplete),
-    MAX_HEADLINE_BYTES + Buffer.byteLength(`\n\n${partial}`),
-  );
-  assert.equal(isProgress({ requests: 1, tokens: 2, partial }), true);
-  assert.equal(
-    isProgress({ requests: 1, tokens: 2, partial: "x".repeat(MAX_PROGRESS_BYTES + 1) }),
+    isProgress({
+      ...base,
+      activity: { ...activity, entries: [...activity.entries, activity.entries[0]] },
+    }),
     false,
   );
+  for (const entry of [
+    { summary: "read", state: "maybe" },
+    { summary: "read", state: "ok", args: { secret: true } },
+    { summary: "read\u202e", state: "ok" },
+    { summary: "read\nbad", state: "ok" },
+    { summary: `${ESC}[2Jread`, state: "ok" },
+    { summary: long, state: "ok" },
+  ]) {
+    assert.equal(
+      isProgress({ ...base, activity: { total: 1, running: 0, entries: [entry] } }),
+      false,
+    );
+  }
+  // The oldest call no longer has a retained summary; never claim a settled tool is running.
+  for (let i = MAX_ACTIVITY_ENTRIES; i >= 0; i--) {
+    calls.record({
+      type: "tool_execution_end",
+      toolCallId: String(i),
+      toolName: "grep",
+      result: {},
+      isError: false,
+    });
+    if (i === 1) assert.equal(formatActivity(calls.snapshot()), "… 1 tool running");
+  }
+  assert.equal(formatActivity(calls.snapshot()), "✓ grep");
 });
 
 test("notification cards wrap summaries and expand into Markdown with full IDs", () => {
@@ -622,6 +706,7 @@ test("Tasks unifies ordinary and managed concurrency while isolating ordinary su
     const received: MessageEnvelope[] = [];
     let stopping = false;
     const execution: Execution = {
+      progress: undefined,
       ready: ready.promise,
       done: done.promise,
       run() {},

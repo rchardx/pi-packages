@@ -1,6 +1,12 @@
 import { randomUUID } from "node:crypto";
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type {
+  ExtensionAPI,
+  ExtensionContext,
+  ToolExecutionEndEvent,
+  ToolExecutionStartEvent,
+} from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { ActivityWindow, formatPartialProgress, partialText } from "./activity.ts";
 import {
   AgentInbox,
   formatWaitOutcome,
@@ -8,12 +14,7 @@ import {
   SubagentSendOutputSchema,
   waitTimeoutParameter,
 } from "./inbox.ts";
-import {
-  formatMessage,
-  formatPartialProgress,
-  summarizeToolCall,
-  type ToolActivityState,
-} from "./notify.ts";
+import { formatMessage } from "./notify.ts";
 import {
   boundedUtf8,
   CHILD_ENV,
@@ -24,9 +25,7 @@ import {
   hasNonZeroUsage,
   isToolReachable,
   MAIN_AGENT_ID,
-  MAX_ACTIVITY_ENTRIES,
   MAX_INBOX_MESSAGES,
-  MAX_PARTIAL_TEXT_BYTES,
   MAX_WAIT_SECONDS,
   MESSAGE_TYPE,
   type MessageEnvelope,
@@ -274,8 +273,7 @@ export default async function child(pi: ExtensionAPI) {
   let limited = false;
   let lastStopReason: string | undefined;
   let lastAssistantText: string | undefined;
-  let totalToolCalls = 0;
-  const activity: { id: string; summary: string; state: ToolActivityState }[] = [];
+  let activity = new ActivityWindow();
   let lastOutcome:
     | { status: "completed"; report: string }
     | { status: "limit_reached"; headline: string }
@@ -305,10 +303,12 @@ export default async function child(pi: ExtensionAPI) {
     scannedEntryCount = entries.length;
   };
 
-  const currentProgress = (): Progress => {
-    const partial = formatPartialProgress(lastAssistantText, activity, totalToolCalls);
-    return partial ? { requests, tokens, partial } : { requests, tokens };
-  };
+  const currentProgress = (): Progress => ({
+    requests,
+    tokens,
+    ...(lastAssistantText ? { partial: `Last assistant message:\n${lastAssistantText}` } : {}),
+    activity: activity.snapshot(),
+  });
 
   const sendProgress = () => {
     flushSessionUsageEntries();
@@ -382,27 +382,12 @@ export default async function child(pi: ExtensionAPI) {
     }
   });
 
-  pi.on("tool_execution_start", (event) => {
-    totalToolCalls++;
-    activity.push({
-      id: event.toolCallId,
-      summary: summarizeToolCall(event.toolName, event.args),
-      state: "running",
-    });
-    if (activity.length > MAX_ACTIVITY_ENTRIES) activity.shift();
+  const onToolExecution = (event: ToolExecutionStartEvent | ToolExecutionEndEvent) => {
+    activity.record(event);
     sendProgress();
-  });
-
-  pi.on("tool_execution_end", (event) => {
-    for (let index = activity.length - 1; index >= 0; index--) {
-      const entry = activity[index];
-      if (entry?.id === event.toolCallId) {
-        entry.state = event.isError ? "error" : "ok";
-        break;
-      }
-    }
-    sendProgress();
-  });
+  };
+  pi.on("tool_execution_start", onToolExecution);
+  pi.on("tool_execution_end", onToolExecution);
 
   pi.on("message_end", (event) => {
     if (event.message.role === "custom" && event.message.customType === MESSAGE_TYPE) {
@@ -430,7 +415,7 @@ export default async function child(pi: ExtensionAPI) {
       .join("\n");
     const trimmedText = text.trim();
     if (trimmedText && (message.stopReason !== "aborted" || lastAssistantText === undefined)) {
-      lastAssistantText = boundedUtf8(trimmedText, MAX_PARTIAL_TEXT_BYTES);
+      lastAssistantText = partialText(trimmedText);
     }
     if (message.stopReason === "stop" && trimmedText.length > 0) {
       lastOutcome = { status: "completed", report: boundedUtf8(text) };
@@ -485,8 +470,7 @@ export default async function child(pi: ExtensionAPI) {
       lastStopReason = undefined;
       lastAssistantText = undefined;
       lastOutcome = undefined;
-      totalToolCalls = 0;
-      activity.length = 0;
+      activity = new ActivityWindow();
       send({ type: "active" });
       return {
         entries: [
@@ -508,7 +492,7 @@ export default async function child(pi: ExtensionAPI) {
     closing = true;
     inbox.clear();
     flushSessionUsageEntries();
-    const partial = formatPartialProgress(lastAssistantText, activity, totalToolCalls);
+    const partial = formatPartialProgress(currentProgress());
     let result: Result;
     if (limited) {
       result = {

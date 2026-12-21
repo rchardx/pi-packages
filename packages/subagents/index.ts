@@ -7,6 +7,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import type { AutocompleteItem } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
+import { formatActivity } from "./src/activity.ts";
 import { MCP_RESOURCE_TOOLS, parentOptions } from "./src/cli.ts";
 import {
   formatRolesPrompt,
@@ -499,9 +500,15 @@ export default function subagents(pi: ExtensionAPI) {
         const running = tasks?.runningTasks() ?? [];
         const now = Date.now();
         const rows = running.map((child) => {
-          const header = child.role
-            ? `${child.id}  ${child.role}  running  ${formatDuration(now - child.startedAt)}`
-            : `${child.id}  running  ${formatDuration(now - child.startedAt)}`;
+          const role = child.role ? `  ${child.role}` : "";
+          const elapsed = formatDuration(now - child.startedAt);
+          if (ctx.mode === "tui") {
+            const progress = child.execution?.progress;
+            const requests = progress?.requests ?? 0;
+            const header = `${child.id.slice(0, 8)}${role}  ${elapsed}  ${requests} request${requests === 1 ? "" : "s"}`;
+            return `${header}\n  ${singleLine(child.task, 120)}\n  ${formatActivity(progress?.activity)}`;
+          }
+          const header = `${child.id}${role}  running  ${elapsed}`;
           const body = sanitizeDisplayText(boundedUtf8(child.task.trim(), 512))
             .split("\n")
             .map((line) => `  ${line}`)

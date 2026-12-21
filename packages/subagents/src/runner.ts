@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { getPackageDir } from "@earendil-works/pi-coding-agent";
+import { formatPartialProgress } from "./activity.ts";
 import {
   boundedUtf8,
   CHILD_ENV,
@@ -48,6 +49,7 @@ export type CancelClaim =
   | { accepted: false; reason: "stopping" | "finished" };
 
 export interface Execution {
+  readonly progress: Progress | undefined;
   ready: Promise<void>;
   done: Promise<Result>;
   run(): void;
@@ -239,11 +241,15 @@ export function startChild(launch: Launch, options: RunnerOptions = {}): Executi
       case "idle":
         if (launch.keepAlive && isResult(message.result)) {
           clearDeadline();
+          progress = undefined;
           options.onIdle?.(message.result);
         }
         break;
       case "active":
-        if (launch.keepAlive) armDeadline();
+        if (launch.keepAlive) {
+          progress = undefined;
+          armDeadline();
+        }
         break;
       case "extension_call":
         if (typeof message.requestId === "string") {
@@ -351,7 +357,7 @@ export function startChild(launch: Launch, options: RunnerOptions = {}): Executi
       // carries the child's own headline, which would duplicate this one.
       finalResult = {
         status: reason.status,
-        report: formatIncompleteReport(reason.report, progress?.partial),
+        report: formatIncompleteReport(reason.report, formatPartialProgress(progress)),
         requests,
         tokens,
       };
@@ -363,7 +369,7 @@ export function startChild(launch: Launch, options: RunnerOptions = {}): Executi
         : `Child exited without successful teardown (exit ${code}).`;
       finalResult = {
         status: "failed",
-        report: formatIncompleteReport(crashHeadline, progress?.partial),
+        report: formatIncompleteReport(crashHeadline, formatPartialProgress(progress)),
         requests,
         tokens,
       };
@@ -404,6 +410,9 @@ export function startChild(launch: Launch, options: RunnerOptions = {}): Executi
   return {
     ready,
     done,
+    get progress() {
+      return reason || result || exited || settled ? undefined : progress;
+    },
     run() {
       if (!started && !settled && !exited && !reason) {
         started = true;

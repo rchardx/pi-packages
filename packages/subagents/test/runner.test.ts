@@ -124,7 +124,8 @@ test("startChild handles IPC handshake, stdout draining, timeouts, crashes, and 
        process.send({type:'ready'});
        process.on('message', m => {
          if (m.type === 'run') {
-           process.send({type:'progress', progress:{requests:2, tokens:45, partial:'Recent tool activity:\\n- bash (interrupted)'}});
+           process.send({type:'progress', progress:{requests:2, tokens:45, activity:{total:1,running:1,entries:[{summary:'bash',state:'running'}]}}});
+           process.send({type:'progress', progress:{requests:999, tokens:0, activity:{entries:'invalid'}}});
            process.send({type:'send', requestId:'sync', message:'sync'});
          }
        });
@@ -134,9 +135,18 @@ test("startChild handles IPC handshake, stdout draining, timeouts, crashes, and 
     onSend: () => synced(),
   });
   await stubborn.ready;
+  const beforeRun = stubborn.progress;
+  assert.equal(beforeRun, undefined);
   stubborn.run();
   await afterSync;
-  const cancelled = await stubborn.cancel();
+  assert.deepEqual(stubborn.progress?.activity, {
+    total: 1,
+    running: 1,
+    entries: [{ summary: "bash", state: "running" }],
+  });
+  const stopping = stubborn.cancel();
+  assert.equal(stubborn.progress, undefined);
+  const cancelled = await stopping;
   assert.equal(cancelled.status, "cancelled");
   assert.equal(cancelled.requests, 2);
   assert.match(cancelled.report, /bash \(interrupted\)/u);
@@ -146,7 +156,7 @@ test("startChild handles IPC handshake, stdout draining, timeouts, crashes, and 
       `process.send({type:'ready'});
        process.on('message', m => {
          if (m.type === 'run') {
-           process.send({type:'progress', progress:{requests:1, tokens:12, partial:'Recent tool activity:\\n- write out.txt'}}, () => {
+           process.send({type:'progress', progress:{requests:1, tokens:12, activity:{total:1,running:0,entries:[{summary:'write out.txt',state:'error'}]}}}, () => {
              process.stderr.write('boom\\n');
              process.exit(2);
            });
@@ -156,7 +166,8 @@ test("startChild handles IPC handshake, stdout draining, timeouts, crashes, and 
   });
   await crashed.ready;
   crashed.run();
-  assert.match((await crashed.done).report, /exit 2[\s\S]*boom[\s\S]*write out\.txt/u);
+  assert.match((await crashed.done).report, /exit 2[\s\S]*boom[\s\S]*write out\.txt \(error\)/u);
+  assert.equal(crashed.progress, undefined);
 });
 
 if (process.platform !== "win32") {
@@ -263,6 +274,7 @@ test("startChild handles IPC delivery acks, validated model usage streaming, and
          process.on('message', msg => {
            if (msg.type === 'run') {
              process.send({type:'usage', usage:${JSON.stringify(validUsage)}});
+             process.send({type:'progress', progress:{requests:1, tokens:10, activity:{total:1,running:0,entries:[{summary:'swarm_post',state:'ok'}]}}});
              process.send({type:'idle', result:${JSON.stringify(success)}});
            } else if (msg.type === 'deliver') {
              if (msg.envelope.message === 'full') {
@@ -288,6 +300,7 @@ test("startChild handles IPC delivery acks, validated model usage streaming, and
   child.run();
   await new Promise((resolve) => setTimeout(resolve, 130));
   assert.equal(idleReports.length, 1);
+  assert.equal(child.progress, undefined);
   assert.deepEqual(usages, [validUsage]);
 
   assert.deepEqual(
@@ -299,5 +312,10 @@ test("startChild handles IPC delivery acks, validated model usage streaming, and
   assert.match(idleReports[1]?.report ?? "", /"ping":"board"/u);
 
   await child.deliver({ id: "d2", from: "main", to: "child-1", message: "hang" });
-  assert.equal((await child.done).status, "timed_out");
+  assert.deepEqual(await child.done, {
+    status: "timed_out",
+    requests: 0,
+    tokens: 0,
+    report: "Child execution deadline exceeded.",
+  });
 });
