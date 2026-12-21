@@ -19,13 +19,14 @@ untouched while folding built-in, `codemode`, and MCP tool calls onto compact
 rows:
 
 - **Collapsed (`expanded: false`, default):** merges status glyph (`•` pending
-  call, `◌` streaming partial output, `✓` completed, `✗` failed), tool title,
+  call, `…` streaming partial output, `✓` completed, `✗` failed), tool title,
   arguments, outcome summary (`+added / -removed` diff counts for `edit`, output
   line counts, background job start notices, or single-line error diagnostics),
   and execution duration onto a single backgroundless row aligned to Pi's
   `outputPad` horizontal margin. Non-error collapsed rows omit trailing
-  expand-keybinding text; failed rows keep the configured `app.tools.expand`
-  shortcut hint.
+  expand-keybinding text. Failed rows keep a short diagnostic and the configured
+  `app.tools.expand` shortcut when space permits. Narrow rows prioritize the
+  target and outcome over previews, secondary counts, and duration.
 - **Expanded (`Ctrl+O` globally, or left-click on an individual row in
   fullscreen TUI mode):** renders full syntax-highlighted file content
   (`write`/`read`), full intra-line diffs via Pi's `renderDiff` (`edit`),
@@ -35,6 +36,17 @@ rows:
   (`ask`, `bash_cancel`, `subagent*`, `swarm`, `web_fetch`, `web_search`) and
   other custom tools pass through unchanged, including Pi's default rendering
   for tools without dedicated handlers.
+
+The `@rchardx/pi-ui/compact` subpath exports these presentation helpers without
+loading the extension. Spread `compactTool({ call, result, expandedCall })` into
+a tool definition: `call` supplies a label and optional target, preview, or
+suffix; `result` supplies a summary, optional secondary metadata and expanded
+body. Use `expandedCall` only when the full arguments need a different view.
+For a standalone notification, `compactMessage(message, options, theme)` accepts
+the same fields together with status and optional duration. It supports `→`
+for messages, `!` for warnings and `-` with a cancelled or skipped summary.
+The label is plain text. Sanitize untrusted values with `sanitizeToolText`
+before styling other fields or building unpadded expanded components.
 
 ### Two-line inline statusline footer
 

@@ -1,4 +1,3 @@
-import { stripVTControlCharacters } from "node:util";
 import {
   type AgentToolResult,
   type CodemodeToolDetails,
@@ -7,82 +6,37 @@ import {
   highlightCode,
   renderDiff,
   type Theme,
-  type ToolDefinition,
   type ToolRendererResolver,
   type ToolRenderers,
-  type ToolRenderResultOptions,
 } from "@earendil-works/pi-coding-agent";
 import {
   type Component,
-  Container,
-  CURSOR_MARKER,
   getCapabilities,
   getImageDimensions,
   imageFallback,
   sliceByColumn,
   Text,
-  visibleWidth,
 } from "@earendil-works/pi-tui";
+import {
+  type CompactCall,
+  type CompactContext,
+  type CompactResult,
+  compactTool,
+  sanitizeToolText,
+} from "./compact.ts";
+import { INLINE_SGR_RESET } from "./inline.ts";
 
-type RenderContext = Parameters<NonNullable<ToolDefinition["renderResult"]>>[3];
-
-interface CompactCallParts {
-  text: string;
-  suffix: string;
-}
-
-interface ResultSummary {
-  summary: string;
-  meta: string[];
-  calls: string[];
-  body: string;
-}
-
-interface CompactLineOptions {
-  prefix: string;
-  body?: string | undefined;
-  bodySuffix?: string | undefined;
-  summary?: string | undefined;
-  meta?: readonly string[] | undefined;
-  outputPad?: number | undefined;
-}
-
-interface DynamicSlot extends Component {
-  set(inner: Component, onRender?: () => void): void;
-}
-
-interface CompactRowState {
-  callSlot?: DynamicSlot | undefined;
-  callParts?: CompactCallParts | undefined;
-  baseCallComponent?: Component | undefined;
-  callExpanded?: boolean | undefined;
-  callUnrendered?: boolean | undefined;
-}
-
-const INLINE_SGR_RESET = "\u001b[22;23;24;25;27;28;29;39m";
 const CODEMODE_SCRIPT_HEADER = /^Script (?:completed|failed)\nWall time [\d.]+ seconds\nOutput:\n$/;
-const EMPTY_LINES: string[] = [];
-const EMPTY_COMPONENT: Component = {
-  invalidate() {},
-  render: () => EMPTY_LINES,
-};
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/** Strip terminal escape sequences, cursor markers, and control characters while keeping tabs and newlines. */
-function sanitizeToolText(value: string): string {
-  return stripVTControlCharacters(value.replaceAll(CURSOR_MARKER, ""))
-    .replace(/\r\n?/gu, "\n")
-    .replace(/[\p{Cc}]/gu, (ch) => (ch === "\n" || ch === "\t" ? ch : ""));
-}
-
-/** Flatten arbitrary text into a single codepoint-safe display line. */
-function singleLine(value: string, max = 120): string {
+/** Bound retained argument and diagnostic previews without splitting graphemes. */
+function singleLine(value: string, columns = 120): string {
   const flat = sanitizeToolText(value).trim().replace(/\s+/gu, " ");
-  const chars = [...flat];
-  return chars.length <= max ? flat : `${chars.slice(0, Math.max(0, max - 1)).join("")}…`;
+  const preview = sliceByColumn(flat, 0, columns, true);
+  return preview === flat ? flat : `${sliceByColumn(preview, 0, columns - 1, true)}…`;
 }
 
 /** Flatten multi-line shell commands onto one row with explicit newline markers. */
@@ -93,175 +47,6 @@ function singleLineCommand(command: string): string {
     .map((line) => line.replace(/\s+/gu, " ").trim())
     .filter(Boolean)
     .join(" ⏎ ");
-}
-
-function horizontalMarginCols(width: number, outputPad: number): number {
-  return Math.min(Math.max(0, outputPad), Math.max(0, Math.floor((width - 1) / 2)));
-}
-
-function callBullet(theme: Pick<Theme, "fg">): string {
-  return theme.fg("dim", "•");
-}
-
-function statusGlyph(isPartial: boolean, isError: boolean, theme: Pick<Theme, "fg">): string {
-  if (isPartial) return theme.fg("accent", "◌");
-  return isError ? theme.fg("error", "✗") : theme.fg("muted", "✓");
-}
-
-function createDynamicSlot(onInvalidate?: () => void): DynamicSlot {
-  let current: Component = EMPTY_COMPONENT;
-  let onRender: (() => void) | undefined;
-  return {
-    set(next, hook) {
-      current = next;
-      onRender = hook;
-    },
-    invalidate() {
-      onInvalidate?.();
-      current.invalidate?.();
-    },
-    render(width) {
-      onRender?.();
-      return current.render(width);
-    },
-  };
-}
-
-function padComponent(inner: Component, outputPad: number): Component {
-  if (outputPad <= 0) return inner;
-  let cache: { width: number; source: readonly string[]; lines: string[] } | undefined;
-  return {
-    invalidate() {
-      cache = undefined;
-      inner.invalidate?.();
-    },
-    render(width) {
-      const marginCols = horizontalMarginCols(width, outputPad);
-      if (marginCols <= 0) return inner.render(width);
-      const contentWidth = Math.max(1, width - marginCols * 2);
-      const source = inner.render(contentWidth);
-      if (cache?.width === width && cache.source === source) return cache.lines;
-      const margin = " ".repeat(marginCols);
-      const lines = source.map((line) => (line ? margin + line : line));
-      cache = { width, source, lines };
-      return lines;
-    },
-  };
-}
-
-/**
- * Single-line TUI component that protects trailing metadata (duration, line count badge,
- * expand hint) while sharing remaining width between call arguments and outcome diagnostics.
- */
-function compactRowLine(options: CompactLineOptions, theme: Pick<Theme, "fg">): Component {
-  const { prefix, bodySuffix = "", outputPad = 0 } = options;
-  const cleanBody = (options.body ?? "").replaceAll("\n", " ⏎ ").replaceAll("\t", "   ");
-  const cleanSummary = (options.summary ?? "").replaceAll("\n", " ⏎ ").replaceAll("\t", "   ");
-  const cleanMetas = (options.meta ?? [])
-    .map((item) => item.replaceAll("\n", " ⏎ ").replaceAll("\t", "   "))
-    .filter(Boolean);
-  const sep = theme.fg("dim", " · ");
-  const sepWidth = visibleWidth(sep);
-  const summaryPart = cleanSummary ? sep + cleanSummary : "";
-  const fullMetaPart = cleanMetas.length > 0 ? sep + cleanMetas.join(sep) : "";
-  const full = prefix + cleanBody + bodySuffix + summaryPart + fullMetaPart;
-  const ellipsis = theme.fg("dim", "…");
-  const ellipsisWidth = visibleWidth(ellipsis);
-  const ending = INLINE_SGR_RESET + ellipsis;
-
-  function clip(text: string, maxCols: number): string {
-    if (maxCols <= 0) return "";
-    if (visibleWidth(text) <= maxCols) return text;
-    const budget = maxCols - ellipsisWidth;
-    if (budget <= 0) return maxCols >= ellipsisWidth ? ellipsis : "";
-    const preview = sliceByColumn(text, 0, budget, true);
-    return visibleWidth(preview) > 0 ? preview + ending : ellipsis;
-  }
-
-  function clipCallBody(maxCols: number): string {
-    const callText = cleanBody + bodySuffix;
-    if (visibleWidth(callText) <= maxCols) return callText;
-    if (!cleanBody) return clip(bodySuffix, maxCols);
-    const suffixWidth = visibleWidth(bodySuffix);
-    if (suffixWidth > 0 && maxCols - suffixWidth >= 8) {
-      return clip(cleanBody, maxCols - suffixWidth) + bodySuffix;
-    }
-    return clip(callText, maxCols);
-  }
-
-  function clipContent(contentWidth: number): string {
-    if (contentWidth <= 0) return "";
-    if (visibleWidth(full) <= contentWidth) return full;
-
-    const prefixWidth = visibleWidth(prefix);
-    const callWidth = visibleWidth(cleanBody + bodySuffix);
-
-    // Shed lower-priority leading metadata (+N lines, then duration) before dropping the expand hint or outcome.
-    for (let i = 0; i <= cleanMetas.length; i++) {
-      const metaPart = i < cleanMetas.length ? sep + cleanMetas.slice(i).join(sep) : "";
-      const metaWidth = visibleWidth(metaPart);
-
-      if (cleanSummary) {
-        const middleBudget = contentWidth - prefixWidth - metaWidth - sepWidth;
-        const minMiddle = callWidth === 0 ? 4 : i < cleanMetas.length - 1 ? 10 : 6;
-        if (middleBudget >= minMiddle) {
-          if (callWidth === 0) {
-            return prefix + sep + clip(cleanSummary, middleBudget) + metaPart;
-          }
-          const sumWidth = visibleWidth(cleanSummary);
-          const minCallFloor = middleBudget >= 10 ? 4 : 2;
-          const minCallCols = Math.min(
-            callWidth,
-            Math.max(minCallFloor, Math.floor((middleBudget * 2) / 5)),
-          );
-          const callCols = Math.max(middleBudget - sumWidth, minCallCols);
-          const renderedCall = clipCallBody(callCols);
-          const sumCols = middleBudget - visibleWidth(renderedCall);
-          if (sumCols >= 1) {
-            return prefix + renderedCall + sep + clip(cleanSummary, sumCols) + metaPart;
-          }
-        }
-      } else {
-        const bodyBudget = contentWidth - prefixWidth - metaWidth;
-        const minBody = i < cleanMetas.length ? 4 : 1;
-        if (bodyBudget >= minBody && callWidth > 0) {
-          return prefix + clipCallBody(bodyBudget) + metaPart;
-        }
-      }
-    }
-
-    return clip(full, contentWidth);
-  }
-
-  function renderRow(width: number): string {
-    if (width <= 0) return "";
-    const marginCols = horizontalMarginCols(width, outputPad);
-    const contentWidth = Math.max(1, width - marginCols * 2);
-    const clipped = clipContent(contentWidth);
-    return clipped && marginCols > 0 ? `${" ".repeat(marginCols)}${clipped}` : clipped;
-  }
-
-  let row: { width: number; lines: string[] } | undefined;
-  return {
-    invalidate() {
-      row = undefined;
-    },
-    render(width) {
-      if (row?.width !== width) row = { width, lines: [renderRow(width)] };
-      return row.lines;
-    },
-  };
-}
-
-function formatDuration(ms: number | undefined): string | undefined {
-  if (ms === undefined || !Number.isFinite(ms) || ms < 0) return undefined;
-  const seconds = ms / 1000;
-  if (seconds < 60) return `${seconds.toFixed(1)}s`;
-  const totalSeconds = Math.floor(seconds);
-  const minutes = Math.floor(totalSeconds / 60);
-  const remainder = totalSeconds % 60;
-  if (minutes < 60) return `${minutes}m ${remainder}s`;
-  return `${Math.floor(minutes / 60)}h ${minutes % 60}m ${remainder}s`;
 }
 
 function extractOutput(
@@ -356,66 +141,68 @@ function formatPathLabel(raw: unknown, theme: Theme, fallback = ""): string {
   return value ? theme.fg("accent", sanitizeToolText(value)) : theme.fg("toolOutput", "...");
 }
 
-function describeCompactCall(toolName: string, args: unknown, theme: Theme): CompactCallParts {
+function describeCompactCall(toolName: string, args: unknown, theme: Theme): CompactCall {
   const record = isRecord(args) ? args : undefined;
-  const title = (value: string) => theme.fg("toolTitle", theme.bold(value));
-
   if (toolName === "edit" || toolName === "write" || toolName === "read") {
-    const rawPath = record?.path ?? record?.file_path;
-    const text = `${title(toolName)} ${formatPathLabel(rawPath, theme)}`;
+    const target = formatPathLabel(record?.path ?? record?.file_path, theme);
+    let suffix = "";
     if (toolName === "edit") {
       const count = Array.isArray(record?.edits) ? record.edits.length : 0;
-      return { text, suffix: count > 1 ? theme.fg("dim", ` (${count} edits)`) : "" };
-    }
-    if (toolName === "read") {
+      if (count > 1) suffix = theme.fg("dim", ` (${count} edits)`);
+    } else if (toolName === "read") {
       const range = formatReadLineRange(
         record?.offset as number | undefined,
         record?.limit as number | undefined,
       );
-      return { text, suffix: range ? theme.fg("warning", range) : "" };
+      if (range) suffix = theme.fg("warning", range);
+    } else {
+      const source = typeof record?.content === "string" ? record.content : "";
+      const count = lineCount(source.replace(/\r\n?/gu, "\n"));
+      if (count) suffix = theme.fg("dim", ` (${lineLabel(count)})`);
     }
-    const source = typeof record?.content === "string" ? record.content : "";
-    const count = lineCount(source.replace(/\r\n?/gu, "\n"));
-    return { text, suffix: count ? theme.fg("dim", ` (${lineLabel(count)})`) : "" };
+    return { label: toolName, target, suffix };
   }
 
   if (toolName === "bash" || toolName === "powershell") {
-    const prompt = toolName === "powershell" ? "PS>" : "$";
+    const label = toolName === "powershell" ? "PS>" : "$";
     const rawCmd = record?.command;
-    const timeout =
+    const suffix =
       typeof record?.timeout === "number" && Number.isFinite(record.timeout)
         ? theme.fg("muted", ` (timeout ${record.timeout}s)`)
         : "";
     if (rawCmd != null && typeof rawCmd !== "string") {
-      return { text: `${title(prompt)} ${theme.fg("error", "[invalid arg]")}`, suffix: timeout };
+      return { label, target: theme.fg("error", "[invalid arg]"), suffix };
     }
     const command = singleLineCommand(rawCmd ?? "");
-    const cmdText = command ? title(command) : theme.fg("toolOutput", "...");
-    return { text: `${title(prompt)} ${cmdText}`, suffix: timeout };
+    const target = command
+      ? theme.fg("toolTitle", theme.bold(command))
+      : theme.fg("toolOutput", "...");
+    return { label, target, suffix };
   }
 
   if (toolName === "codemode") {
-    const label = title(toolName);
     const rawCode = record?.code;
     if (rawCode !== undefined && rawCode !== null && typeof rawCode !== "string") {
-      return { text: label, suffix: ` ${theme.fg("error", "[invalid arg]")}` };
+      return { label: toolName, target: theme.fg("error", "[invalid arg]") };
     }
     const code = typeof rawCode === "string" ? sanitizeToolText(rawCode).trim() : "";
-    if (!code) return { text: label, suffix: "" };
+    if (!code) return { label: toolName };
     const lines = code.split("\n");
     const firstMeaningful =
       lines
         .map((line) => line.trim())
         .find((line) => line.length > 0 && !line.startsWith("// @options:")) ?? "";
-    const countSuffix = theme.fg("dim", ` (${lineLabel(lines.length)})`);
-    const preview = firstMeaningful ? theme.fg("muted", singleLine(firstMeaningful, 96)) : "";
-    return { text: preview ? `${label}  ${preview}` : label, suffix: countSuffix };
+    return {
+      label: toolName,
+      preview: firstMeaningful ? theme.fg("muted", singleLine(firstMeaningful, 96)) : "",
+      suffix: theme.fg("dim", ` (${lineLabel(lines.length)})`),
+    };
   }
 
   if (toolName === "find" || toolName === "grep" || toolName === "ls") {
     const { path, pattern, ...options } = record ?? {};
     const location = formatPathLabel(path, theme, ".");
-    let body = location;
+    let target = location;
     if (toolName !== "ls") {
       const value = typeof pattern === "string" ? singleLine(pattern, 80) : "";
       const regex = toolName === "grep" && !options.literal;
@@ -423,18 +210,17 @@ function describeCompactCall(toolName: string, args: unknown, theme: Theme): Com
         pattern != null && typeof pattern !== "string"
           ? theme.fg("error", "[invalid arg]")
           : theme.fg("accent", regex ? `/${value}/` : value);
-      body = `${query} ${theme.fg("toolOutput", "in")} ${location}`;
+      target = `${query} ${theme.fg("toolOutput", "in")} ${location}`;
     }
     const extra = formatGenericArgs(options, false);
-    if (extra) body += theme.fg("muted", ` ${extra}`);
-    return { text: `${title(toolName)} ${body}`, suffix: "" };
+    if (extra) target += theme.fg("muted", ` ${extra}`);
+    return { label: toolName, target };
   }
 
-  const label = title(singleLine(formatMcpLabel(toolName)));
   const formatted = formatGenericArgs(args, false);
   return {
-    text: formatted ? `${label}  ${theme.fg("muted", formatted)}` : label,
-    suffix: "",
+    label: singleLine(formatMcpLabel(toolName)),
+    preview: formatted ? theme.fg("muted", formatted) : "",
   };
 }
 
@@ -442,11 +228,10 @@ function renderExpandedCall(
   toolName: string,
   args: unknown,
   theme: Theme,
-  context: RenderContext,
+  context: CompactContext,
   base: ToolRenderers | undefined,
-  state: CompactRowState,
+  icon: string,
 ): Component {
-  const pad = context.outputPad ?? 0;
   // Pi owns incremental write highlighting and script reuse. Keep its component in dedicated slot state.
   if (base?.renderCall && (toolName === "write" || toolName === "codemode")) {
     const clean = isRecord(args)
@@ -457,31 +242,21 @@ function renderExpandedCall(
           ]),
         )
       : args;
-    const inner = base.renderCall(clean, theme, {
-      ...context,
-      args: clean,
-      lastComponent: state.baseCallComponent,
-    });
-    state.baseCallComponent = inner;
-    return padComponent(inner, pad);
+    return base.renderCall(clean, theme, { ...context, args: clean });
   }
 
   const record = isRecord(args) ? args : undefined;
-  const icon =
-    context.isPartial && !context.isError
-      ? callBullet(theme)
-      : statusGlyph(Boolean(context.isPartial), Boolean(context.isError), theme);
   const title = (value: string) => theme.fg("toolTitle", theme.bold(value));
 
   if (toolName === "edit" || toolName === "write" || toolName === "read") {
     const call = describeCompactCall(toolName, args, theme);
-    const heading = `${icon} ${call.text}${call.suffix}`;
-    if (toolName !== "write") return new Text(heading, pad, 0);
+    const heading = `${icon} ${title(call.label)} ${call.target}${call.suffix}`;
+    if (toolName !== "write") return new Text(heading, 0, 0);
     const rawPath = record?.path ?? record?.file_path;
     const source = typeof record?.content === "string" ? sanitizeToolText(record.content) : "";
-    if (!source) return new Text(heading, pad, 0);
+    if (!source) return new Text(heading, 0, 0);
     const lang = typeof rawPath === "string" ? getLanguageFromPath(rawPath) : undefined;
-    return new Text(`${heading}\n\n${renderHighlightedBlock(source, lang, theme)}`, pad, 0);
+    return new Text(`${heading}\n\n${renderHighlightedBlock(source, lang, theme)}`, 0, 0);
   }
 
   if (toolName === "bash" || toolName === "powershell") {
@@ -501,18 +276,18 @@ function renderExpandedCall(
         : body
           ? title(body)
           : theme.fg("toolOutput", "...");
-    return new Text(`${icon} ${title(prompt)} ${styled}${timeout}`, pad, 0);
+    return new Text(`${icon} ${title(prompt)} ${styled}${timeout}`, 0, 0);
   }
 
   if (toolName === "codemode") {
     const label = `${icon} ${title(toolName)}`;
     const rawCode = record?.code;
     if (rawCode !== undefined && rawCode !== null && typeof rawCode !== "string") {
-      return new Text(`${label} ${theme.fg("error", "[invalid arg]")}`, pad, 0);
+      return new Text(`${label} ${theme.fg("error", "[invalid arg]")}`, 0, 0);
     }
     const code = typeof rawCode === "string" ? sanitizeToolText(rawCode).trim() : "";
-    if (!code) return new Text(label, pad, 0);
-    return new Text(`${label}\n\n${renderHighlightedBlock(code, "javascript", theme)}`, pad, 0);
+    if (!code) return new Text(label, 0, 0);
+    return new Text(`${label}\n\n${renderHighlightedBlock(code, "javascript", theme)}`, 0, 0);
   }
 
   if (toolName === "find" || toolName === "grep" || toolName === "ls") {
@@ -530,38 +305,12 @@ function renderExpandedCall(
     }
     const extra = formatGenericArgs(options, true);
     const suffix = extra ? theme.fg("muted", `\n${extra}`) : "";
-    return new Text(`${icon} ${title(toolName)} ${body}${suffix}`, pad, 0);
+    return new Text(`${icon} ${title(toolName)} ${body}${suffix}`, 0, 0);
   }
 
   const label = `${icon} ${title(sanitizeToolText(formatMcpLabel(toolName)))}`;
   const formatted = formatGenericArgs(args, true);
-  return new Text(formatted ? `${label}\n${theme.fg("muted", formatted)}` : label, pad, 0);
-}
-
-function renderCallComponent(
-  toolName: string,
-  args: unknown,
-  theme: Theme,
-  context: RenderContext,
-  base: ToolRenderers | undefined,
-  state: CompactRowState,
-): Component {
-  if (!context.expanded) {
-    state.baseCallComponent = undefined;
-    const call = describeCompactCall(toolName, args, theme);
-    state.callParts = call;
-    return compactRowLine(
-      {
-        prefix: `${callBullet(theme)} `,
-        body: call.text,
-        bodySuffix: call.suffix,
-        outputPad: context.outputPad,
-      },
-      theme,
-    );
-  }
-  state.callParts = undefined;
-  return renderExpandedCall(toolName, args, theme, context, base, state);
+  return new Text(formatted ? `${label}\n${theme.fg("muted", formatted)}` : label, 0, 0);
 }
 
 function formatCodemodeCalls(
@@ -577,7 +326,7 @@ function formatCodemodeCalls(
           ? theme.fg("success", "✓")
           : call.status === "error"
             ? theme.fg("error", "✗")
-            : theme.fg("muted", "⊘");
+            : theme.fg("muted", "- cancelled");
     const name = theme.fg("toolTitle", sanitizeToolText(call.name));
     const argPreview = call.args ? ` ${theme.fg("muted", sanitizeToolText(call.args))}` : "";
     const dur =
@@ -603,11 +352,10 @@ function formatCodemodeCalls(
 function summarizeResult(
   toolName: string,
   result: AgentToolResult<unknown>,
-  { expanded, isPartial }: ToolRenderResultOptions,
   theme: Theme,
-  context: RenderContext,
-): ResultSummary {
-  const { isError } = context;
+  context: CompactContext,
+): CompactResult {
+  const { isError, expanded, isPartial } = context;
   const args = isRecord(context.args) ? context.args : {};
   const details = isRecord(result.details) ? result.details : {};
   const path = args.path ?? args.file_path;
@@ -617,24 +365,13 @@ function summarizeResult(
   const rawCalls = script ? ((result.details as CodemodeToolDetails | undefined)?.calls ?? []) : [];
   const dim = (text: string) => theme.fg("dim", text);
   const warning = (text: string) => theme.fg("warning", text);
-  const duration = isPartial ? undefined : formatDuration(context.durationMs);
   const separator = dim(" · ");
 
-  // Omit expand shortcut clutter on non-error collapsed rows; retain it on errors and all expanded views.
-  function pack(summary: string, body = "", extraMeta = ""): ResultSummary {
-    const hint =
-      expanded || isError
-        ? context.keyHint("app.tools.expand", expanded ? "to collapse" : "to expand")
-        : "";
-    const meta = [extraMeta, duration && dim(duration), hint].filter((item): item is string =>
-      Boolean(item),
-    );
-    return {
-      summary,
-      meta,
-      calls: expanded && rawCalls.length ? formatCodemodeCalls(rawCalls, theme) : [],
-      body: expanded ? body : "",
-    };
+  function pack(summary: string, body = "", meta = ""): CompactResult {
+    if (!expanded) return { summary, meta };
+    const calls = formatCodemodeCalls(rawCalls, theme).join("\n");
+    const content = [calls, body].filter(Boolean).join("\n\n");
+    return content ? { summary, body: new Text(content, 0, 0) } : { summary };
   }
 
   // Writes and edits have authoritative structured inputs. The host's success
@@ -701,7 +438,9 @@ function summarizeResult(
     const parts: string[] = [];
     if (image) parts.push(dim("Image loaded"));
     if (truncation) {
-      parts.push(warning(`truncated (${truncation.outputLines}/${truncation.totalLines})`));
+      parts.push(
+        warning(sanitizeToolText(`truncated (${truncation.outputLines}/${truncation.totalLines})`)),
+      );
     } else if (!image) {
       // A user limit can append a notice without any structured line count.
       parts.push(dim(typeof args.limit === "number" ? "Read" : lineLabel(count)));
@@ -742,50 +481,6 @@ function summarizeResult(
   return pack(parts.join(separator), body);
 }
 
-function renderMergedCompactRow(
-  toolName: string,
-  result: AgentToolResult<unknown>,
-  options: ToolRenderResultOptions,
-  theme: Theme,
-  context: RenderContext,
-  cachedCall: CompactCallParts | undefined,
-): Component {
-  const call = cachedCall ?? describeCompactCall(toolName, context.args, theme);
-  const { summary, meta } = summarizeResult(toolName, result, options, theme, context);
-  const icon = statusGlyph(options.isPartial, context.isError, theme);
-  return compactRowLine(
-    {
-      prefix: `${icon} `,
-      body: call.text,
-      bodySuffix: call.suffix,
-      summary,
-      meta,
-      outputPad: context.outputPad,
-    },
-    theme,
-  );
-}
-
-function renderResultComponent(
-  toolName: string,
-  result: AgentToolResult<unknown>,
-  options: ToolRenderResultOptions,
-  theme: Theme,
-  context: RenderContext,
-): Component {
-  const pad = context.outputPad ?? 0;
-  const { summary, meta, calls, body } = summarizeResult(toolName, result, options, theme, context);
-  if (!options.expanded) {
-    const icon = statusGlyph(options.isPartial, context.isError, theme);
-    return compactRowLine({ prefix: `${icon} `, body: summary, meta, outputPad: pad }, theme);
-  }
-  const header = [summary, ...meta].filter(Boolean).join(theme.fg("dim", " · "));
-  const sections = [header];
-  if (calls.length) sections.push(calls.join("\n"));
-  if (body) sections.push(body);
-  return new Text(sections.join("\n\n"), pad, 0);
-}
-
 const COMPACT_TOOLS = new Set([
   "edit",
   "write",
@@ -805,58 +500,10 @@ const COMPACT_TOOLS = new Set([
 export const resolveCompactToolRenderer: ToolRendererResolver = (toolName, next) => {
   const base = next();
   if (!COMPACT_TOOLS.has(toolName) && !toolName.startsWith("mcp__")) return base;
-  return {
-    renderShell: "self",
-    renderCall(args, theme, context) {
-      const state = context.state as CompactRowState;
-      state.callSlot ??= createDynamicSlot(() => {
-        state.baseCallComponent = undefined;
-      });
-      const slot = state.callSlot;
-      state.callExpanded = context.expanded;
-      state.callUnrendered = true;
-      const view = renderCallComponent(toolName, args, theme, context, base, state);
-      slot.set(view, () => {
-        state.callUnrendered = false;
-      });
-      return slot;
-    },
-    renderResult(result, options, theme, context) {
-      const state = context.state as CompactRowState;
-      // In TUI rows, updateDisplay() calls renderCall then renderResult before painting:
-      // fold collapsed call + result onto one borderless line and emit 0 result lines.
-      if (!options.expanded && state.callUnrendered && state.callSlot) {
-        const merged = renderMergedCompactRow(
-          toolName,
-          result,
-          options,
-          theme,
-          context,
-          state.callParts,
-        );
-        state.callSlot.set(merged, () => {
-          state.callUnrendered = false;
-        });
-        return EMPTY_COMPONENT;
-      }
-      const output = renderResultComponent(toolName, result, options, theme, context);
-      // HTML export renders the call once, collapsed, and toggles only the result.
-      if (options.expanded && state.callExpanded === false) {
-        const view = new Container();
-        view.addChild(
-          renderCallComponent(
-            toolName,
-            context.args,
-            theme,
-            { ...context, expanded: true },
-            base,
-            state,
-          ),
-        );
-        view.addChild(output);
-        return view;
-      }
-      return output;
-    },
-  };
+  return compactTool({
+    call: (args, theme) => describeCompactCall(toolName, args, theme),
+    expandedCall: (args, theme, context, icon) =>
+      renderExpandedCall(toolName, args, theme, context, base, icon),
+    result: (result, context, theme) => summarizeResult(toolName, result, theme, context),
+  });
 };

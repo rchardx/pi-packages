@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { stripVTControlCharacters } from "node:util";
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { type Component, visibleWidth } from "@earendil-works/pi-tui";
 
@@ -28,6 +29,18 @@ export function assertClippedTitle(call: Component): void {
   const codes = [...prefix.slice(bold).matchAll(/\[([\d;]+)m/gu)].flatMap((m) => m[1]?.split(";"));
   assert.ok(codes.includes("22"), "The ellipsis must not inherit bold");
   assert.ok(codes.includes("39"), "The clipped title must close its foreground");
+}
+
+/** Check the whole composed content, excluding Pi's leading spacer. */
+export function assertCompactRow(lines: readonly string[], width: number): string {
+  assert.equal(lines.length, 1, JSON.stringify(lines));
+  assertCardLines(lines, width);
+  const row = lines.join("");
+  assert.doesNotMatch(row, /[\r\n\t]/u);
+  for (const sequence of row.split("\u001b[").slice(1)) {
+    assert.doesNotMatch(sequence, /^(?:4[0-9]|10[0-7])(?:;|m)/u, "No background");
+  }
+  return stripVTControlCharacters(row).trimEnd();
 }
 
 export function assertCardLines(lines: readonly string[], width: number): void {

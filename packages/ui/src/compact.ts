@@ -1,0 +1,322 @@
+import type {
+  AgentToolResult,
+  MessageRenderOptions,
+  Theme,
+  ToolDefinition,
+  ToolRenderResultOptions,
+} from "@earendil-works/pi-coding-agent";
+import {
+  type Component,
+  Container,
+  sliceByColumn,
+  Spacer,
+  Text,
+  visibleWidth,
+} from "@earendil-works/pi-tui";
+import { INLINE_SGR_RESET, sanitizeToolText } from "./inline.ts";
+
+export { sanitizeToolText };
+
+export type CompactContext<Args = unknown> = Omit<
+  Parameters<NonNullable<ToolDefinition["renderResult"]>>[3],
+  "args"
+> & {
+  args: Args;
+};
+
+/** Plain label; remaining fields are display text and may include trusted theme styles. */
+export interface CompactCall {
+  label: string;
+  target?: string;
+  preview?: string;
+  suffix?: string;
+}
+
+export interface CompactResult {
+  summary: string;
+  /** A secondary count or badge, dropped before the summary. */
+  meta?: string;
+  /** Include the word "cancelled" or "skipped" in the summary for the shared "-" glyph. */
+  status?: "warning" | "cancelled" | "skipped";
+  /** Rich, unpadded content. Only construct it when expanded. */
+  body?: Component;
+}
+
+const icons = {
+  pending: ["dim", "•"],
+  working: ["accent", "…"],
+  success: ["muted", "✓"],
+  error: ["error", "✗"],
+  warning: ["warning", "!"],
+  cancelled: ["muted", "-"],
+  skipped: ["muted", "-"],
+  message: ["accent", "→"],
+} as const;
+
+type Outcome = Omit<CompactResult, "status"> & {
+  status: keyof typeof icons;
+  durationMs?: number | undefined;
+};
+
+function horizontalMarginCols(width: number, outputPad: number): number {
+  return Math.min(Math.max(0, outputPad), Math.max(0, Math.floor((width - 1) / 2)));
+}
+
+function padComponent(inner: Component, outputPad: number): Component {
+  if (outputPad <= 0) return inner;
+  let cache: { width: number; source: readonly string[]; lines: string[] } | undefined;
+  return {
+    invalidate() {
+      cache = undefined;
+      inner.invalidate?.();
+    },
+    render(width) {
+      const marginCols = horizontalMarginCols(width, outputPad);
+      if (marginCols <= 0) return inner.render(width);
+      const contentWidth = Math.max(1, width - marginCols * 2);
+      const source = inner.render(contentWidth);
+      if (cache?.width === width && cache.source === source) return cache.lines;
+      const margin = " ".repeat(marginCols);
+      const lines = source.map((line) => (line ? margin + line : line));
+      cache = { width, source, lines };
+      return lines;
+    },
+  };
+}
+
+function formatDuration(ms: number | undefined): string | undefined {
+  if (ms === undefined || !Number.isFinite(ms) || ms < 0) return undefined;
+  const seconds = ms / 1000;
+  if (seconds < 60) return `${seconds.toFixed(1)}s`;
+  const totalSeconds = Math.floor(seconds);
+  const minutes = Math.floor(totalSeconds / 60);
+  const remainder = totalSeconds % 60;
+  if (minutes < 60) return `${minutes}m ${remainder}s`;
+  return `${Math.floor(minutes / 60)}h ${minutes % 60}m ${remainder}s`;
+}
+
+function glyph(status: Outcome["status"], theme: Theme): string {
+  const [color, icon] = icons[status];
+  return theme.fg(color, icon);
+}
+
+function heading(call: CompactCall, theme: Theme, includePreview = true): string {
+  const label = theme.fg("toolTitle", theme.bold(sanitizeToolText(call.label)));
+  return (
+    label +
+    (call.target ? ` ${call.target}` : "") +
+    (includePreview && call.preview ? `  ${call.preview}` : "")
+  );
+}
+
+function metadata(
+  outcome: Outcome,
+  options: Pick<MessageRenderOptions, "keyHint" | "expanded">,
+  theme: Theme,
+): string[] {
+  const duration = formatDuration(outcome.durationMs);
+  const hint =
+    options.expanded || outcome.status === "error"
+      ? options.keyHint("app.tools.expand", options.expanded ? "to collapse" : "to expand")
+      : "";
+  return [outcome.meta ?? "", duration ? theme.fg("dim", duration) : "", hint].filter(Boolean);
+}
+
+function expanded(
+  call: CompactCall | undefined,
+  outcome: Outcome,
+  options: MessageRenderOptions,
+  theme: Theme,
+): Component {
+  const view = new Container();
+  const title = call
+    ? `${glyph(outcome.status, theme)} ${heading(call, theme)}${call.suffix ?? ""}`
+    : "";
+  const header = [title, outcome.summary, ...metadata(outcome, options, theme)]
+    .filter(Boolean)
+    .join(theme.fg("dim", " · "));
+  view.addChild(new Text(header, 0, 0));
+  if (outcome.body) {
+    view.addChild(new Spacer(1));
+    view.addChild(outcome.body);
+  }
+  return padComponent(view, options.outputPad);
+}
+
+function compactLine(
+  call: CompactCall | undefined,
+  outcome: Outcome,
+  keyHint: MessageRenderOptions["keyHint"],
+  theme: Theme,
+): (width: number) => string {
+  const flat = (text: string) => text.replace(/\r\n?|\n/gu, " ⏎ ").replaceAll("\t", "   ");
+  const prefix = `${glyph(outcome.status, theme)} `;
+  const target = flat(call ? heading(call, theme, false) : outcome.summary);
+  const preview = call?.preview ? flat(`  ${call.preview}`) : "";
+  const suffix = flat(call?.suffix ?? "");
+  const summary = call ? flat(outcome.summary) : "";
+  const meta = metadata(outcome, { keyHint, expanded: false }, theme).map(flat).toReversed();
+  const sep = theme.fg("dim", " · ");
+  const ellipsis = theme.fg("dim", "…");
+
+  function clip(text: string, columns: number): string {
+    if (columns <= 0) return "";
+    if (visibleWidth(text) <= columns) return text;
+    const clipped = sliceByColumn(text, 0, columns - visibleWidth(ellipsis), true);
+    if (!visibleWidth(clipped)) return ellipsis;
+    return clipped + (clipped.includes("\u001b[") ? INLINE_SGR_RESET : "") + ellipsis;
+  }
+
+  function clipCall(columns: number): string {
+    const available = columns - visibleWidth(suffix);
+    const body = preview && columns >= targetWidth + 3 ? target + preview : target;
+    // Keep a read range attached to its path if there is room for both.
+    return suffix && available >= 8 ? clip(body, available) + suffix : clip(body + suffix, columns);
+  }
+
+  const targetWidth = visibleWidth(target + suffix);
+  const summaryWidth = visibleWidth(summary);
+  return (width) => {
+    const available = width - visibleWidth(prefix) - (summary ? visibleWidth(sep) : 0);
+    // Keep room for a recognizable target and diagnostic before secondary badges and time.
+    let tail = "";
+    for (const part of meta) {
+      const candidate = sep + part + tail;
+      const hint = outcome.status === "error" && !tail;
+      const minimum = Math.min(targetWidth, hint ? 8 : 14) + Math.min(summaryWidth, hint ? 10 : 16);
+      if (available - visibleWidth(candidate) < minimum) break;
+      tail = candidate;
+    }
+    const middle = available - visibleWidth(tail);
+    if (middle < 6) return clip(prefix + target + suffix, width);
+    if (!summary) return prefix + clipCall(middle) + tail;
+    const callCols = Math.max(
+      middle - summaryWidth,
+      Math.min(targetWidth, Math.floor(middle * 0.4)),
+    );
+    const left = clipCall(callCols);
+    return prefix + left + sep + clip(summary, middle - visibleWidth(left)) + tail;
+  };
+}
+
+/** Pi composes both slots before painting in the TUI, but paints the call first in HTML. */
+function row(
+  call: CompactCall | undefined,
+  { outputPad, keyHint }: MessageRenderOptions,
+  theme: Theme,
+  outcome: Outcome = { status: "pending", summary: "" },
+) {
+  let line: ((width: number) => string) | undefined;
+  let cache: { width: number; lines: string[] } | undefined;
+  return {
+    outcome,
+    painted: false,
+    invalidate() {
+      line = undefined;
+      cache = undefined;
+    },
+    render(width: number) {
+      this.painted = true;
+      if (cache?.width !== width) {
+        line ??= compactLine(call, this.outcome, keyHint, theme);
+        const pad = horizontalMarginCols(width, outputPad);
+        cache = { width, lines: [" ".repeat(pad) + line(width - pad * 2)] };
+      }
+      return cache.lines;
+    },
+  };
+}
+
+/** Standalone event with the same layout as a merged call and result. */
+export function compactMessage(
+  message: CompactCall & Outcome,
+  options: MessageRenderOptions,
+  theme: Theme,
+): Component {
+  return options.expanded
+    ? expanded(message, message, options, theme)
+    : row(message, options, theme, message);
+}
+
+interface RowState {
+  compactCall?: ReturnType<typeof row> | undefined;
+  expandedCall?: Component | undefined;
+}
+
+/** Spread the returned renderers into a tool definition. Never pass raw tool data as styled text. */
+export function compactTool<Args = unknown, Details = unknown>(owner: {
+  call(args: Args, theme: Theme): CompactCall;
+  result(
+    result: AgentToolResult<Details>,
+    context: CompactContext<Args>,
+    theme: Theme,
+  ): CompactResult;
+  expandedCall?(args: Args, theme: Theme, context: CompactContext<Args>, icon: string): Component;
+}) {
+  function expandedCall(args: Args, theme: Theme, context: CompactContext<Args>) {
+    const state: RowState = context.state;
+    if (owner.expandedCall) {
+      const icon = glyph(
+        context.isError ? "error" : context.isPartial ? "pending" : "success",
+        theme,
+      );
+      const inner = owner.expandedCall(
+        args,
+        theme,
+        { ...context, lastComponent: state.expandedCall },
+        icon,
+      );
+      state.expandedCall = inner;
+      return padComponent(inner, context.outputPad);
+    }
+    const call = owner.call(args, theme);
+    return new Text(`${heading(call, theme)}${call.suffix ?? ""}`, context.outputPad, 0);
+  }
+
+  return {
+    renderShell: "self" as const,
+    renderCall(args: Args, theme: Theme, context: CompactContext<Args>): Component {
+      const state: RowState = context.state;
+      if (context.expanded) {
+        state.compactCall = undefined;
+        return expandedCall(args, theme, context);
+      }
+      state.expandedCall = undefined;
+      state.compactCall = row(owner.call(args, theme), context, theme);
+      return state.compactCall;
+    },
+    renderResult(
+      result: AgentToolResult<Details>,
+      options: ToolRenderResultOptions,
+      theme: Theme,
+      context: CompactContext<Args>,
+    ): Component {
+      const state: RowState = context.state;
+      const parts = owner.result(result, context, theme);
+      const outcome: Outcome = {
+        ...parts,
+        status: context.isError
+          ? "error"
+          : options.isPartial
+            ? "working"
+            : (parts.status ?? "success"),
+        durationMs: options.isPartial ? undefined : context.durationMs,
+      };
+      if (!options.expanded) {
+        if (!state.compactCall || state.compactCall.painted)
+          return row(undefined, context, theme, outcome);
+        state.compactCall.outcome = outcome;
+        return new Container();
+      }
+      // A default expanded heading shows just the arguments: the result owns its actual status.
+      if (!owner.expandedCall) outcome.summary = `${glyph(outcome.status, theme)} ${parts.summary}`;
+      const output = expanded(undefined, outcome, context, theme);
+      if (!state.compactCall) return output;
+      // HTML toggles only results. Include the full call alongside the expanded result.
+      const view = new Container();
+      view.addChild(expandedCall(context.args, theme, context));
+      view.addChild(output);
+      return view;
+    },
+  };
+}

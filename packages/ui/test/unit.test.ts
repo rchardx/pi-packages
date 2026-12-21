@@ -6,6 +6,7 @@ import {
   createCodemodeExtension,
   createReadTool,
   createWriteToolDefinition,
+  CustomMessageComponent,
   type ExtensionAPI,
   type ExtensionContext,
   highlightCode,
@@ -26,7 +27,8 @@ import {
   TUI_KEYBINDINGS,
   TuiMainScreen,
 } from "@earendil-works/pi-tui";
-import { ansiTheme, assertCardLines } from "../../../scripts/card-assertions.ts";
+import { compactMessage, compactTool, sanitizeToolText } from "@rchardx/pi-ui/compact";
+import { ansiTheme, assertCardLines, assertCompactRow } from "../../../scripts/card-assertions.ts";
 import {
   accumulateSessionStats,
   createStatuslineFooter,
@@ -493,17 +495,14 @@ describe("compact tool rows", () => {
     const lines = tool.render(width);
     assert.equal(lines[0], "");
     const content = lines.slice(1);
-    assertCardLines(content, width);
+    if (expanded) assertCardLines(content, width);
     const raw = lines.join("");
     for (const sequence of unsafe) assert.ok(!raw.includes(sequence), JSON.stringify(sequence));
-    if (!expanded) assert.equal(raw.includes(`${ESC}[48;`), false, "No box background fill");
     return content;
   }
 
   function compact(tool: ToolExecutionComponent, width = 120) {
-    const lines = render(tool, false, width);
-    assert.equal(lines.length, 1);
-    return stripVTControlCharacters(lines[0] ?? "").trimEnd();
+    return assertCompactRow(render(tool, false, width), width);
   }
 
   function expanded(tool: ToolExecutionComponent, width = 120) {
@@ -532,6 +531,138 @@ describe("compact tool rows", () => {
     }
     for (const name of ["edit", "write", "bash", "codemode", "mcp__docs__search"]) {
       assert.equal(resolveCompactToolRenderer(name, () => custom)?.renderShell, "self");
+    }
+  });
+
+  test("replaces partial arguments, streaming output and final content in the same clickable row", () => {
+    const tool = card("bash");
+    const line = () => assertCompactRow(tool.render(80).slice(1), 80);
+    assert.equal(line(), "• $ ...");
+    tool.updateArgs({ command: "ec" });
+    assert.equal(line(), "• $ ec");
+    tool.updateArgs({ command: "echo hi" });
+    tool.setArgsComplete();
+    tool.markExecutionStarted();
+    tool.updateResult({ content: [text("hi")], isError: false }, true);
+    assert.equal(line(), "… $ echo hi · Running (1 line)");
+    tool.updateResult({ content: [text("hi")], isError: false, durationMs: 250 });
+    assert.equal(line(), "✓ $ echo hi · 1 line · 0.3s");
+    const click = () =>
+      tool.handleMouse({
+        type: "click",
+        button: "left",
+        x: 2,
+        y: 1,
+        screenX: 2,
+        screenY: 1,
+        width: 80,
+        height: tool.render(80).length,
+        shift: false,
+        alt: false,
+        ctrl: false,
+      });
+    assert.ok(click()?.handled);
+    assert.match(
+      stripVTControlCharacters(tool.render(80).join("\n")),
+      /ctrl\+g to collapse[\s\S]*hi/u,
+    );
+    assert.ok(click()?.handled);
+    assert.equal(line(), "✓ $ echo hi · 1 line · 0.3s");
+  });
+
+  test("standalone notifications share tool layout and expand without a second call", () => {
+    const message = new CustomMessageComponent(
+      {
+        role: "custom",
+        customType: "notice",
+        display: true,
+        timestamp: 1,
+        content: `first${controls}\nsecond`,
+      },
+      ({ content }, options, theme) => {
+        const clean = sanitizeToolText(String(content));
+        return compactMessage(
+          {
+            status: "message",
+            label: "notice",
+            target: theme.fg("accent", "送信者"),
+            summary: options.expanded ? "received" : clean,
+            ...(options.expanded ? { body: new Text(clean, 0, 0) } : {}),
+          },
+          options,
+          theme,
+        );
+      },
+    );
+    for (const pad of [0, 1]) {
+      message.setOutputPad(pad);
+      const full = `${" ".repeat(pad)}→ notice 送信者 · first ⏎ second`;
+      for (const width of [80, 16, 120]) {
+        const [gap, ...content] = message.render(width);
+        assert.equal(gap, "");
+        const line = assertCompactRow(content, width);
+        if (width >= 80) assert.equal(line, full);
+        for (const sequence of unsafe) assert.ok(!content.join("").includes(sequence));
+      }
+      message.setExpanded(true);
+      const lines = message.render(80).slice(1);
+      assertCardLines(lines, 80);
+      assert.match(
+        stripVTControlCharacters(lines.join("\n")),
+        /received · ctrl\+g to collapse[\s\S]*first\s+second/u,
+      );
+      message.setExpanded(false);
+    }
+  });
+
+  test("the public tool renderer composes styled and plain data, resizes, and handles orphan results", () => {
+    const renderer = compactTool<{ id: string }, { status: "cancelled" | "warning" }>({
+      call: ({ id }) => ({ label: "job", target: id, preview: "e\u0301大".repeat(40) }),
+      result: ({ details }, context) => ({
+        status: details.status,
+        summary: context.isError ? "denied" : details.status,
+      }),
+    });
+    const args = { id: "abc" };
+    for (const theme of [ansiTheme, { ...plainTheme, bold: (value: string) => value } as Theme]) {
+      const context = {
+        args,
+        state: {},
+        expanded: false,
+        isPartial: false,
+        isError: false,
+        outputPad: 0,
+        durationMs: 1250,
+        keyHint: (_id: string, label: string) => `alt+z ${label}`,
+      } as Parameters<typeof renderer.renderCall>[2];
+      const result = { content: [], details: { status: "cancelled" as const } };
+      const orphan = renderer.renderResult(result, context, theme, context);
+      assert.equal(assertCompactRow(orphan.render(80), 80), "- cancelled · 1.3s");
+      const call = renderer.renderCall(args, theme, context);
+      const output = renderer.renderResult(result, context, theme, context);
+      const wide = assertCompactRow(call.render(200), 200);
+      assert.match(wide, /^- job abc .* · cancelled · 1\.3s$/u);
+      for (let width = 1; width <= 80; width++) {
+        const lines = [...call.render(width), ...output.render(width)];
+        const row = assertCompactRow(lines, width);
+        assert.doesNotMatch(row, /(?:^|大| )e…/u);
+        if (theme !== ansiTheme) assert.equal(lines[0]?.includes(ESC), false);
+        if (width >= 24) assert.match(row, /^- job abc.* · cancelled/u);
+      }
+      assert.equal(assertCompactRow(call.render(200), 200), wide);
+      const open = { ...context, expanded: true };
+      const full = renderer.renderResult(result, open, theme, open);
+      assert.match(
+        stripVTControlCharacters(full.render(200).join("\n")),
+        /^job abc[^✓]*- cancelled · 1\.3s · alt\+z to collapse/u,
+      );
+      const failed = { ...context, isError: true };
+      const errorCall = renderer.renderCall(args, theme, failed);
+      const errorResult = renderer.renderResult(result, failed, theme, failed);
+      assert.match(
+        assertCompactRow([...errorCall.render(80), ...errorResult.render(80)], 80),
+        /^✗ job abc.* · denied · 1\.3s · alt\+z to expand$/u,
+      );
     }
   });
 
@@ -564,7 +695,7 @@ describe("compact tool rows", () => {
     for (let width = 52; width <= 64; width++) {
       assert.match(
         compact(wideError, width),
-        /^ ✗ read .* · Error: .* · 2\.3s · ctrl\+g to expand$/u,
+        /^ ✗ read .* · Error: query.* · ctrl\+g to expand$/u,
         `width=${width}`,
       );
     }
@@ -590,6 +721,7 @@ describe("compact tool rows", () => {
       assert.ok(renderer?.renderCall);
       const header = renderer.renderCall(args, ansiTheme, {
         expanded: false,
+        outputPad: 0,
         state: {},
       } as Parameters<typeof renderer.renderCall>[2]);
       const narrow = header.render(36);
@@ -621,6 +753,7 @@ describe("compact tool rows", () => {
     const row = {
       args,
       state: {},
+      outputPad: 0,
       expanded: false,
       isPartial: true,
       isError: false,
@@ -630,7 +763,7 @@ describe("compact tool rows", () => {
       renderer.renderCall(args, ansiTheme, row).render(80).join(""),
     );
     assert.match(previewText, /^• docs\/search /u);
-    assert.doesNotMatch(previewText, /◌|end-of-query/u);
+    assert.doesNotMatch(previewText, /Running|end-of-query/u);
     const collapsedText = stripVTControlCharacters(
       renderer
         .renderResult(
@@ -658,7 +791,7 @@ describe("compact tool rows", () => {
       fullText.trimEnd(),
       /^✓ docs\/search[\s\S]*end-of-query[\s\S]*Done · ctrl\+g to collapse$/u,
     );
-    assert.doesNotMatch(fullText, /◌/u);
+    assert.doesNotMatch(fullText, /Running/u);
   });
 
   test("merges shell progress and settled output onto one line without success expand clutter", () => {
@@ -666,7 +799,7 @@ describe("compact tool rows", () => {
     assert.equal(compact(tool), "• $ echo one ⏎ echo two (timeout 10s)");
     tool.updateResult({ content: [text("pending")], isError: false }, true);
     const running = compact(tool);
-    assert.match(running, /^◌ \$ echo one ⏎ echo two \(timeout 10s\) · Running \(1 line\)$/u);
+    assert.match(running, /^… \$ echo one ⏎ echo two \(timeout 10s\) · Running \(1 line\)$/u);
     assert.doesNotMatch(running, /ctrl\+g|to expand/u);
     assert.match(expanded(tool), /ctrl\+g to collapse[\s\S]*pending/u);
 
@@ -713,11 +846,7 @@ describe("compact tool rows", () => {
       assert.match(summary, preview);
       assert.doesNotMatch(summary, hidden);
       if (name === "bash") {
-        // Even at 64 columns with a 95-char command, diagnostic, duration, and expand hint survive.
-        assert.match(
-          compact(tool, 64),
-          /Error: Comman.* · \+2 lines · 0\.4s · ctrl\+g to expand$/u,
-        );
+        assert.match(compact(tool, 64), /Error: Command.* · 0\.4s · ctrl\+g to expand$/u);
       }
       assert.ok(expanded(tool).includes(output.replaceAll("\r\n", "\n")));
       compact(tool, 20);
@@ -767,7 +896,7 @@ describe("compact tool rows", () => {
       /^ ✗ github_enterp.* · Error: Validation .* · \+1 line · 0\.4s · ctrl\+g to expand$/u,
     );
 
-    // Narrow split panes shed +N lines and duration progressively while preserving the error hint.
+    // Small panes lose secondary information before the diagnostic.
     const paddedShellError = card("bash", { command: `echo ${"x".repeat(80)}` }, undefined, 1);
     paddedShellError.updateResult({
       content: [text("Oops\n\nCommand exited with code 1")],
@@ -776,13 +905,9 @@ describe("compact tool rows", () => {
     });
     assert.match(
       compact(paddedShellError, 48),
-      /^ ✗ \$ .* · Error: .* · 1\.0s · ctrl\+g to expand$/u,
+      /^ ✗ \$ echo .* · Error: Comm.* · ctrl\+g to expand$/u,
     );
-    for (let width = 32; width <= 56; width++) {
-      const rendered = compact(paddedShellError, width);
-      assert.ok(rendered.length <= width, `width=${width}`);
-      assert.match(rendered, /ctrl\+g to expand$/u, `width=${width}`);
-    }
+    assert.match(compact(paddedShellError, 32), /^ ✗ \$ echo .* · Error: Command/u);
   });
 
   test("expanded source delegates clean input to Pi with horizontal pad and survives theme/expansion changes", async (ctx) => {
@@ -851,6 +976,8 @@ describe("compact tool rows", () => {
   test("codemode separates nested calls and their costs from script output", () => {
     const tool = card("codemode", { code: "return 1;" });
     const calls = [
+      { name: "lookup", status: "error", error: `not available${controls}` },
+      { name: "fetch", status: "cancelled" },
       { name: "models.classify", status: "ok", cost: 0.0025 },
       { name: "models.generate", status: "ok", cost: 0.0175 },
     ];
@@ -859,9 +986,13 @@ describe("compact tool rows", () => {
       details: { calls },
       isError: false,
     });
-    assert.equal(compact(tool), "✓ codemode  return 1; (1 line) · 2 calls · 2 output lines");
+    assert.equal(
+      compact(tool),
+      "✓ codemode  return 1; (1 line) · 4 calls (1 failed) · 2 output lines",
+    );
     const full = expanded(tool);
     assert.doesNotMatch(full, /Wall time/u);
+    assert.match(full, /✗ lookup[\s\S]*not available[\s\S]*- cancelled fetch/u);
     assert.match(full, /models\.classify.*\$0\.0025[\s\S]*\$0\.02[\s\S]*first\nlast/u);
   });
 
