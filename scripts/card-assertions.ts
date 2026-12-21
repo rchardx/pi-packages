@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { stripVTControlCharacters } from "node:util";
 import type { Theme } from "@earendil-works/pi-coding-agent";
-import { type Component, visibleWidth } from "@earendil-works/pi-tui";
+import { visibleWidth } from "@earendil-works/pi-tui";
 
 export const ansiTheme = {
   bg: (_token: string, text: string) => `\u001b[48;5;236m${text}\u001b[49m`,
@@ -12,23 +12,6 @@ export const ansiTheme = {
 
 export function ansiKeyHint(_action: string, label: string): string {
   return ansiTheme.fg("dim", "ctrl+o") + ansiTheme.fg("muted", ` ${label}`);
-}
-
-/** All tool names start with a bold ASCII character. Clip inside that span. */
-export function assertClippedTitle(call: Component): void {
-  const ellipsis = ansiTheme.fg("dim", "…");
-  assert.deepEqual(call.render(1), [ellipsis]);
-  const lines = call.render(2);
-  assertCardLines(lines, 2);
-  assert.equal(lines.length, 1);
-  const line = lines.join("");
-  assert.ok(line.endsWith(ellipsis));
-  const prefix = line.slice(0, -ellipsis.length);
-  const bold = prefix.lastIndexOf("\u001b[1m");
-  assert.notEqual(bold, -1);
-  const codes = [...prefix.slice(bold).matchAll(/\[([\d;]+)m/gu)].flatMap((m) => m[1]?.split(";"));
-  assert.ok(codes.includes("22"), "The ellipsis must not inherit bold");
-  assert.ok(codes.includes("39"), "The clipped title must close its foreground");
 }
 
 /** Check the whole composed content, excluding Pi's leading spacer. */

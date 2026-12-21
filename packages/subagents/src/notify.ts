@@ -1,18 +1,17 @@
 import { getMarkdownTheme, type MessageRenderer } from "@earendil-works/pi-coding-agent";
-import { Box, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
+import { Markdown } from "@earendil-works/pi-tui";
+import { compactMessage } from "@rchardx/pi-ui/compact";
 import {
   boundedUtf8,
-  formatDuration,
   MAIN_AGENT_ID,
   type MessageEnvelope,
-  oneLineText,
   type Result,
   type Status,
   sanitizeDisplayText,
   singleLine,
 } from "./protocol.ts";
 
-export { formatDuration, MESSAGE_TYPE, sanitizeDisplayText, singleLine } from "./protocol.ts";
+export { MESSAGE_TYPE } from "./protocol.ts";
 export const NOTIFICATION_TYPE = "subagent:result";
 
 export interface ResultDetails extends Result {
@@ -62,73 +61,67 @@ export function formatMessage(envelope: MessageEnvelope): string {
   return `Message from ${sender}:\n\n${envelope.message}`;
 }
 
-/** Collapsed one-line card; expanded view adds full ID, usage counts, and report. */
-export const renderNotification: MessageRenderer<ResultDetails> = (message, options, theme) => {
-  const details = message.details;
+function markdown(value: string) {
+  const text = sanitizeDisplayText(value).trim();
+  return text ? { body: new Markdown(text, 0, 0, getMarkdownTheme()) } : {};
+}
+
+export const renderNotification: MessageRenderer<ResultDetails> = ({ details }, options, theme) => {
   if (!details) return undefined;
-  const succeeded = details.status === "completed";
-  const icon = succeeded ? theme.fg("success", "✓") : theme.fg("error", "✗");
-  const label = details.role
-    ? `subagent ${details.id.slice(0, 8)} (${details.role})`
-    : `subagent ${details.id.slice(0, 8)}`;
-  const sep = theme.fg("dim", " · ");
-  const status = theme.fg(
-    succeeded ? "muted" : "error",
-    sanitizeDisplayText(statusPhrase(details.status)),
+  const { expanded } = options;
+  const { status, durationMs, requests, tokens } = details;
+  const id = sanitizeDisplayText(details.id);
+  const role = details.role ? ` (${sanitizeDisplayText(details.role)})` : "";
+  const task = sanitizeDisplayText(details.task);
+  const usage = `${requests} request${requests === 1 ? "" : "s"} · ${tokens} tokens`;
+  return compactMessage(
+    {
+      label: "subagent",
+      target: theme.fg("accent", (expanded ? id : id.slice(0, 8)) + role),
+      status: status === "completed" ? "success" : status === "cancelled" ? "cancelled" : "error",
+      summary: sanitizeDisplayText(statusPhrase(status)),
+      summaryDetail: task ? theme.fg("muted", ` · ${task}`) : "",
+      durationMs,
+      ...(expanded
+        ? {
+            meta: theme.fg("dim", sanitizeDisplayText(usage)),
+            ...markdown(details.report),
+          }
+        : {}),
+    },
+    options,
+    theme,
   );
-  const duration = theme.fg("dim", formatDuration(details.durationMs));
-  const task = theme.fg("muted", sanitizeDisplayText(details.task).replaceAll("\n", " "));
-  const headline =
-    `${icon} ${theme.fg("customMessageText", theme.bold(sanitizeDisplayText(label)))}` +
-    `${sep}${status}${sep}${duration}${sep}${task}`;
-  const box = new Box(options.outputPad, 1, (text) => theme.bg("customMessageBg", text));
-  box.addChild(options.expanded ? new Text(headline, 0, 0) : oneLineText(headline, theme));
-  if (options.expanded) {
-    const requestLabel = details.requests === 1 ? "1 request" : `${details.requests} requests`;
-    box.addChild(
-      new Text(
-        theme.fg(
-          "dim",
-          sanitizeDisplayText(`${details.id} · ${requestLabel} · ${details.tokens} tokens`),
-        ),
-        0,
-        0,
-      ),
-    );
-    const report = sanitizeDisplayText(details.report).trim();
-    if (report) {
-      box.addChild(new Spacer(1));
-      box.addChild(new Markdown(report, 0, 0, getMarkdownTheme()));
-    }
-  }
-  return box;
 };
 
-/** Collapsed one-line message card; expanded view reveals full endpoints and Markdown body. */
 export const renderMessageNotification: MessageRenderer<MessageEnvelope> = (
-  message,
+  { details },
   options,
   theme,
 ) => {
-  const details = message.details;
   if (!details) return undefined;
-  const senderLabel =
-    details.from === MAIN_AGENT_ID ? MAIN_AGENT_ID : `subagent ${details.from.slice(0, 8)}`;
-  const sender = `${theme.fg("accent", "✉")} ${theme.fg("customMessageText", theme.bold(sanitizeDisplayText(senderLabel)))}`;
-  const headline = options.expanded
-    ? sender
-    : `${sender}${theme.fg("dim", " · ")}${theme.fg("muted", singleLine(details.message))}`;
-  const box = new Box(options.outputPad, 1, (text) => theme.bg("customMessageBg", text));
-  box.addChild(options.expanded ? new Text(headline, 0, 0) : oneLineText(headline, theme));
-  if (options.expanded) {
-    box.addChild(
-      new Text(theme.fg("dim", sanitizeDisplayText(`${details.from} → ${details.to}`)), 0, 0),
-    );
-    const body = sanitizeDisplayText(details.message).trim();
-    if (body) {
-      box.addChild(new Spacer(1));
-      box.addChild(new Markdown(body, 0, 0, getMarkdownTheme()));
-    }
-  }
-  return box;
+  const from = sanitizeDisplayText(details.from);
+  const main = from === MAIN_AGENT_ID;
+  const sender = main ? "" : from.slice(0, 8);
+  return compactMessage(
+    {
+      status: "message",
+      label: main ? MAIN_AGENT_ID : "subagent",
+      summary: "",
+      ...(options.expanded
+        ? {
+            target: theme.fg(
+              "accent",
+              `${main ? "" : from + " "}→ ${sanitizeDisplayText(details.to)}`,
+            ),
+            ...markdown(details.message),
+          }
+        : {
+            target: sender && theme.fg("accent", sender),
+            preview: theme.fg("muted", singleLine(details.message, Infinity)),
+          }),
+    },
+    options,
+    theme,
+  );
 };
