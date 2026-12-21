@@ -673,6 +673,12 @@ describe("compact tool rows", () => {
     assert.equal(compact(padded), " ✓ read first ⏎ second · 1 line");
     assert.match(expanded(padded), /^ ✓ read first\n/u);
 
+    const write = card("write", { path: "config.json", content: "{}" }, undefined, 1);
+    write.updateResult({ content: [text("ok")], isError: false, durationMs: 200 });
+    assert.equal(compact(write, 38), " ✓ write config.json · Written · 0.2s");
+    write.updateResult({ content: [text("Access denied")], isError: true });
+    assert.equal(compact(write, 44), " ✗ write config.json · Error: Access denied");
+
     // Unbounded grep options clip inside the argument body so outcome summaries remain visible.
     const verboseGrep = card("grep", {
       pattern: "hello",

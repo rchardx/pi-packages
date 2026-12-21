@@ -168,22 +168,27 @@ function compactLine(
   }
 
   function clipCall(columns: number): string {
-    const available = columns - visibleWidth(suffix);
-    const body = preview && columns >= targetWidth + 3 ? target + preview : target;
-    // Keep a read range attached to its path if there is room for both.
-    return suffix && available >= 8 ? clip(body, available) + suffix : clip(body + suffix, columns);
+    if (columns < targetWidth + suffixWidth) return clip(target, columns);
+    const available = columns - suffixWidth;
+    const body = preview && available >= targetWidth + 3 ? target + preview : target;
+    return clip(body, available) + suffix;
   }
 
-  const targetWidth = visibleWidth(target + suffix);
+  const targetWidth = visibleWidth(target);
+  const suffixWidth = visibleWidth(suffix);
   const summaryWidth = visibleWidth(summary);
   return (width) => {
     const available = width - visibleWidth(prefix) - (summary ? visibleWidth(sep) : 0);
     // Keep room for a recognizable target and diagnostic before secondary badges and time.
+    const primaryWidth = targetWidth + summaryWidth;
     let tail = "";
     for (const part of meta) {
       const candidate = sep + part + tail;
       const hint = outcome.status === "error" && !tail;
-      const minimum = Math.min(targetWidth, hint ? 8 : 14) + Math.min(summaryWidth, hint ? 10 : 16);
+      const minimum =
+        primaryWidth <= available
+          ? primaryWidth
+          : Math.min(targetWidth, hint ? 10 : 14) + Math.min(summaryWidth, hint ? 12 : 16);
       if (available - visibleWidth(candidate) < minimum) break;
       tail = candidate;
     }
