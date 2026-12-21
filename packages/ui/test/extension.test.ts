@@ -236,6 +236,14 @@ test("/context snapshots the active window without sending a prompt or consuming
   sm.branch(before);
   sm.appendCompaction("retained", null, 800);
   sm.appendCompaction("latest", null, 500);
+  sm.appendMessage({
+    role: "toolResult",
+    toolName: "read",
+    toolCallId: "no-retained-call",
+    content: [{ type: "text", text: "result body".repeat(40) }],
+    isError: false,
+    timestamp: 1,
+  });
   const leaf = sm.getLeafId();
 
   let usage: ReturnType<typeof session.getContextUsage> = {
@@ -280,6 +288,7 @@ test("/context snapshots the active window without sending a prompt or consuming
   const next = session.prompt("/context");
   await t.waitFor(() => assert.match(output(), /~84k \/ 200k · 42\.0%/u));
   assert.match(output(), /Remaining\s+~116k/u);
+  assert.match(output(), /Largest retained tool results[\s\S]*~110\s+read/u);
   input("\u001b");
   await next;
   assert.equal(sm.getLeafId(), leaf);

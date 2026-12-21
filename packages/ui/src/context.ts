@@ -1,4 +1,8 @@
-import { getCurrentSystemMessage } from "@earendil-works/pi-ai";
+import {
+  getCurrentSystemMessage,
+  type ToolCall,
+  type ToolResultMessage,
+} from "@earendil-works/pi-ai";
 import {
   estimateTokens,
   type ExtensionContext,
@@ -16,23 +20,103 @@ export function estimateComposition(messages: SessionProjection["messages"]) {
     "System & tools": system ? estimateTokens(system) : undefined,
     Other: 0,
   };
+  let calls: ToolCall[] = [];
+  const largest: { tokens: number; message: Result; calls: ToolCall[] }[] = [];
   for (const message of messages) {
     switch (message.role) {
       case "system":
         break;
       case "bashExecution":
-      case "toolResult":
-        totals["Tool results"] += estimateTokens(message);
+      case "toolResult": {
+        const tokens = estimateTokens(message);
+        totals["Tool results"] += tokens;
+        if (!tokens || (message.role === "bashExecution" && !message.output)) break;
+        largest.push({ tokens, message, calls });
+        // Stable sort keeps projection order for ties, including at the cutoff.
+        largest.sort((a, b) => b.tokens - a.tokens);
+        if (largest.length > 5) largest.pop();
         break;
+      }
       case "user":
       case "assistant":
         totals.Conversation += estimateTokens(message);
+        calls =
+          message.role === "assistant"
+            ? message.content.filter((block) => block.type === "toolCall")
+            : [];
         break;
       default:
         totals.Other += estimateTokens(message);
     }
   }
-  return totals;
+  return {
+    totals,
+    largest: largest.map(({ tokens, message, calls }) => ({
+      tokens,
+      label: resultLabel(message, calls),
+    })),
+  };
+}
+
+type Result = Extract<
+  SessionProjection["messages"][number],
+  { role: "toolResult" | "bashExecution" }
+>;
+
+// Only display fixed, recognizable targets. Never preview arbitrary arguments,
+// infer a target from the result body, or show parent directories.
+const projectFiles = new Set([
+  "AGENTS.md",
+  "README.md",
+  "package.json",
+  "package-lock.json",
+  "tsconfig.json",
+  "Cargo.toml",
+  "go.mod",
+  "pyproject.toml",
+]);
+
+function resultTarget(message: ToolResultMessage, calls: ToolCall[]) {
+  const [call, duplicate] = calls.filter(({ id }) => id && id === message.toolCallId);
+  if (!call || duplicate || call.name !== message.toolName) return;
+  switch (call.name) {
+    case "read":
+    case "edit":
+    case "write": {
+      const { path } = call.arguments;
+      if (typeof path !== "string" || /[\p{C}\p{Zl}\p{Zp}?#@=&%]|:\/\//u.test(path)) return;
+      const file = path.slice(Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) + 1);
+      if (projectFiles.has(file)) return file === path ? file : `…/${file}`;
+      break;
+    }
+    case "bash":
+    case "powershell": {
+      const { command } = call.arguments;
+      if (command === "npm test" || command === "npm run check" || command === "git status")
+        return command;
+      break;
+    }
+    case "codemode": {
+      const count = message.nestedCalls?.complete && message.nestedCalls.calls.length;
+      if (count) return `${count} nested call${count === 1 ? "" : "s"}`;
+      break;
+    }
+  }
+}
+
+function resultLabel(message: Result, calls: ToolCall[]) {
+  if (message.role === "bashExecution") {
+    if (message.cancelled) return "shell (cancelled)";
+    return message.exitCode ? "shell (error)" : "shell";
+  }
+  const name = /^[\w.:-]+$/u.test(message.toolName) ? message.toolName : "tool";
+  return [
+    name.length > 32 ? `${name.slice(0, 31)}…` : name,
+    resultTarget(message, calls),
+    message.isError && "(error)",
+  ]
+    .filter(Boolean)
+    .join(" ");
 }
 
 function estimate(tokens: number | null | undefined) {
@@ -48,7 +132,7 @@ export async function inspectContext(ctx: ExtensionContext, autoCompact: boolean
   const compactions = sessionManager
     .getBranch()
     .filter((entry) => entry.type === "compaction").length;
-  const totals = estimateComposition(sessionManager.buildSessionProjection().messages);
+  const { totals, largest } = estimateComposition(sessionManager.buildSessionProjection().messages);
 
   await ctx.ui.custom<void>(
     (tui, theme, keys, done) => {
@@ -68,8 +152,15 @@ export async function inspectContext(ctx: ExtensionContext, autoCompact: boolean
         theme.fg("accent", "Estimated composition"),
         ...Object.entries(totals).map(([label, tokens]) => row(label, estimate(tokens))),
         "",
-        theme.fg("muted", "Local estimates may differ from the window total."),
       ];
+      if (largest.length) {
+        lines.push(
+          theme.fg("accent", "Largest retained tool results"),
+          ...largest.map(({ tokens, label }) => `  ${estimate(tokens).padEnd(8)}${label}`),
+          "",
+        );
+      }
+      lines.push(theme.fg("muted", "Local estimates, not window totals or billed tokens."));
       const view = new ScrollView(new Text(lines.join("\n"), 0, 0), { scrollbar: "hidden" });
       const cancel = keys.getKeys("tui.select.cancel")[0];
       let closed = false;
