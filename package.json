@@ -35,13 +35,5 @@
     "tsx": "4.23.15",
     "typebox": "1.3.27",
     "typescript": "7.0.2"
-  },
-  "overrides": {
-    "@earendil-works/pi-coding-agent@1.10.0": {
-      "minimatch": "11.0.10"
-    },
-    "micromark-extension-math": {
-      "katex": "0.18.2"
-    }
   }
 }
