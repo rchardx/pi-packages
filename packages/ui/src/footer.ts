@@ -269,79 +269,92 @@ export function accumulateSessionStats(entries: readonly SessionEntry[]): {
   };
 }
 
-export function renderStatuslineRows(
+function renderLocationRow(
   state: StatuslineState,
   width: number,
   theme: FooterTheme,
-): [string, string] {
-  let pwd = sanitizeIdentifier(formatCwd(state.cwd, state.home));
-  const cleanBranch = state.branch ? sanitizeIdentifier(state.branch) : "";
-  if (cleanBranch.trim()) pwd = `${pwd} (${cleanBranch})`;
-  const cleanSessionName = state.sessionName ? sanitizePlainText(state.sessionName) : "";
-  if (cleanSessionName) pwd = `${pwd} • ${cleanSessionName}`;
-
-  const location = theme.fg("dim", pwd);
-  const separator = theme.fg("dim", " · ");
+  separator: string,
+): string {
+  const segments: string[] = [];
   const ellipsis = theme.fg("dim", "...");
-  const statuses = orderExtensionStatuses(state.extensionStatuses);
-  let pwdLine: string;
-  if (statuses.length === 0) {
-    pwdLine = truncateToWidth(location, width, ellipsis);
-  } else {
-    const statusText = statuses
-      .map((status) =>
-        status.includes("\u001b")
-          ? status.endsWith("\u001b[0m")
-            ? status
-            : `${status}\u001b[0m`
-          : theme.fg("dim", status),
-      )
-      .join(separator);
-    const fullLine = `${location}${separator}${statusText}`;
-    const availableForLocation = width - visibleWidth(separator) - visibleWidth(statusText);
-    if (visibleWidth(fullLine) <= width) {
-      pwdLine = fullLine;
-    } else if (availableForLocation > visibleWidth(ellipsis)) {
-      const truncatedLocation = truncateToWidth(location, availableForLocation, ellipsis);
-      pwdLine = `${truncatedLocation}${separator}${statusText}`;
-    } else {
-      pwdLine = truncateToWidth(statusText, width, ellipsis);
+  let remaining = width;
+  for (const status of orderExtensionStatuses(state.extensionStatuses)) {
+    const cells = visibleWidth(status);
+    if (!cells) continue;
+    const styled = status.includes("\u001b")
+      ? status.endsWith("\u001b[0m")
+        ? status
+        : `${status}\u001b[0m`
+      : theme.fg("dim", status);
+    if (cells > remaining) {
+      // Spend the last usable columns on active work before the location.
+      if (!segments.length || remaining > visibleWidth(ellipsis)) {
+        segments.push(truncateToWidth(styled, remaining, ellipsis));
+      }
+      return segments.join(separator);
+    }
+    segments.push(styled);
+    remaining -= cells + visibleWidth(separator);
+  }
+
+  if (remaining > 0) {
+    const cwd = sanitizeIdentifier(formatCwd(state.cwd, state.home));
+    const branch = state.branch ? sanitizeIdentifier(state.branch) : "";
+    const session = state.sessionName ? sanitizePlainText(state.sessionName) : "";
+    const location = branch.trim() ? `${cwd} (${branch})` : cwd;
+    const full = session ? `${location} • ${session}` : location;
+    const prefix = [full, location, cwd].find((text) => visibleWidth(text) <= remaining);
+    if (prefix) segments.unshift(theme.fg("dim", prefix));
+    else if (remaining > visibleWidth(ellipsis) || !segments.length) {
+      segments.unshift(truncateToWidth(theme.fg("dim", cwd), remaining, ellipsis));
     }
   }
+  return segments.join(separator);
+}
 
-  const rawModelName = state.model ? sanitizeIdentifier(state.model.id) : "";
-  const modelName = rawModelName.trim() ? rawModelName : "no-model";
-  let modelText = modelName;
-  if (state.model?.reasoning) {
-    const level = sanitizePlainText(state.thinkingLevel) || "off";
-    modelText = `${modelName} • ${level}`;
-  }
-  const providerName = state.model ? sanitizeIdentifier(state.model.provider) : "";
-  if (state.availableProviderCount > 1 && providerName.trim()) {
-    modelText = `${modelText} (${providerName})`;
+function renderUsageRow(
+  state: StatuslineState,
+  width: number,
+  theme: FooterTheme,
+  separator: string,
+): string {
+  const { usageTotals, contextUsage, model } = state;
+  const percent = contextUsage?.percent;
+  const context = percent == null ? "?" : `${percent.toFixed(1)}%`;
+  const level = percent ?? 0;
+  const color = level > 90 ? "error" : level > 70 ? "warning" : "dim";
+  const modelWidth = width - visibleWidth(context) - visibleWidth(separator);
+  if (modelWidth <= 0)
+    return truncateToWidth(theme.fg(color, context), width, theme.fg("dim", "…"));
+
+  const id = model ? sanitizeIdentifier(model.id) : "";
+  const name = id.trim() ? id : "no-model";
+  let remaining = modelWidth - visibleWidth(name);
+  if (remaining < 0) {
+    const clipped = truncateToWidth(theme.fg("dim", name), modelWidth, theme.fg("dim", "…"));
+    return clipped + separator + theme.fg(color, context);
   }
 
-  const { usageTotals, contextUsage } = state;
-  const contextWindow = contextUsage?.contextWindow ?? state.model?.contextWindow ?? 0;
-  const contextPercentValue = contextUsage?.percent ?? 0;
-  const contextPercent =
-    contextUsage && contextUsage.percent !== null ? contextPercentValue.toFixed(1) : "?";
-  const autoIndicator = state.autoCompactEnabled ? " (auto)" : "";
-  const contextPercentDisplay =
-    contextPercent === "?"
-      ? `?/${formatTokens(contextWindow)}${autoIndicator}`
-      : `${contextPercent}%/${formatTokens(contextWindow)}${autoIndicator}`;
-  const styledContext =
-    contextPercentValue > 90
-      ? theme.fg("error", contextPercentDisplay)
-      : contextPercentValue > 70
-        ? theme.fg("warning", contextPercentDisplay)
-        : theme.fg("dim", contextPercentDisplay);
-
-  const line2Segments = [theme.fg("dim", modelText), styledContext];
-  if (usageTotals.cost > 0) {
-    line2Segments.push(theme.fg("dim", `$${usageTotals.cost.toFixed(3)}`));
-  }
+  // Allocate whole optional fields in priority order, independently of display order.
+  const take = (text: string) => {
+    const cells = visibleWidth(text);
+    if (cells > remaining) return "";
+    remaining -= cells;
+    return text;
+  };
+  const effort = model?.reasoning
+    ? take(` • ${sanitizePlainText(state.thinkingLevel) || "off"}`)
+    : "";
+  const contextWindow = contextUsage?.contextWindow ?? model?.contextWindow;
+  const size = contextWindow ? take(`/${formatTokens(contextWindow)}`) : "";
+  const cost =
+    usageTotals.cost > 0
+      ? take(separator + theme.fg("dim", `$${usageTotals.cost.toFixed(3)}`))
+      : "";
+  const provider =
+    model && state.availableProviderCount > 1 ? sanitizeIdentifier(model.provider) : "";
+  const suffix = provider.trim() ? take(` (${provider})`) : "";
+  const auto = state.autoCompactEnabled ? take(" (auto)") : "";
 
   const tokenParts: string[] = [];
   if (usageTotals.input) tokenParts.push(`↑${formatTokens(usageTotals.input)}`);
@@ -354,13 +367,26 @@ export function renderStatuslineRows(
   ) {
     tokenParts.push(`CH${state.latestCacheHitRate.toFixed(1)}%`);
   }
-  if (tokenParts.length > 0) {
-    line2Segments.push(theme.fg("dim", tokenParts.join(" ")));
-  }
+  const counters = tokenParts.length ? take(separator + theme.fg("dim", tokenParts.join(" "))) : "";
+  return (
+    theme.fg("dim", name + effort + suffix) +
+    separator +
+    theme.fg(color, context + size + auto) +
+    cost +
+    counters
+  );
+}
 
-  const statsLine = truncateToWidth(line2Segments.join(separator), width, ellipsis);
-
-  return [pwdLine, statsLine];
+export function renderStatuslineRows(
+  state: StatuslineState,
+  width: number,
+  theme: FooterTheme,
+): [string, string] {
+  const separator = theme.fg("dim", " · ");
+  return [
+    renderLocationRow(state, width, theme, separator),
+    renderUsageRow(state, width, theme, separator),
+  ];
 }
 
 type StatsSnapshot = Pick<

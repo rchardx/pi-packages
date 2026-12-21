@@ -163,26 +163,90 @@ test("formatTokens, formatCwd, sanitizers, and orderExtensionStatuses enforce di
   );
 });
 
-test("renderStatuslineRows sanitizes untrusted fields, preserves narrow statuses, and formats stats", () => {
-  const [line1, line2] = renderStatuslineRows(
-    baseState({
-      extensionStatuses: new Map([
-        ["background", "background: 1 running"],
-        ["subagents", "subagents: 2 running"],
-      ]),
-    }),
-    120,
-    plainTheme,
-  );
-  assert.equal(
-    line1,
-    "~/projects/pi-packages (main) · subagents: 2 running · background: 1 running",
-  );
-  assert.equal(
-    line2,
+test("renderStatuslineRows budgets whole location, status and usage fields on resize", () => {
+  const statuses = "swarm: 1 working, 1 waiting · subagents: 2 running · background: 1 running";
+  const state = baseState({
+    sessionName: "ui polish",
+    extensionStatuses: new Map([
+      ["background", "background: 1 running"],
+      ["subagents", "subagents: 2 running"],
+      ["swarm", "swarm: 1 working, 1 waiting"],
+    ]),
+  });
+  const rows = (width: number) =>
+    renderStatuslineRows(state, width, plainTheme).map(stripVTControlCharacters);
+  const wide = [
+    `~/projects/pi-packages (main) • ui polish · ${statuses}`,
     "claude-opus-4-6 • high (anthropic) · 9.9%/1.0M (auto) · $0.809 · ↑208k ↓25k R1.4M CH97.4%",
-  );
+  ];
+  assert.deepEqual(rows(120), wide);
+  assert.equal(rows(110)[0], `~/projects/pi-packages (main) · ${statuses}`);
+  assert.equal(rows(100)[0], `~/projects/pi-packages · ${statuses}`);
+  assert.deepEqual(rows(88), [
+    `~/projec... · ${statuses}`,
+    "claude-opus-4-6 • high (anthropic) · 9.9%/1.0M (auto) · $0.809",
+  ]);
+  assert.equal(rows(statuses.length)[0], statuses);
+  assert.equal(rows(54)[0], "swarm: 1 working, 1 waiting · subagents: 2 running");
+  assert.deepEqual(rows(45), [
+    "swarm: 1 working, 1 waiting · subagents: 2...",
+    "claude-opus-4-6 • high · 9.9%/1.0M · $0.809",
+  ]);
+  assert.equal(rows(34)[1], "claude-opus-4-6 • high · 9.9%/1.0M");
+  assert.equal(rows(22)[1], "claude-opus-4-6 · 9.9%");
+  assert.deepEqual(rows(15), ["swarm: 1 wor...", "claude-… · 9.9%"]);
+  assert.equal(rows(4)[1], "9.9%");
+  assert.deepEqual(rows(120), wide);
 
+  assert.equal(
+    renderStatuslineRows(
+      baseState({
+        cwd: "/home/dev",
+        branch: null,
+        extensionStatuses: new Map([["subagents", "subagents: 2 running"]]),
+      }),
+      24,
+      plainTheme,
+    )[0],
+    "~ · subagents: 2 running",
+  );
+});
+
+test("renderStatuslineRows fits styled wide text and preserves unknown usage with or without a model", () => {
+  const id = `e\u0301模型-${"long-".repeat(16)}v1`;
+  const state = baseState({
+    extensionStatuses: new Map([
+      ["subagents", `${ESC}[33m子代理: 2 运行中`],
+      ["background", "后台任务: 1 运行中"],
+    ]),
+    model: { id, provider: "local", reasoning: true, contextWindow: 128_000 },
+    contextUsage: { tokens: null, contextWindow: 128_000, percent: null },
+  });
+  const wide = renderStatuslineRows(state, 200, ansiTheme);
+  assert.ok(stripVTControlCharacters(wide[1]).startsWith(`${id} • high (local) · ?/128k (auto)`));
+  for (let width = 100; width >= 0; width--) {
+    const rows = renderStatuslineRows(state, width, ansiTheme);
+    const plain = rows.map(stripVTControlCharacters);
+    assert.equal(rows.length, 2);
+    assertCardLines(plain, width);
+    for (const text of plain) {
+      assert.ok(!text.includes(ESC));
+      assert.doesNotMatch(text, /[\r\n]|^\s*[·•]|[·•]\s*$|[·•]\s+[·•]/u);
+    }
+    if (width > 0) assert.ok(plain[1]?.includes("?"));
+  }
+  const [status, usage] = renderStatuslineRows(state, 10, ansiTheme);
+  assert.equal(status, `${ESC}[33m子代理:${ESC}[0m${ansiTheme.fg("dim", "...")}${ESC}[0m`);
+  assert.equal(stripVTControlCharacters(usage), "e\u0301模型… · ?");
+  assert.deepEqual(renderStatuslineRows(state, 200, ansiTheme), wide);
+
+  delete state.model;
+  assert.equal(renderStatuslineRows(state, 17, plainTheme)[1], "no-model · ?/128k");
+  delete state.contextUsage;
+  assert.equal(renderStatuslineRows(state, 19, plainTheme)[1], "no-model · ? (auto)");
+});
+
+test("renderStatuslineRows sanitizes untrusted fields and colors context usage", () => {
   // Identifiers preserve literal spaces; single-provider zero-usage sessions omit provider suffix and zero counters.
   const idleUsage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 };
   assert.deepEqual(
@@ -246,54 +310,6 @@ test("renderStatuslineRows sanitizes untrusted fields, preserves narrow statuses
       taggedTheme,
     )[1],
     /<error>95\.0%\/1\.0M \(auto\)<\/error>/u,
-  );
-
-  assert.equal(
-    stripVTControlCharacters(renderStatuslineRows(baseState(), 24, plainTheme)[0]),
-    "~/projects/pi-package...",
-  );
-  assert.equal(
-    renderStatuslineRows(
-      baseState({
-        cwd: "/home/dev",
-        branch: null,
-        extensionStatuses: new Map([["subagents", "subagents: 2 running"]]),
-      }),
-      25,
-      plainTheme,
-    )[0],
-    "~ · subagents: 2 running",
-  );
-
-  const deepState = baseState({
-    cwd: "/home/dev/projects/pi-packages/packages/ui",
-    branch: "feat/narrow-ui",
-    sessionName: "ui polish",
-    extensionStatuses: new Map([
-      ["subagents", "subagents: 2 running"],
-      ["background", "background: 1 running"],
-    ]),
-  });
-  assert.deepEqual(renderStatuslineRows(deepState, 72, plainTheme).map(stripVTControlCharacters), [
-    "~/projects/pi-packages... · subagents: 2 running · background: 1 running",
-    "claude-opus-4-6 • high (anthropic) · 9.9%/1.0M (auto) · $0.809 · ↑208...",
-  ]);
-  assert.deepEqual(renderStatuslineRows(deepState, 46, plainTheme).map(stripVTControlCharacters), [
-    "subagents: 2 running · background: 1 running",
-    "claude-opus-4-6 • high (anthropic) · 9.9%/1...",
-  ]);
-  assert.equal(
-    renderStatuslineRows(
-      baseState({
-        extensionStatuses: new Map([
-          ["subagents", `${ESC}[33m子代理: 2 运行中${ESC}[0m`],
-          ["background", "后台任务: 1 运行中"],
-        ]),
-      }),
-      16,
-      plainTheme,
-    )[0],
-    `${ESC}[33m子代理: 2 运${ESC}[0m...${ESC}[0m`,
   );
 });
 

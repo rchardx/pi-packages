@@ -56,15 +56,14 @@ separate third line sorted alphabetically by key. In interactive `tui` sessions,
 
 - **Line 1:** working directory (with `~` home shortening), Git branch, optional
   session name (`• <name>`), and active extension statuses joined by ` · `.
-  When terminal width is constrained, active statuses are preserved first by
-  truncating the location prefix with `...` (or omitting it when no room remains
-  for a shortened prefix).
-- **Line 2:** left-aligned segments joined by ` · ` in priority order — active
-  model, thinking level, and multi-provider suffix (`(<provider>)`), followed by
-  context-window usage, Pi-reported cumulative cost (when positive), and
-  cumulative token/cache counters — right-truncated with `...` when narrow so
-  active model details and context usage precede cost and cumulative token/cache
-  counters.
+  Statuses take priority over the session name, branch, and directory. The
+  footer shortens or omits the directory first. When the statuses alone are
+  too wide, it keeps them in order and clips the last visible one.
+- **Line 2:** model and context usage (`?` when unknown) take priority. As
+  space permits, the footer adds the thinking level, context window size,
+  positive cumulative cost, provider (when multiple are available), automatic
+  compaction indicator, and token/cache counters. These fields appear whole
+  or not at all. Long model IDs are shortened with `…` to keep usage visible.
 
 ```text
 ~/projects/pi-packages (main) · swarm: 1 working · subagents: 2 running · background: 1 running
