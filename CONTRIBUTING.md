@@ -1,5 +1,8 @@
 # Contributing
 
+Please follow the [Code of Conduct](CODE_OF_CONDUCT.md) and report vulnerabilities
+privately as described in the [Security Policy](SECURITY.md).
+
 This guide owns feature-scoping rules, validation gates, and commit/PR
 conventions. [AGENTS.md](AGENTS.md) defines design philosophy and execution
 constraints. Use English across code, comments, docs, issues, commits, and PRs.
