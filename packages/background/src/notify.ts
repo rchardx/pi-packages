@@ -1,18 +1,10 @@
 import type {
-  AgentToolResult,
-  KeybindingHints,
+  MessageRenderer,
   Theme,
   ToolRenderResultOptions,
 } from "@earendil-works/pi-coding-agent";
-import {
-  Box,
-  type Component,
-  Container,
-  Spacer,
-  sliceByColumn,
-  Text,
-  visibleWidth,
-} from "@earendil-works/pi-tui";
+import { Text } from "@earendil-works/pi-tui";
+import { compactMessage, compactTool } from "@rchardx/pi-ui/compact";
 import { type JobOutcome, type JobRecord, sanitizeDisplay } from "./jobs.ts";
 
 export { sanitizeDisplay } from "./jobs.ts";
@@ -129,34 +121,6 @@ export function buildNotification(
   };
 }
 
-const INLINE_SGR_RESET = "\u001b[22;23;24;25;27;28;29;39m";
-
-function oneLineText(text: string, theme: Pick<Theme, "fg">, prefix = "", suffix = ""): Component {
-  const body = (text.split("\n", 1)[0] ?? "").replaceAll("\t", "   ");
-  const line = prefix + body + suffix;
-  const ellipsis = theme.fg("dim", "…");
-  const ending = INLINE_SGR_RESET + ellipsis;
-  return {
-    invalidate() {},
-    render(width: number): string[] {
-      if (width <= 0) return [""];
-      if (visibleWidth(line) <= width) return [line];
-      const budget = width - visibleWidth(ellipsis);
-      if (budget <= 0) return [ellipsis];
-      if (suffix) {
-        const available = budget - visibleWidth(prefix) - visibleWidth(suffix);
-        const preview = sliceByColumn(body, 0, available, true);
-        if (visibleWidth(preview) > 0) return [prefix + preview + ending + suffix];
-      }
-      return [sliceByColumn(line, 0, budget, true) + ending];
-    },
-  };
-}
-
-function formatSeconds(ms: number | undefined): string | undefined {
-  return ms !== undefined ? `${(ms / 1000).toFixed(1)}s` : undefined;
-}
-
 export function renderStartResult(
   details: StartDetails,
   _options: ToolRenderResultOptions,
@@ -164,96 +128,77 @@ export function renderStartResult(
   context: { durationMs: number | undefined },
 ) {
   const parts = [`Started background job ${sanitizeDisplay(details.jobId)}`];
-  const duration = formatSeconds(context.durationMs);
-  if (duration) parts.push(duration);
+  if (context.durationMs !== undefined) parts.push(`${(context.durationMs / 1000).toFixed(1)}s`);
   return new Text(theme.fg("dim", parts.join(" · ")), 0, 0);
 }
 
-export function renderCancelCall(
-  args: { job_id?: string } | undefined,
-  theme: Pick<Theme, "fg" | "bold">,
-): Component {
-  const title = theme.fg("toolTitle", theme.bold("bash_cancel"));
-  const raw = typeof args?.job_id === "string" ? oneLine(args.job_id, 64) : "";
-  return oneLineText(raw ? `${title}  ${theme.fg("accent", raw)}` : title, theme);
+function jobSummary(status: string, details: CancelDetails, expanded: boolean, theme: Theme) {
+  const command = sanitizeDisplay(details.command);
+  const tail = expanded ? sanitizeDisplay(details.tail).trim() : "";
+  return {
+    summary: command ? `${status} · ${theme.fg("muted", command)}` : status,
+    ...(tail ? { body: new Text(theme.fg("toolOutput", tail), 0, 0) } : {}),
+  };
 }
 
-export function renderCancelResult(
-  result: AgentToolResult<CancelDetails | undefined>,
-  options: ToolRenderResultOptions,
-  theme: Pick<Theme, "fg">,
-  context: {
-    isError: boolean;
-    durationMs: number | undefined;
-    keyHint: KeybindingHints["keyHint"];
+function requestedId(args: { job_id?: string } | undefined): string {
+  return typeof args?.job_id === "string" ? sanitizeDisplay(args.job_id).trim() : "";
+}
+
+export const cancelRenderer = compactTool<{ job_id?: string }, CancelDetails | undefined>({
+  call(args, theme) {
+    const id = requestedId(args);
+    return { label: "bash_cancel", target: id && theme.fg("accent", id) };
   },
-) {
-  if (context.isError || !hasJobSummary(result.details)) {
-    const text = result.content
-      .filter((part): part is { type: "text"; text: string } => part.type === "text")
-      .map((part) => sanitizeDisplay(part.text))
-      .join("\n")
-      .trim();
-    return new Text(theme.fg("error", text || "Failed to cancel background job."), 0, 0);
-  }
-  const { details } = result;
-  const tail = sanitizeDisplay(details.tail).trim();
-  const sep = theme.fg("dim", " · ");
-  const prefix = `${theme.fg("dim", `Cancelled ${sanitizeDisplay(details.jobId)}`)}${sep}`;
-  const command = theme.fg("muted", sanitizeDisplay(details.command));
-  const tailParts: string[] = [];
-  const duration = formatSeconds(context.durationMs);
-  if (duration) tailParts.push(theme.fg("dim", duration));
-  if (tail) {
-    tailParts.push(
-      context.keyHint("app.tools.expand", options.expanded ? "to collapse" : "to expand"),
-    );
-  }
-  const suffix = tailParts.length > 0 ? `${sep}${tailParts.join(sep)}` : "";
-  if (!options.expanded) return oneLineText(command, theme, prefix, suffix);
-  const header = new Text(prefix + command + suffix, 0, 0);
-  if (!tail) return header;
-  const container = new Container();
-  container.addChild(header);
-  container.addChild(new Spacer(1));
-  container.addChild(new Text(theme.fg("toolOutput", tail), 0, 0));
-  return container;
-}
+  result({ content, details }, context, theme) {
+    if (context.isPartial) return { summary: "stopping…" };
+    if (context.isError || !hasJobSummary(details)) {
+      const text = content
+        .map((part) => (part.type === "text" ? sanitizeDisplay(part.text) : ""))
+        .join("\n")
+        .trim();
+      return {
+        status: "warning",
+        summary: theme.fg(context.isError ? "error" : "warning", text || "No cancellation details"),
+      };
+    }
+    const id =
+      requestedId(context.args) === details.jobId ? "" : ` ${sanitizeDisplay(details.jobId)}`;
+    return {
+      status: "cancelled",
+      ...jobSummary(`cancelled${id}`, details, context.expanded, theme),
+    };
+  },
+});
 
-export function renderNotification(
-  message: { details?: NotificationDetails },
-  { expanded, outputPad = 1 }: { expanded: boolean; outputPad?: number },
-  theme: Pick<Theme, "bg" | "fg" | "bold">,
-): Box | undefined {
-  const { details } = message;
+export const renderNotification: MessageRenderer<NotificationDetails> = (
+  { details },
+  options,
+  theme,
+) => {
   if (!hasJobSummary(details) || !Number.isFinite(details.durationMs)) return undefined;
-
-  const { outcome, exitCode } = details;
-  const ok = outcome === "completed";
-  let statusText: string;
-  if (ok || outcome === "failed") {
-    statusText = `exit ${Number.isInteger(exitCode) ? exitCode : "?"}`;
+  const { outcome, exitCode, durationMs } = details;
+  let status: string;
+  if (outcome === "completed" || outcome === "failed") {
+    status = `exit ${Number.isInteger(exitCode) ? exitCode : "?"}`;
   } else if (outcome === "aborted" || outcome === "timeout" || outcome === "error") {
-    statusText = outcome;
+    status = outcome;
   } else {
     return undefined;
   }
-  const icon = ok ? theme.fg("success", "✓") : theme.fg("error", "✗");
-  const status = theme.fg(ok ? "muted" : "error", statusText);
-  const summary =
-    `${icon} ${theme.fg("accent", theme.bold(sanitizeDisplay(details.jobId)))} ` +
-    `${theme.fg("dim", "·")} ${status} ` +
-    `${theme.fg("dim", `· ${formatDuration(details.durationMs)} ·`)} ` +
-    `${theme.fg("muted", sanitizeDisplay(details.command))}`;
 
-  const box = new Box(outputPad, 1, (text) => theme.bg("customMessageBg", text));
-  box.addChild(expanded ? new Text(summary, 0, 0) : oneLineText(summary, theme));
-  if (expanded) {
-    const error = typeof details.error === "string" ? sanitizeDisplay(details.error).trim() : "";
-    const tail = sanitizeDisplay(details.tail).trim();
-    if (error || tail) box.addChild(new Spacer(1));
-    if (error) box.addChild(new Text(theme.fg("error", `Error: ${error}`), 0, 0));
-    if (tail) box.addChild(new Text(theme.fg("toolOutput", tail), 0, 0));
-  }
-  return box;
-}
+  const error = typeof details.error === "string" ? sanitizeDisplay(details.error).trim() : "";
+  if (error) status += `: ${error}`;
+  const ok = outcome === "completed";
+  return compactMessage(
+    {
+      label: "background",
+      target: theme.fg("accent", sanitizeDisplay(details.jobId)),
+      status: ok ? "success" : "error",
+      durationMs,
+      ...jobSummary(theme.fg(ok ? "muted" : "error", status), details, options.expanded, theme),
+    },
+    options,
+    theme,
+  );
+};

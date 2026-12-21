@@ -2,22 +2,23 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { stripVTControlCharacters } from "node:util";
-import { CURSOR_MARKER, visibleWidth } from "@earendil-works/pi-tui";
+import type { Theme } from "@earendil-works/pi-coding-agent";
+import { CURSOR_MARKER } from "@earendil-works/pi-tui";
 import {
   ansiKeyHint,
   ansiTheme,
   assertCardLines,
-  assertClippedTitle,
+  assertCompactRow,
 } from "../../../scripts/card-assertions.ts";
 import { type JobRecord, MAX_JOBS, SessionJobs, TAIL_BYTES, TailBuffer } from "../src/jobs.ts";
 import {
   buildNotification,
+  cancelRenderer,
   type CancelDetails,
+  type NotificationDetails,
   formatDuration,
   isStartDetails,
   oneLine,
-  renderCancelCall,
-  renderCancelResult,
   renderNotification,
   renderStartResult,
   sanitizeDisplay,
@@ -141,7 +142,7 @@ test("stop claims a job immediately and shutdown waits for every in-flight exit"
   assert.deepEqual(completed, [natural]);
 });
 
-test("VT500 sanitizers, tailText bounding, and TUI cards uphold display invariants", () => {
+test("VT500 sanitizers, durations and bounded output summaries preserve display text", () => {
   assert.equal(formatDuration(45_000), "45s");
   assert.equal(formatDuration(72_000), "1m12s");
   assert.equal(formatDuration(271_500_000), "75h25m");
@@ -177,155 +178,139 @@ test("VT500 sanitizers, tailText bounding, and TUI cards uphold display invarian
   assert.equal(isStartDetails({ truncation: undefined }), false);
   assert.equal(isStartDetails(undefined), false);
 
-  const theme = {
-    bg: (_token: string, text: string) => text,
-    fg: (_token: string, text: string) => text,
-    bold: (text: string) => text,
-  };
-  const keyHint = (_action: string, label: string) => `ctrl+o ${label}`;
-
-  assert.equal(renderNotification({}, { expanded: true }, theme), undefined);
-
-  const job = {
-    id: "bg_a1b2c3d4",
-    command: "echo command_display_end",
-    startedAtMs: 0,
-    tail: new TailBuffer(),
-  };
-  job.tail.append(Buffer.from("latest tail", "utf8"));
-  const built = buildNotification(job, { kind: "exit", exitCode: 0 }, 72_000);
-  const collapsed = renderNotification({ details: built.details }, { expanded: false }, theme);
-  const expanded = renderNotification({ details: built.details }, { expanded: true }, theme);
-  assert.ok(collapsed && expanded);
-  const narrow = collapsed.render(36);
-  assert.equal(narrow.length, 3);
-  assert.ok(narrow.every((line) => visibleWidth(line) <= 36));
-  assert.doesNotMatch(narrow.join("\n"), /command_display_end/u);
-  assert.match(collapsed.render(80)[1] ?? "", /bg_a1b2c3d4 · exit 0 · 1m12s/u);
-  assert.ok(
-    expanded
-      .render(36)
-      .map((line) => line.trim())
-      .join("")
-      .includes("command_display_end"),
-  );
-  assert.match(expanded.render(120).join("\n"), /latest tail/u);
-
-  const unsafe = `${ESC}]52;c;YQ==\u0007`;
-  const invalidOutcome = { ...built.details, outcome: unsafe } as unknown as typeof built.details;
   assert.equal(
-    renderNotification({ details: invalidOutcome }, { expanded: true }, theme),
-    undefined,
-  );
-  const invalidExit = { ...built.details, exitCode: unsafe } as unknown as typeof built.details;
-  const historical = renderNotification({ details: invalidExit }, { expanded: false }, theme);
-  assert.ok(historical);
-  assert.match(historical.render(120).join(""), /exit \?/u);
-  assert.equal(historical.render(120).join("").includes(ESC), false);
-
-  const builtErr = buildNotification(job, { kind: "error", message: "spawn ENOENT" }, 3_000);
-  assert.match(
-    renderNotification({ details: builtErr.details }, { expanded: true }, theme)
-      ?.render(120)
-      .join("\n") ?? "",
-    /Error: spawn ENOENT/u,
-  );
-
-  assert.equal(
-    renderStartResult({ jobId: "bg_a1b2c3d4" }, { expanded: false, isPartial: false }, theme, {
+    renderStartResult({ jobId: "bg_a1b2c3d4" }, { expanded: false, isPartial: false }, plainTheme, {
       durationMs: 100,
     })
       .render(120)[0]
       ?.trimEnd(),
     "Started background job bg_a1b2c3d4 · 0.1s",
   );
-  assert.equal(
-    renderCancelCall({ job_id: ` ${ESC}[31mbg_a1b2c3d4${ESC}[0m ` }, theme)
-      .render(80)[0]
-      ?.trimEnd(),
-    "bash_cancel  bg_a1b2c3d4",
-  );
-  assert.equal(
-    renderCancelResult(
-      {
-        content: [{ type: "text", text: `${ESC}[31mNo running job.${ESC}[0m` }],
-        details: undefined,
-      },
-      { expanded: true, isPartial: false },
-      theme,
-      { isError: true, durationMs: undefined, keyHint },
-    )
-      .render(120)[0]
-      ?.trimEnd(),
-    "No running job.",
-  );
+});
 
-  for (const tail of ["", "ready on :3000"]) {
-    const details: CancelDetails = {
-      jobId: "bg_a1b2c3d4",
-      command: "npm run dev --workspace important-service",
-      tail,
-    };
-    const collapsedCancel = renderCancelResult(
-      { content: [{ type: "text", text: "Cancelled" }], details },
-      { expanded: false, isPartial: false },
-      theme,
-      { isError: false, durationMs: tail ? 200 : undefined, keyHint },
-    );
-    assert.doesNotMatch(collapsedCancel.render(38).join("\n"), /important-service/u);
-    assert.equal(
-      collapsedCancel.render(160).join("\n").includes("ctrl+o to expand"),
-      Boolean(tail),
-    );
-    const expandedCancel = renderCancelResult(
-      { content: [{ type: "text", text: "Cancelled" }], details },
-      { expanded: true, isPartial: false },
-      theme,
-      { isError: false, durationMs: tail ? 200 : undefined, keyHint },
-    );
-    assert.ok(
-      expandedCancel
-        .render(38)
-        .map((line) => line.trim())
-        .join("")
-        .includes("important-service"),
-    );
-    const wideExpanded = expandedCancel.render(160).join("\n");
-    assert.equal(wideExpanded.includes("ctrl+o to collapse"), Boolean(tail));
-    assert.equal(wideExpanded.includes("ready on :3000"), Boolean(tail));
-  }
+const plainTheme = {
+  fg: (_token: string, text: string) => text,
+  bold: (text: string) => text,
+} as Theme;
+const jobId = "bg_a1b2c3d4";
+const unsafe = `${ESC}]52;c;YQ==\u0007${CURSOR_MARKER}`;
+const command = `npm test 测试 e\u0301${unsafe}\nsecond`;
+const tail = `first\n${unsafe}last`;
 
-  assertClippedTitle(renderCancelCall({}, ansiTheme));
-  const ansiNote = renderNotification({ details: built.details }, { expanded: false }, ansiTheme);
-  assert.ok(ansiNote);
-  assertCardLines(ansiNote.render(36), 36);
-  const ansiCancel = renderCancelResult(
-    {
-      content: [{ type: "text", text: "Cancelled" }],
-      details: {
-        jobId: "bg_a1b2c3d4",
-        command: "测试\tdev --workspace important-service-with-very-long-arguments",
-        tail: "ready",
-      },
-    },
-    { expanded: false, isPartial: false },
-    ansiTheme,
-    {
+test("bash_cancel merges the stop request with its own outcome and expands the captured tail", () => {
+  for (const theme of [ansiTheme, plainTheme]) {
+    const args = { job_id: `${unsafe}${jobId} ` };
+    const context = {
+      args,
+      state: {},
+      expanded: false,
+      isPartial: false,
       isError: false,
       durationMs: 200,
-      keyHint: ansiKeyHint,
-    },
+      outputPad: theme === ansiTheme ? 1 : 0,
+      keyHint:
+        theme === ansiTheme ? ansiKeyHint : (_action: string, label: string) => `ctrl+o ${label}`,
+    } as Parameters<typeof cancelRenderer.renderCall>[2];
+    const pad = " ".repeat(context.outputPad);
+    const render = (ctx: typeof context, details?: CancelDetails, text = "") => {
+      const call = cancelRenderer.renderCall(ctx.args, theme, ctx);
+      const result = cancelRenderer.renderResult(
+        { content: [{ type: "text", text }], details },
+        ctx,
+        theme,
+        ctx,
+      );
+      return (width: number) => [...call.render(width), ...result.render(width)];
+    };
+    const pending = cancelRenderer.renderCall({}, theme, context);
+    assert.equal(assertCompactRow(pending.render(60), 60), `${pad}• bash_cancel`);
+    const partial = render({ ...context, isPartial: true });
+    assert.equal(assertCompactRow(partial(80), 80), `${pad}… bash_cancel ${jobId} · stopping…`);
+    const details = { jobId, command, tail };
+    const collapsed = render(context, details);
+    const wide = `${pad}- bash_cancel ${jobId} · cancelled · npm test 测试 e\u0301 ⏎ second · 0.2s`;
+    for (const width of [100, 1, 18, 40, 100]) {
+      const lines = collapsed(width);
+      const row = assertCompactRow(lines, width);
+      assert.ok(!lines.join("").includes(ESC + "]"));
+      if (width === 100) assert.equal(row, wide);
+      if (width === 40) assert.match(row, /cancelled/u);
+    }
+    const open = { ...context, expanded: true };
+    const lines = render(open, details)(100);
+    assertCardLines(lines, 100);
+    assert.match(
+      stripVTControlCharacters(lines.join("\n")),
+      /second.*0\.2s · ctrl\+o to collapse[\s\S]*first\s+last/u,
+    );
+    const failure = render(
+      { ...context, isError: true },
+      undefined,
+      `${unsafe}Unknown job\nTry again`,
+    );
+    assert.equal(
+      assertCompactRow(failure(110), 110),
+      `${pad}✗ bash_cancel ${jobId} · Unknown job ⏎ Try again · 0.2s · ctrl+o to expand`,
+    );
+    assert.equal(
+      assertCompactRow(render({ ...context, args: {} }, { ...details, tail: "" })(100), 100),
+      `${pad}- bash_cancel · cancelled ${jobId} · npm test 测试 e\u0301 ⏎ second · 0.2s`,
+    );
+    assert.match(
+      assertCompactRow(render(context, undefined, "Legacy result")(80), 80),
+      /Legacy result/u,
+    );
+  }
+});
+
+test("standalone completion rows retain the job lifetime, actual outcome and expandable output", () => {
+  const job = { id: jobId, command, startedAtMs: 0, tail: new TailBuffer() };
+  job.tail.append(Buffer.from(tail));
+  const render = (details?: NotificationDetails, expanded = false) =>
+    renderNotification(
+      {
+        role: "custom",
+        customType: "bash-job:notification",
+        content: "",
+        display: true,
+        timestamp: 1,
+        ...(details && { details }),
+      },
+      { expanded, outputPad: 1, keyHint: ansiKeyHint } as Parameters<typeof renderNotification>[1],
+      ansiTheme,
+    );
+  for (const [outcome, status] of [
+    [{ kind: "exit", exitCode: 0 }, "exit 0"],
+    [{ kind: "exit", exitCode: 1 }, "exit 1"],
+    [{ kind: "timeout", seconds: 72 }, "timeout"],
+    [{ kind: "error", message: `${unsafe}spawn ENOENT` }, "error: spawn ENOENT"],
+  ] as const) {
+    const { details } = buildNotification(job, outcome, 72_000);
+    const collapsed = render(details);
+    assert.ok(collapsed);
+    const ok = status === "exit 0";
+    const expected = ` ${ok ? "✓" : "✗"} background ${jobId} · ${status} · npm test 测试 e\u0301 ⏎ second · 1m 12s${ok ? "" : " · ctrl+o to expand"}`;
+    for (const width of [120, 2, 16, 36, 80, 120]) {
+      const lines = collapsed.render(width);
+      const row = assertCompactRow(lines, width);
+      assert.ok(!lines.join("").includes(ESC + "]"));
+      if (width === 120) assert.equal(row, expected);
+    }
+    const lines = render(details, true)?.render(120) ?? [];
+    assertCardLines(lines, 120);
+    const full = stripVTControlCharacters(lines.join("\n"));
+    assert.ok(full.includes(status));
+    assert.match(full, /second.*ctrl\+o to collapse[\s\S]*first\s+last/u);
+  }
+
+  const { details } = buildNotification(job, { kind: "exit", exitCode: 0 }, 100);
+  assert.equal(render(), undefined);
+  assert.equal(
+    render({ ...details, outcome: unsafe } as unknown as NotificationDetails),
+    undefined,
   );
-  const mediumCancel = ansiCancel.render(72)[0] ?? "";
-  assertCardLines([mediumCancel], 72);
-  assert.ok(mediumCancel.includes(ansiTheme.fg("dim", " · ") + ansiKeyHint("", "to expand")));
-  const prefix = "Cancelled bg_a1b2c3d4 · ";
-  const suffix = " · 0.2s · ctrl+o to expand";
-  const shortest = `${prefix}测…${suffix}`;
-  const width = visibleWidth(shortest);
-  const summary = (columns: number) =>
-    stripVTControlCharacters(ansiCancel.render(columns).join(""));
-  assert.equal(summary(width), shortest);
-  assert.ok(summary(width - 1).startsWith(`${prefix}测试   dev`));
-  assert.match(stripVTControlCharacters(mediumCancel), /… · 0\.2s · ctrl\+o to expand$/u);
+  const missingExit = { ...details, exitCode: unsafe } as unknown as NotificationDetails;
+  assert.match(assertCompactRow(render(missingExit)?.render(100) ?? [], 100), /exit \?/u);
+  const aborted = { ...details, outcome: "aborted" as const, tail: "" };
+  assert.match(assertCompactRow(render(aborted)?.render(100) ?? [], 100), /aborted/u);
 });
