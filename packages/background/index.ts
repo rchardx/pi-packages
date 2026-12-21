@@ -29,10 +29,9 @@ import {
   renderNotification,
   renderStartResult,
   type StartDetails,
-  sanitizeDisplay,
   tailText,
 } from "./src/notify.ts";
-import { showSnapshot } from "./src/snapshot.ts";
+import { showInspector } from "./src/snapshot.ts";
 
 const CANCEL_TOOL_NAME = "bash_cancel";
 
@@ -223,26 +222,7 @@ export default function background(pi: ExtensionAPI) {
     getArgumentCompletions: (prefix) => completeBackgroundArgs(prefix, session.runningJobs()),
     handler: async (args, ctx) => {
       const trimmed = args.trim();
-      if (trimmed === "") {
-        const jobs = session.runningJobs();
-        const now = Date.now();
-        const rows = jobs.map(
-          (job) =>
-            `${job.id}  running  ${formatDuration(now - job.startedAtMs)}\n` +
-            sanitizeDisplay(job.command)
-              .trim()
-              .split("\n")
-              .map((line) => `  ${line}`)
-              .join("\n"),
-        );
-        ctx.ui.notify(
-          rows.length === 0
-            ? "No background jobs running."
-            : `Background jobs · ${rows.length} running\n\n${rows.join("\n\n")}`,
-          "info",
-        );
-        return;
-      }
+      if (!trimmed) return showInspector(ctx, session);
 
       const [subcommand, jobId, ...rest] = trimmed.split(/\s+/u);
       if (subcommand !== "stop" && subcommand !== "tail") {
@@ -264,7 +244,7 @@ export default function background(pi: ExtensionAPI) {
         ctx.ui.notify(`No running background job ${oneLine(jobId, 64)} in this session.`, "error");
         return;
       }
-      if (subcommand === "tail") return showSnapshot(ctx, job);
+      if (subcommand === "tail") return showInspector(ctx, session, job);
       updateStatus();
       ctx.ui.notify(`Stopped background job ${job.id}: ${oneLine(job.command)}`, "info");
     },

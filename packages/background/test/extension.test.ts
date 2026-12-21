@@ -224,9 +224,9 @@ async function waitFor<T>(
   }
 }
 
-async function openSnapshot(
+async function openInspector(
   { session, uiContext }: Awaited<ReturnType<typeof createTestSession>>,
-  id: string,
+  command = "/background",
   bindings = new TuiBindings(TUI_KEYBINDINGS),
 ) {
   const terminal = { rows: 14 };
@@ -243,7 +243,7 @@ async function openSnapshot(
       assert.ok(!(panel instanceof Promise));
       overlay = panel;
     });
-  const closed = session.prompt(`/background tail ${id}`);
+  const closed = session.prompt(command);
   const panel = await waitFor(() => overlay);
   return {
     panel,
@@ -252,7 +252,7 @@ async function openSnapshot(
     render(width = 80) {
       const lines = panel.render(width);
       assert.ok(lines.length <= terminal.rows);
-      assert.ok(lines.every((line) => visibleWidth(line) <= width));
+      assert.ok(lines.every((line) => visibleWidth(line) <= width && !line.includes("\u001b]")));
       return lines.map((line) => stripVTControlCharacters(line).trimEnd()).join("\n");
     },
   };
@@ -453,9 +453,8 @@ test("SessionBoundaryDraft notifications survive inspection during a turn and re
     background: true,
   });
   const busyId = (busyJob.structuredContent as { job_id: string }).job_id;
-  const view = await openSnapshot(runtime, busyId);
-  const firstFrame = view.render();
-  assert.ok(firstFrame.includes(`Snapshot · ${busyId} · running`));
+  const view = await openInspector(runtime);
+  assert.ok(view.render().includes(`> ${busyId}`));
   await waitFor(() =>
     providerRequests.length === requestsBeforeBusy + 1 &&
     !session.isIdle &&
@@ -463,9 +462,8 @@ test("SessionBoundaryDraft notifications survive inspection during a turn and re
       ? true
       : undefined,
   );
-  await Promise.resolve();
-  view.panel.invalidate();
-  assert.equal(view.render(), firstFrame);
+  view.panel.handleInput?.("\r");
+  assert.match(view.render(), /No background jobs running\./u);
   view.panel.dispose?.();
   await view.closed;
   session.clearQueue();
@@ -523,7 +521,7 @@ test("/background list, snapshots and explicit cancellation share the running jo
   const port = await checkPortFree(0);
   const srv = await executeBash("srv", {
     command: nodeScript(
-      `const http = require("node:http"); let logged = false; http.createServer((_q, r) => { if (!logged) { logged = true; process.stdout.write("listening:${port}\\n", () => setTimeout(() => r.end("ok"), 20)); return; } r.end("ok"); }).listen(${port}, "127.0.0.1");`,
+      `const http = require("node:http"); let logged = false; http.createServer((_q, r) => { if (!logged) { logged = true; process.stdout.write("warmup\\r\\u001b[32mlistening:${port}\\u001b[0m\\n \\t\\n", () => setTimeout(() => r.end("ok"), 20)); return; } r.end("ok"); }).listen(${port}, "127.0.0.1");`,
     ),
     background: true,
   });
@@ -533,11 +531,6 @@ test("/background list, snapshots and explicit cancellation share the running jo
   });
   const srvId = (srv.structuredContent as { job_id: string }).job_id;
   const keepId = (keep.structuredContent as { job_id: string }).job_id;
-
-  await session.prompt("/background");
-  const snapshot = notifications.at(-1)?.message ?? "";
-  assert.match(snapshot, /# styled-note/u);
-  assert.equal(snapshot.includes("\u001B"), false);
 
   await waitFor(
     () =>
@@ -562,15 +555,30 @@ test("/background list, snapshots and explicit cancellation share the running jo
     assert.equal(await complete(`${action} ${srvId} extra`), undefined);
   }
 
-  const empty = await openSnapshot(runtime, keepId);
-  assert.match(empty.render(256), /# styled-note\nNo output yet\./u);
-  empty.panel.handleInput?.("\u001b");
-  await empty.closed;
+  const list = await openInspector(runtime);
+  const frame = list.render(256);
+  assert.ok(frame.startsWith(`Background jobs · 2 running\n> ${srvId}`));
+  assert.ok(frame.includes(`\n    listening:${port}\n  ${keepId}`));
+  assert.ok(frame.includes("# styled-note\n    No output yet."));
+  list.panel.handleInput?.("\u001b[B");
+  list.panel.handleInput?.("\r");
+  assert.match(list.render(256), /# styled-note\nNo output yet\.\nescape back/u);
+  list.panel.handleInput?.("\u001b");
+  assert.ok(list.render().includes(`> ${keepId}`));
+  list.panel.handleInput?.("\u001b");
+  await list.closed;
+  assert.equal(notifications.length, 1);
   assert.equal(statuses.get("background"), "background: 2 running");
 
   statuses.clear();
   await session.bindExtensions({ mode: "rpc", uiContext });
   assert.equal(statuses.get("background"), "background: 2 running");
+
+  await session.prompt("/background");
+  const snapshot = notifications.at(-1)?.message ?? "";
+  assert.ok(snapshot.startsWith(`Background jobs · 2 running\n\n${srvId}  running`));
+  assert.match(snapshot, /# styled-note/u);
+  assert.equal(snapshot.includes("\u001B"), false);
 
   await session.prompt(`/background tail ${srvId}`);
   const rpc = notifications.at(-1)?.message ?? "";
@@ -578,8 +586,11 @@ test("/background list, snapshots and explicit cancellation share the running jo
   assert.ok(rpc.endsWith(`\nlistening:${port}`));
   const cancelled = await executeCancel("c-srv", { job_id: ` ${srvId} ` });
   assert.ok(Check(cancelInfo.outputSchema, cancelled.structuredContent));
-  assert.equal((cancelled.structuredContent as { output: string }).output, `listening:${port}`);
-  assert.match(textOf(cancelled), new RegExp(`Last output:\\nlistening:${port}$`, "u"));
+  assert.equal(
+    (cancelled.structuredContent as { output: string }).output,
+    `warmup\nlistening:${port}`,
+  );
+  assert.match(textOf(cancelled), new RegExp(`Last output:\\nwarmup\\nlistening:${port}$`, "u"));
   assert.equal(statuses.get("background"), "background: 1 running");
   await checkPortFree(port);
 
@@ -601,6 +612,62 @@ test("/background list, snapshots and explicit cancellation share the running jo
   await session.prompt(`/background stop ${keepId}`);
   assert.equal(statuses.has("background"), false);
   assert.equal(session.messages.length, messages);
+});
+
+test("The picker keeps job identity across resize, remapped navigation and exits", async (t) => {
+  const runtime = await createTestSession(t);
+  const { executeBash, executeCancel, session, statuses } = runtime;
+  async function start(name: string) {
+    const result = await executeBash(name, {
+      command: `sleep 30 # ${name}`,
+      background: true,
+    });
+    return (result.structuredContent as { job_id: string }).job_id;
+  }
+  const first = await start("first");
+  const middle = await start("测试 e\u0301\u001b]0;hidden\u0007");
+  const last = await start("last");
+  const bindings = new TuiBindings(TUI_KEYBINDINGS, {
+    "tui.select.up": "k",
+    "tui.select.down": "j",
+    "tui.select.confirm": "v",
+    "tui.select.cancel": "q",
+  });
+  const { panel, render, closed, terminal } = await openInspector(runtime, "/background", bindings);
+  assert.match(render(), /k\/j select · v view · q close/u);
+  terminal.rows = 5;
+  panel.handleInput?.("j");
+  panel.handleInput?.("j");
+  assert.ok(render().includes(`> ${last}`));
+  panel.handleInput?.("k");
+  for (const width of [1, 20, 80, 160]) render(width);
+  assert.ok(render().includes(`> ${middle}`));
+  assert.match(render(), /测试 e\u0301\n/u);
+
+  await executeCancel("cancel-first", { job_id: first });
+  panel.handleInput?.("v");
+  assert.ok(render().startsWith(`Snapshot · ${middle}`));
+  assert.match(render(), /q back/u);
+  panel.handleInput?.("q");
+  assert.ok(render().includes(`> ${middle}`));
+
+  await executeCancel("cancel-middle", { job_id: middle });
+  panel.handleInput?.("v");
+  assert.ok(render().includes(`${middle} no longer running.`));
+  assert.ok(!render().includes(`> ${last}`));
+  panel.handleInput?.("j");
+  panel.handleInput?.("v");
+  const snapshot = render();
+  assert.ok(snapshot.startsWith(`Snapshot · ${last}`));
+  assert.equal(statuses.get("background"), "background: 1 running");
+  await executeCancel("cancel-last", { job_id: last });
+  panel.invalidate();
+  assert.equal(render(), snapshot);
+  panel.handleInput?.("q");
+  assert.match(render(), /No background jobs running\./u);
+  panel.handleInput?.("q");
+  await closed;
+  assert.equal(session.messages.length, 0);
 });
 
 test("Overflow is explicit in RPC and in a scrollable, resizable TUI snapshot", async (t) => {
@@ -627,7 +694,7 @@ test("Overflow is explicit in RPC and in a scrollable, resizable TUI snapshot", 
     "tui.select.up": "k",
     "tui.select.cancel": "q",
   });
-  const view = await openSnapshot(runtime, id, bindings);
+  const view = await openInspector(runtime, `/background tail ${id}`, bindings);
   const frame = view.render();
   assert.match(frame, /Earlier output discarded/u);
   assert.match(frame, /行39 é\nq close · k\/down scroll/u);
