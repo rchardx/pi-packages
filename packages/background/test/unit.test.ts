@@ -253,8 +253,16 @@ test("bash_cancel merges the stop request with its own outcome and expands the c
     );
     assert.equal(
       assertCompactRow(failure(110), 110),
-      `${pad}✗ bash_cancel ${jobId} · Unknown job ⏎ Try again · 0.2s · ctrl+o to expand`,
+      `${pad}✗ bash_cancel ${jobId} · failed: Unknown job ⏎ Try again · 0.2s · ctrl+o to expand`,
     );
+    const missing = render(
+      { ...context, isError: true },
+      undefined,
+      `No running background job ${jobId} in this session.`,
+    );
+    for (const width of [40, 80]) {
+      assert.ok(assertCompactRow(missing(width), width).includes(`${jobId} · failed`));
+    }
     assert.equal(
       assertCompactRow(render({ ...context, args: {} }, { ...details, tail: "" })(100), 100),
       `${pad}- bash_cancel · cancelled ${jobId} · npm test 测试 e\u0301 ⏎ second · 0.2s`,

@@ -166,7 +166,10 @@ export const cancelRenderer = compactTool<{ job_id?: string }, CancelDetails | u
         .trim();
       return {
         status: "warning",
-        summary: theme.fg(context.isError ? "error" : "warning", text || "No cancellation details"),
+        summary: context.isError
+          ? theme.fg("error", "failed")
+          : theme.fg("warning", text || "No cancellation details"),
+        summaryDetail: context.isError && text ? theme.fg("error", `: ${text}`) : "",
       };
     }
     const id =
