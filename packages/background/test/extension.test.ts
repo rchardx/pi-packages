@@ -28,7 +28,7 @@ import {
   visibleWidth,
 } from "@earendil-works/pi-tui";
 import { Check } from "typebox/value";
-import { ansiTheme } from "../../../scripts/card-assertions.ts";
+import { ansiTheme, assertCompactRow } from "../../../scripts/card-assertions.ts";
 import { MAX_JOBS, TAIL_BYTES } from "../src/jobs.ts";
 
 const packagePath = fileURLToPath(new URL("../", import.meta.url));
@@ -160,7 +160,15 @@ async function createTestSession(
     type: "info" | "warning" | "error" | undefined;
   }> = [];
   const statuses = new Map<string, string>();
+  const previews: (Component | undefined)[] = [];
+  const setWidget: ExtensionUIContext["setWidget"] = (key, content, options) => {
+    assert.equal(key, "bash-job:notification");
+    assert.equal(options?.placement ?? "aboveEditor", "aboveEditor");
+    assert.ok(!Array.isArray(content));
+    previews.push(content?.({} as TUI, ansiTheme));
+  };
   const uiContext = {
+    setWidget,
     notify: (message: string, type?: "info" | "warning" | "error") => {
       notifications.push({ message, type });
     },
@@ -202,6 +210,7 @@ async function createTestSession(
       cancelDef.execute(id, params, signal, undefined, toolCtx()),
     notifications,
     statuses,
+    previews,
   };
 }
 
@@ -409,11 +418,16 @@ test("foreground and background bash share Pi spawn context while enforcing outc
   assert.equal(statuses.has("background"), false);
 });
 
-test("SessionBoundaryDraft notifications survive inspection during a turn and respect abort", async (t) => {
+test("busy jobs preview immediately until boundary delivery or abort, even during inspection", async (t) => {
   const providerRequests: string[] = [];
   let holdNextRequest: ((res: http.ServerResponse) => void) | undefined;
 
+  let finishJob: (() => void) | undefined;
   const llmServer = http.createServer((req, res) => {
+    if (req.url === "/busy-job") {
+      finishJob = () => res.end("busy-boundary-marker");
+      return;
+    }
     const chunks: Buffer[] = [];
     req.on("data", (chunk: Buffer) => chunks.push(chunk));
     req.on("end", () => {
@@ -425,11 +439,14 @@ test("SessionBoundaryDraft notifications survive inspection during a turn and re
     });
   });
   await new Promise<void>((resolve) => llmServer.listen(0, "127.0.0.1", resolve));
-  t.after(() => new Promise<void>((resolve) => llmServer.close(() => resolve())));
+  t.after(() => {
+    llmServer.closeAllConnections();
+    llmServer.close();
+  });
   const llmPort = (llmServer.address() as net.AddressInfo).port;
 
   const runtime = await createTestSession(t, { baseUrl: `http://127.0.0.1:${llmPort}/v1` });
-  const { session, executeBash, statuses } = runtime;
+  const { session, executeBash, statuses, previews } = runtime;
 
   const idleJob = await executeBash("bg-idle", {
     command: nodeScript('setTimeout(() => console.log("idle-wake-marker"), 30)'),
@@ -441,6 +458,7 @@ test("SessionBoundaryDraft notifications survive inspection during a turn and re
   );
   await waitFor(() => (session.isIdle ? true : undefined));
 
+  assert.ok(!previews.some(Boolean));
   const requestsBeforeBusy = providerRequests.length;
   let releaseBusyTurn: (() => void) | undefined;
   holdNextRequest = (res) => {
@@ -449,19 +467,44 @@ test("SessionBoundaryDraft notifications survive inspection during a turn and re
   const busyPrompt = session.prompt("Run a busy turn");
   await waitFor(() => releaseBusyTurn);
   const busyJob = await executeBash("bg-busy", {
-    command: nodeScript('console.log("busy-boundary-marker")'),
+    command: nodeScript(
+      `require("node:http").get("http://127.0.0.1:${llmPort}/busy-job", r => r.pipe(process.stdout))`,
+    ),
     background: true,
   });
   const busyId = (busyJob.structuredContent as { job_id: string }).job_id;
+  const finish = await waitFor(() => finishJob);
   const view = await openInspector(runtime);
   assert.ok(view.render().includes(`> ${busyId}`));
-  await waitFor(() =>
-    providerRequests.length === requestsBeforeBusy + 1 &&
-    !session.isIdle &&
-    !statuses.has("background")
-      ? true
-      : undefined,
-  );
+
+  const failedJob = await executeBash("bg-failed", {
+    command: "echo fatal >&2; exit 7",
+    background: true,
+  });
+  const failedId = (failedJob.structuredContent as { job_id: string }).job_id;
+  const first = await waitFor(() => previews.at(-1));
+  const failedRow = assertCompactRow(first.render(140), 140);
+  assert.ok(failedRow.includes(`✗ background ${failedId} · exit 7 · echo fatal`));
+  assert.doesNotMatch(failedRow, /expand/u);
+  assert.equal(statuses.get("background"), "background: 1 running");
+  finish();
+  await waitFor(() => (!statuses.has("background") ? true : undefined));
+  const both = previews.at(-1);
+  assert.ok(both);
+  for (const width of [1, 40, 140]) {
+    const rows: string[] = both.render(width).map((row) => assertCompactRow([row], width));
+    assert.equal(rows.length, 2);
+    if (width === 140) {
+      assert.equal(rows[0], failedRow);
+      const second = rows[1];
+      assert.ok(second);
+      assert.ok(second.includes(`✓ background ${busyId} · exit 0`));
+      assert.doesNotMatch(second, /busy-boundary-marker/u);
+    }
+  }
+  assert.equal(providerRequests.length, requestsBeforeBusy + 1);
+  assert.equal(session.isIdle, false);
+  assert.equal(notificationContents(session).length, 1);
   view.panel.handleInput?.("\r");
   assert.match(view.render(), /No background jobs running\./u);
   view.panel.dispose?.();
@@ -470,8 +513,16 @@ test("SessionBoundaryDraft notifications survive inspection during a turn and re
   releaseBusyTurn?.();
   await busyPrompt;
   assert.equal(providerRequests.length, requestsBeforeBusy + 2);
-  assert.ok(providerRequests.at(-1)?.includes(busyId));
-  assert.ok(providerRequests.at(-1)?.includes("busy-boundary-marker"));
+  assert.equal(previews.at(-1), undefined);
+  const continued = providerRequests.at(-1);
+  assert.ok(continued);
+  assert.ok(continued.includes(failedId) && continued.includes(busyId));
+  assert.ok(continued.indexOf(failedId) < continued.indexOf(busyId));
+  assert.ok(continued.includes("busy-boundary-marker"));
+  const notes = notificationContents(session);
+  assert.equal(notes.length, 3);
+  assert.ok(notes[1]?.includes(failedId) && notes[1].endsWith("Last output:\nfatal"));
+  assert.ok(notes[2]?.includes(busyId) && notes[2].endsWith("Last output:\nbusy-boundary-marker"));
 
   const requestsBeforeAbort = providerRequests.length;
   let abortStreamReady = false;
@@ -490,8 +541,9 @@ test("SessionBoundaryDraft notifications survive inspection during a turn and re
     background: true,
   });
   const escId = (escJob.structuredContent as { job_id: string }).job_id;
-  await waitFor(() => (!statuses.has("background") ? true : undefined));
-  await Promise.resolve();
+  const beforeAbort = await waitFor(() => previews.at(-1));
+  assert.ok(assertCompactRow(beforeAbort.render(80), 80).includes(escId));
+  assert.deepEqual(notificationContents(session), notes);
   assert.equal(session.isIdle, false);
   await session.abort();
   await abortedPrompt.catch(() => {});
@@ -499,6 +551,29 @@ test("SessionBoundaryDraft notifications survive inspection during a turn and re
   await waitFor(() => (session.isIdle ? true : undefined));
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(providerRequests.length, requestsBeforeAbort + 1);
+  assert.equal(previews.at(-1), undefined);
+  assert.equal(notificationContents(session).length, 4);
+});
+
+test("shutdown clears undelivered TUI previews; RPC never mounts a widget", async (t) => {
+  for (const mode of ["tui", "rpc"] as const) {
+    const { dispose, session, executeBash, statuses, previews } = await createTestSession(t, {
+      mode,
+    });
+    // As during manual compaction, no active agent turn owns the next boundary.
+    const idle = t.mock.getter(session, "isIdle", () => false);
+    try {
+      await executeBash("bg-held", { command: "echo held", background: true });
+      await waitFor(() => (!statuses.has("background") ? true : undefined));
+    } finally {
+      idle.mock.restore();
+    }
+    assert.equal(notificationContents(session).length, 0);
+    if (mode === "tui") assert.ok(previews.at(-1));
+    await dispose();
+    assert.equal(previews.at(-1), undefined);
+    if (mode === "rpc") assert.equal(previews.length, 0);
+  }
 });
 
 test("/background list, snapshots and explicit cancellation share the running jobs across modes", async (t) => {

@@ -1,5 +1,5 @@
 import type {
-  MessageRenderer,
+  MessageRenderOptions,
   Theme,
   ToolRenderResultOptions,
 } from "@earendil-works/pi-coding-agent";
@@ -181,11 +181,11 @@ export const cancelRenderer = compactTool<{ job_id?: string }, CancelDetails | u
   },
 });
 
-export const renderNotification: MessageRenderer<NotificationDetails> = (
-  { details },
-  options,
-  theme,
-) => {
+export function renderNotification(
+  { details }: { details?: NotificationDetails },
+  options: MessageRenderOptions,
+  theme: Theme,
+) {
   if (!hasJobSummary(details) || !Number.isFinite(details.durationMs)) return undefined;
   const { outcome, exitCode, durationMs } = details;
   let status: string;
@@ -216,4 +216,4 @@ export const renderNotification: MessageRenderer<NotificationDetails> = (
     options,
     theme,
   );
-};
+}

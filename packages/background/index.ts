@@ -165,12 +165,40 @@ export default function background(pi: ExtensionAPI) {
       }
     : undefined;
 
-  const pending: CustomMessageEntryDraft[] = [];
+  type NotificationDraft = CustomMessageEntryDraft & { details: NotificationDetails };
+  const pending: NotificationDraft[] = [];
   let wakeRequested = false;
 
+  function updatePreview() {
+    if (currentCtx?.mode !== "tui") return;
+    if (!pending.length) return currentCtx.ui.setWidget(NOTIFICATION_TYPE, undefined);
+    currentCtx.ui.setWidget(NOTIFICATION_TYPE, (_tui, theme) => {
+      const rows = new Container();
+      // The preview isn't expandable. Only the transcript message owns the output tail.
+      const options = {
+        expanded: false,
+        outputPad: pi.getSettings().outputPad ?? 1,
+        keyHint: () => "",
+        keyText: () => "",
+      };
+      for (const draft of pending) {
+        const row = renderNotification(draft, options, theme);
+        if (row) rows.addChild(row);
+      }
+      return rows;
+    });
+  }
+
+  function takePending(count = pending.length) {
+    const notes = pending.splice(0, count);
+    if (notes.length) updatePreview();
+    return notes;
+  }
+
   const wakeIdleSession = () => {
-    if (wakeRequested || !currentCtx?.isIdle()) return;
-    const next = pending.shift();
+    if (!pending.length) return;
+    if (wakeRequested || !currentCtx?.isIdle()) return updatePreview();
+    const [next] = takePending(1);
     if (!next) return;
     wakeRequested = true;
     pi.sendMessage(next, { triggerTurn: true });
@@ -184,11 +212,12 @@ export default function background(pi: ExtensionAPI) {
     pi.registerTool(bashTool);
     pi.setActiveTools(active);
     updateStatus();
+    if (pending.length) updatePreview();
   });
 
   pi.on("before_agent_start", () => {
     wakeRequested = false;
-    const message = pending.shift();
+    const [message] = takePending(1);
     return message ? { message } : undefined;
   });
 
@@ -198,17 +227,17 @@ export default function background(pi: ExtensionAPI) {
   }) =>
     event.outcome === "aborted" || pending.length === 0
       ? undefined
-      : { entries: [...event.entries, ...pending.splice(0)], continue: true };
+      : { entries: [...event.entries, ...takePending()], continue: true };
   pi.on("turn_end", deliverAtBoundary);
   pi.on("agent_before_settle", deliverAtBoundary);
 
   pi.on("agent_settled", (event) => {
     if (!event.aborted) wakeIdleSession();
-    else for (const note of pending.splice(0)) pi.sendMessage(note);
+    else for (const note of takePending()) pi.sendMessage(note);
   });
 
   pi.on("session_shutdown", () => {
-    pending.length = 0;
+    takePending();
     const stopped = session.shutdown();
     updateStatus();
     currentCtx = undefined;
