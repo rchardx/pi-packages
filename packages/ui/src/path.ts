@@ -6,6 +6,7 @@ export function pathLabel(path: string) {
   const parts = path.split(/[\\/]+/u);
   if (!parts.at(-1)) parts.pop();
   const name = parts.pop() || separator;
+  const parents = parts.reverse();
   const basenameWidth = visibleWidth(name);
   const gap = `…${separator}`;
 
@@ -17,24 +18,25 @@ export function pathLabel(path: string) {
       return `…${sliceByColumn(name, basenameWidth - tail, tail, true)}`;
     }
 
-    // Keep the nearest meaningful parent when adding workspace context.
-    const workspace = parts.lastIndexOf("packages");
-    const parent = parts.findLastIndex((part) => part !== "src" && part !== "packages");
+    // Grow the suffix outwards, skipping generic layout directories unless
+    // they fit together with a more informative ancestor.
     let result = name;
-    const outer = workspace >= 0 && workspace + 1 < parent ? workspace + 1 : -1;
-    for (const index of [parent, outer]) {
-      const part = parts[index];
-      if (!part || index === 0) continue;
-      const full = [...parts.slice(index), name].join(separator);
-      const short = `${part}${separator}${gap}${result}`;
-      if (visibleWidth(full) <= columns) result = full;
-      else if (index < parts.length - 1 && visibleWidth(short) <= columns) result = short;
-    }
-
-    const first = parts[0];
-    if (first !== undefined && first !== "packages") {
-      const prefixed = `${first}${separator}${gap}${result}`;
-      if (visibleWidth(prefixed) <= columns) return prefixed;
+    let skipped = "";
+    for (const part of parents) {
+      const prefix = part + separator;
+      const candidate = prefix + skipped + result;
+      if (part === "src" || part === "packages") {
+        skipped = visibleWidth(candidate) <= columns ? prefix + skipped : gap;
+        continue;
+      }
+      const short = prefix + gap + result;
+      if (visibleWidth(candidate) <= columns) result = candidate;
+      else if (skipped && visibleWidth(short) <= columns) result = short;
+      else {
+        skipped = gap;
+        continue;
+      }
+      skipped = "";
     }
     return result === name && visibleWidth(gap + name) <= columns ? gap + name : result;
   }

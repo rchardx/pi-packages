@@ -754,6 +754,12 @@ describe("compact tool rows", () => {
   });
 
   test("retains nested parents as more workspace context fits", () => {
+    for (const app of ["frontend", "backend"]) {
+      const file = `${app}/src/components/index.ts`;
+      const tool = card("read", { path: `apps/${file}` });
+      tool.updateResult({ content: [text("ok")], isError: false, durationMs: 200 });
+      assert.equal(compact(tool, 49), `✓ read ${file} · 1 line`);
+    }
     for (const parent of ["foo", "bar"]) {
       const file = `${parent}/index.ts`;
       const path = `packages/ui/src/${file}`;
