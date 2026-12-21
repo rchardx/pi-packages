@@ -26,7 +26,14 @@ rows:
   `outputPad` horizontal margin. Non-error collapsed rows omit trailing
   expand-keybinding text. Failed rows keep a short diagnostic and the configured
   `app.tools.expand` shortcut when space permits. Narrow rows prioritize the
-  target and outcome over previews, secondary counts, and duration.
+  target and outcome over previews, secondary counts, and duration. Failed file
+  rows reserve space for the path, range or count, and a short diagnostic
+  before adding the shortcut or duration.
+  File and directory arguments keep their full path when it fits. Narrower
+  rows favor the filename and distinguishing parents, such as
+  `subagents/…/render.ts` for `packages/subagents/src/render.ts`. If the
+  filename alone is too wide, its ending stays visible. Expand for the full
+  path. This shortening does not apply to shell commands, URLs, or other text.
 - **Expanded (`Ctrl+O` globally, or left-click on an individual row in
   fullscreen TUI mode):** renders full syntax-highlighted file content
   (`write`/`read`), full intra-line diffs via Pi's `renderDiff` (`edit`),
@@ -39,13 +46,13 @@ rows:
 
 The `@rchardx/pi-ui/compact` subpath exports these presentation helpers without
 loading the extension. Spread `compactTool({ call, result, expandedCall })` into
-a tool definition: `call` supplies a label and optional target, preview, or
+a tool definition: `call` supplies a label and optional target, path, preview, or
 suffix; `result` supplies a summary, optional secondary metadata and expanded
 body. Use `expandedCall` only when the full arguments need a different view.
 For a standalone notification, `compactMessage(message, options, theme)` accepts
 the same fields together with status and optional duration. It supports `→`
 for messages, `!` for warnings and `-` with a cancelled or skipped summary.
-The label is plain text. Sanitize untrusted values with `sanitizeToolText`
+The label and path are plain text. Sanitize untrusted values with `sanitizeToolText`
 before styling other fields or building unpadded expanded components.
 
 ### Two-line inline statusline footer
@@ -57,8 +64,9 @@ separate third line sorted alphabetically by key. In interactive `tui` sessions,
 - **Line 1:** working directory (with `~` home shortening), Git branch, optional
   session name (`• <name>`), and active extension statuses joined by ` · `.
   Statuses take priority over the session name, branch, and directory. The
-  footer shortens or omits the directory first. When the statuses alone are
-  too wide, it keeps them in order and clips the last visible one.
+  footer drops the session name and branch before shortening the directory
+  like a tool path. When the statuses alone are too wide, it omits the
+  directory, keeps statuses in order, and clips the last visible one.
 - **Line 2:** model and context usage (`?` when unknown) take priority. As
   space permits, the footer adds the thinking level, context window size,
   positive cumulative cost, provider (when multiple are available), automatic

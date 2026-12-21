@@ -141,10 +141,17 @@ function formatPathLabel(raw: unknown, theme: Theme, fallback = ""): string {
   return value ? theme.fg("accent", sanitizeToolText(value)) : theme.fg("toolOutput", "...");
 }
 
+function compactLocation(raw: unknown, theme: Theme, prefix = "", fallback = "") {
+  if (typeof raw === "string" && raw) {
+    return { target: prefix, path: raw };
+  }
+  return { target: [prefix, formatPathLabel(raw, theme, fallback)].filter(Boolean).join(" ") };
+}
+
 function describeCompactCall(toolName: string, args: unknown, theme: Theme): CompactCall {
   const record = isRecord(args) ? args : undefined;
   if (toolName === "edit" || toolName === "write" || toolName === "read") {
-    const target = formatPathLabel(record?.path ?? record?.file_path, theme);
+    const location = compactLocation(record?.path ?? record?.file_path, theme);
     let suffix = "";
     if (toolName === "edit") {
       const count = Array.isArray(record?.edits) ? record.edits.length : 0;
@@ -160,7 +167,7 @@ function describeCompactCall(toolName: string, args: unknown, theme: Theme): Com
       const count = lineCount(source.replace(/\r\n?/gu, "\n"));
       if (count) suffix = theme.fg("dim", ` (${lineLabel(count)})`);
     }
-    return { label: toolName, target, suffix };
+    return { label: toolName, ...location, suffix };
   }
 
   if (toolName === "bash" || toolName === "powershell") {
@@ -201,8 +208,7 @@ function describeCompactCall(toolName: string, args: unknown, theme: Theme): Com
 
   if (toolName === "find" || toolName === "grep" || toolName === "ls") {
     const { path, pattern, ...options } = record ?? {};
-    const location = formatPathLabel(path, theme, ".");
-    let target = location;
+    let prefix = "";
     if (toolName !== "ls") {
       const value = typeof pattern === "string" ? singleLine(pattern, 80) : "";
       const regex = toolName === "grep" && !options.literal;
@@ -210,11 +216,14 @@ function describeCompactCall(toolName: string, args: unknown, theme: Theme): Com
         pattern != null && typeof pattern !== "string"
           ? theme.fg("error", "[invalid arg]")
           : theme.fg("accent", regex ? `/${value}/` : value);
-      target = `${query} ${theme.fg("toolOutput", "in")} ${location}`;
+      prefix = `${query} ${theme.fg("toolOutput", "in")}`;
     }
     const extra = formatGenericArgs(options, false);
-    if (extra) target += theme.fg("muted", ` ${extra}`);
-    return { label: toolName, target };
+    return {
+      label: toolName,
+      ...compactLocation(path, theme, prefix, "."),
+      preview: extra ? theme.fg("muted", extra) : "",
+    };
   }
 
   const formatted = formatGenericArgs(args, false);
@@ -250,7 +259,8 @@ function renderExpandedCall(
 
   if (toolName === "edit" || toolName === "write" || toolName === "read") {
     const call = describeCompactCall(toolName, args, theme);
-    const heading = `${icon} ${title(call.label)} ${call.target}${call.suffix}`;
+    const location = call.path ? formatPathLabel(call.path, theme) : call.target;
+    const heading = `${icon} ${title(call.label)} ${location}${call.suffix}`;
     if (toolName !== "write") return new Text(heading, 0, 0);
     const rawPath = record?.path ?? record?.file_path;
     const source = typeof record?.content === "string" ? sanitizeToolText(record.content) : "";

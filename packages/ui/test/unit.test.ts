@@ -25,7 +25,9 @@ import {
   Text,
   type TUI,
   TUI_KEYBINDINGS,
+  TuiAltScreen,
   TuiMainScreen,
+  visibleWidth,
 } from "@earendil-works/pi-tui";
 import { compactMessage, compactTool, sanitizeToolText } from "@rchardx/pi-ui/compact";
 import { ansiTheme, assertCardLines, assertCompactRow } from "../../../scripts/card-assertions.ts";
@@ -182,11 +184,20 @@ test("renderStatuslineRows budgets whole location, status and usage fields on re
   assert.deepEqual(rows(120), wide);
   assert.equal(rows(110)[0], `~/projects/pi-packages (main) · ${statuses}`);
   assert.equal(rows(100)[0], `~/projects/pi-packages · ${statuses}`);
+  assert.equal(rows(92)[0], `~/…/pi-packages · ${statuses}`);
+  assert.equal(rows(90)[0], `…/pi-packages · ${statuses}`);
   assert.deepEqual(rows(88), [
-    `~/projec... · ${statuses}`,
+    `pi-packages · ${statuses}`,
     "claude-opus-4-6 • high (anthropic) · 9.9%/1.0M (auto) · $0.809",
   ]);
   assert.equal(rows(statuses.length)[0], statuses);
+  const shortCwd = baseState({
+    cwd: "/repo/packages/ui",
+    extensionStatuses: new Map([["job", "active"]]),
+  });
+  for (const width of [11, 12]) {
+    assert.equal(renderStatuslineRows(shortCwd, width, plainTheme)[0], "ui · active");
+  }
   assert.equal(rows(54)[0], "swarm: 1 working, 1 waiting · subagents: 2 running");
   assert.deepEqual(rows(45), [
     "swarm: 1 working, 1 waiting · subagents: 2...",
@@ -213,6 +224,19 @@ test("renderStatuslineRows budgets whole location, status and usage fields on re
 });
 
 test("renderStatuslineRows fits styled wide text and preserves unknown usage with or without a model", () => {
+  for (const [cwd, shortened] of [
+    ["/", "/"],
+    ["/opt/a-long-project/data", "/…/data"],
+    ["C:\\work\\packages\\swarm\\src", "swarm\\src"],
+    [`/home/dev/文書/${CURSOR_MARKER}cafe\u0301資料`, "…/cafe\u0301資料"],
+    ["/home/dev/長い名前の資料", "…資料"],
+  ] as const) {
+    const state = baseState({ cwd, branch: null });
+    const width = visibleWidth(shortened);
+    const [row] = renderStatuslineRows(state, width, ansiTheme);
+    assert.equal(stripVTControlCharacters(row), shortened);
+  }
+
   const id = `e\u0301模型-${"long-".repeat(16)}v1`;
   const state = baseState({
     extensionStatuses: new Map([
@@ -490,14 +514,20 @@ describe("compact tool rows", () => {
     ui.stop();
   });
 
-  function card(name: string, args: unknown = {}, base?: ToolRenderers, outputPad = 0) {
+  function card(
+    name: string,
+    args: unknown = {},
+    base?: ToolRenderers,
+    outputPad = 0,
+    screen: TUI = ui,
+  ) {
     return new ToolExecutionComponent(
       name,
       `call-${name}`,
       args,
       { outputPad, showImages: false },
       resolveCompactToolRenderer(name, () => base),
-      ui,
+      screen,
       "/home/dev/repo",
     );
   }
@@ -505,6 +535,16 @@ describe("compact tool rows", () => {
   const unsafe = [`${ESC}[1A`, `${ESC}[2J`, `${ESC}]52;`, CURSOR_MARKER, "\u0000", "\u0007"];
   const controls = `${ESC}[1A${ESC}[2J${ESC}]52;c;YQ==\u0007${CURSOR_MARKER}\u0000\u0007`;
   const text = (text: string) => ({ type: "text" as const, text });
+
+  function pendingCall(name: string, args: unknown, theme: Theme) {
+    const renderer = resolveCompactToolRenderer(name, () => undefined);
+    assert.ok(renderer?.renderCall);
+    return renderer.renderCall(args, theme, {
+      expanded: false,
+      outputPad: 0,
+      state: {},
+    } as Parameters<typeof renderer.renderCall>[2]);
+  }
 
   function render(tool: ToolExecutionComponent, expanded: boolean, width = 120) {
     tool.setExpanded(expanded);
@@ -682,6 +722,120 @@ describe("compact tool rows", () => {
     }
   });
 
+  test("keeps repeated basenames distinct as read rows stream, settle, resize and expand", (ctx) => {
+    const fullscreen = new TuiAltScreen(ui.terminal);
+    ctx.after(() => fullscreen.stop());
+    for (const screen of [ui, fullscreen]) {
+      for (const pad of [0, 1]) {
+        for (const pkg of ["subagents", "swarm"]) {
+          const path = `packages/${pkg}/src/render.ts`;
+          const args = { path, offset: 4, limit: 5 };
+          const tool = card("read", args, undefined, pad, screen);
+          const expect = (row: string) => {
+            assert.equal(compact(tool, visibleWidth(row) + 2 * pad), " ".repeat(pad) + row);
+          };
+          expect(`• read ${pkg}/…/render.ts:4-8`);
+          tool.updateResult({ content: [text("partial")], isError: false }, true);
+          expect(`… read ${pkg}/…/render.ts:4-8 · Running (1 line)`);
+          tool.updateResult({ content: [text("ok")], isError: false, durationMs: 200 });
+          for (const visible of [
+            path,
+            `${pkg}/src/render.ts`,
+            `${pkg}/…/render.ts`,
+            "…/render.ts",
+            "render.ts",
+          ]) {
+            expect(`✓ read ${visible}:4-8 · Read`);
+          }
+          expect("✓ read …der.ts · Read");
+          for (const width of [18, 48, 100]) {
+            const full = expanded(tool, width).replace(/\s/gu, "");
+            assert.ok(full.includes(`${path}:4-8`));
+            assert.ok(full.includes("ctrl+gtocollapse"));
+          }
+          expect(`✓ read ${path}:4-8 · Read`);
+          assert.equal(args.path, path);
+        }
+      }
+    }
+  });
+
+  test("retains nested parents as more workspace context fits", () => {
+    for (const app of ["frontend", "backend"]) {
+      const file = `${app}/src/components/index.ts`;
+      const tool = card("read", { path: `apps/${file}` });
+      tool.updateResult({ content: [text("ok")], isError: false, durationMs: 200 });
+      assert.equal(compact(tool, 49), `✓ read ${file} · 1 line`);
+    }
+    for (const parent of ["foo", "bar"]) {
+      const file = `${parent}/index.ts`;
+      const path = `packages/ui/src/${file}`;
+      const tool = card("read", { path });
+      for (let budget = file.length; budget <= path.length; budget++) {
+        const row = compact(tool, visibleWidth("• read ") + budget);
+        assert.ok(row.endsWith(file), row);
+        if (budget >= `ui/…/${file}`.length) assert.ok(row.includes("ui/"), row);
+      }
+    }
+  });
+
+  test("budgets typed paths separately from patterns, options, counts and outcomes", () => {
+    const path = "C:\\work\\packages\\swarm\\src\\render.ts";
+    for (const [name, args, title, suffix] of [
+      ["read", { file_path: path, offset: 2 }, "read", ":2"],
+      ["edit", { path, edits: [{}, {}] }, "edit", " (2 edits)"],
+      ["write", { path, content: "ok" }, "write", " (1 line)"],
+      ["ls", { path, limit: 10 }, "ls", ""],
+      ["find", { path, pattern: "a/b" }, "find a/b in", ""],
+      ["grep", { path, pattern: "a/b", glob: "*.ts" }, "grep /a/b/ in", ""],
+    ] as const) {
+      const tool = card(name, args);
+      const row = `• ${title} swarm\\…\\render.ts${suffix}`;
+      assert.equal(compact(tool, visibleWidth(row)), row);
+      assert.ok(compact(tool).includes(path));
+      assert.ok(expanded(tool, 25).replaceAll("\n", "").includes(path));
+    }
+
+    const edit = card("edit", { path, edits: [{}, {}] });
+    edit.updateResult({
+      content: [],
+      isError: false,
+      durationMs: 200,
+      details: { diff: "-1 a\n+1 b" },
+    });
+    const row = "✓ edit render.ts (2 edits) · +1 / -1";
+    assert.equal(compact(edit, visibleWidth(row)), row);
+    assert.equal(compact(edit, 120), `✓ edit ${path} (2 edits) · +1 / -1 · 0.2s`);
+
+    const url = "https://example.org/packages/swarm/src/render.ts";
+    for (const [name, args, expected] of [
+      ["read", { path: url }, "• read https://example…"],
+      ["bash", { command: `cat ${path}` }, "• $ cat C:\\work\\packages…"],
+      ["mcp__docs__get", { path }, '• docs/get  path="C:\\\\work…'],
+    ] as const) {
+      assert.equal(compact(card(name, args), visibleWidth(expected)), expected);
+    }
+  });
+
+  test("fits sanitized wide filenames without splitting graphemes on plain or styled rows", () => {
+    const path = `文書/${controls}名前の長いcafe\u0301資料.ts`;
+    for (const theme of [ansiTheme, { ...plainTheme, bold: (value: string) => value } as Theme]) {
+      const header = pendingCall("read", { path }, theme);
+      for (let width = 1; width <= 60; width++) {
+        const lines = header.render(width);
+        const row = assertCompactRow(lines, width);
+        for (const sequence of unsafe) assert.ok(!lines.join("").includes(sequence));
+        if (theme !== ansiTheme) assert.equal(lines[0]?.includes(ESC), false);
+        if (width >= 16) assert.ok(row.endsWith("e\u0301資料.ts"));
+      }
+      assert.equal(assertCompactRow(header.render(16), 16), "• read …e\u0301資料.ts");
+      assert.equal(
+        assertCompactRow(header.render(60), 60),
+        "• read 文書/名前の長いcafe\u0301資料.ts",
+      );
+    }
+  });
+
   test("applies outputPad horizontally and clips long or wide arguments without dropping outcomes", () => {
     const padded = card("read", { path: "first\nsecond" }, undefined, 1);
     assert.equal(compact(padded), " • read first ⏎ second");
@@ -695,7 +849,7 @@ describe("compact tool rows", () => {
     write.updateResult({ content: [text("Access denied")], isError: true });
     assert.equal(compact(write, 44), " ✗ write config.json · Error: Access denied");
 
-    // Unbounded grep options clip inside the argument body so outcome summaries remain visible.
+    // Search options yield to outcome summaries.
     const verboseGrep = card("grep", {
       pattern: "hello",
       glob: "**/*.{ts,tsx,js,mjs,cjs}",
@@ -707,6 +861,18 @@ describe("compact tool rows", () => {
     verboseGrep.updateResult({ content: [text("match\n")], isError: false, durationMs: 200 });
     assert.match(compact(verboseGrep, 80), /· 1 line · 0\.2s$/u);
 
+    const grep = card("grep", {
+      pattern: "requestHandler",
+      path: "packages/client/authentication",
+    });
+    grep.updateResult({ content: [text("ENOENT: no such file or directory")], isError: true });
+    for (const [width, name] of [
+      [59, "…thentication"],
+      [60, "authentication"],
+    ] as const) {
+      assert.equal(compact(grep, width), `✗ grep /requestHandler/ in ${name} · Error: ENOENT: …`);
+    }
+
     // Leading wide CJK graphemes never drop trailing outcome/error summaries at odd column boundaries.
     const wideError = card("read", { path: "大".repeat(80) }, undefined, 1);
     wideError.updateResult({
@@ -717,11 +883,11 @@ describe("compact tool rows", () => {
     for (let width = 52; width <= 64; width++) {
       assert.match(
         compact(wideError, width),
-        /^ ✗ read .* · Error: query.* · ctrl\+g to expand$/u,
+        /^ ✗ read …大+ · Error: query fai?…$/u,
         `width=${width}`,
       );
     }
-    assert.match(compact(wideError, 64), /Error: query failed · 2\.3s · ctrl\+g to expand$/u);
+    assert.match(compact(wideError, 240), /Error: query failed · 2\.3s · ctrl\+g to expand$/u);
 
     const path = `~/${"p".repeat(100)}/file.ts`;
     const pattern = `${"x".repeat(90)}END`;
@@ -739,13 +905,7 @@ describe("compact tool rows", () => {
       ["powershell", { command }],
       ["codemode", { code: pattern }],
     ] as const) {
-      const renderer = resolveCompactToolRenderer(name, () => undefined);
-      assert.ok(renderer?.renderCall);
-      const header = renderer.renderCall(args, ansiTheme, {
-        expanded: false,
-        outputPad: 0,
-        state: {},
-      } as Parameters<typeof renderer.renderCall>[2]);
+      const header = pendingCall(name, args, ansiTheme);
       const narrow = header.render(36);
       assert.equal(header.render(36), narrow);
       assert.deepEqual(header.render(1), [ellipsis]);
@@ -875,7 +1035,27 @@ describe("compact tool rows", () => {
       expanded(tool, 20);
     }
 
-    // Long single-line and multi-line diagnostics clip before trailing line badges, duration, and expand hint.
+    // Extra columns must not trade a recognizable filename and error for an expand hint.
+    const read = card(
+      "read",
+      { path: "packages/subagents/src/render.ts", offset: 12, limit: 21 },
+      undefined,
+      1,
+    );
+    read.updateResult({
+      content: [text("ENOENT: no such file or directory")],
+      isError: true,
+      durationMs: 200,
+    });
+    const full = " ✗ read packages/subagents/src/render.ts:12-32 · ";
+    for (let width = 46; width <= 120; width++) {
+      const row = compact(read, width);
+      assert.match(row, /^ ✗ read .*render\.ts:12-32 · Error: ENOENT/u);
+      if (width >= visibleWidth(full) + 16 + 1) assert.ok(row.startsWith(full), row);
+    }
+    assert.match(compact(read, 120), /no such file or directory · 0\.2s · ctrl\+g to expand$/u);
+
+    // Preserve the path and short diagnostic before adding optional metadata.
     const longDiagnostic = card(
       "edit",
       { path: "packages/ui/src/tools.ts", edits: [{ oldText: "a", newText: "b" }] },
@@ -894,9 +1074,10 @@ describe("compact tool rows", () => {
     for (const width of [80, 100, 120, 140]) {
       const rendered = compact(longDiagnostic, width);
       assert.ok(rendered.length <= width, `width=${width}`);
+      assert.equal(rendered.includes("+1 line"), width >= 100);
       assert.match(
         rendered,
-        /^ ✗ edit packages.* · Error: Could not .* · \+1 line · 1\.2s · ctrl\+g to expand$/u,
+        /^ ✗ edit packages\/ui\/src\/tools\.ts · Error: Could not .* · 1\.2s · ctrl\+g to expand$/u,
         `width=${width}`,
       );
     }
