@@ -307,6 +307,8 @@ for (const tuiMode of ["regular", "fullscreen"] as const) {
     input("\u001b[B");
     clear();
     input("\r");
+    input("\r"); // A repeated Enter can arrive before the next redraw.
+    assert.equal(ui.getEditorText(), "draft");
     assert.equal(await question, "preview");
     await t.waitFor(() => assert.match(output(), /── Context ─/u));
     clear();

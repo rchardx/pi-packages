@@ -14,7 +14,7 @@ const INSPECTOR = "pi-ui:inspector";
 
 type Inspector = Component & { dispose?(): void };
 
-/** Share one above-editor slot. Use normal component focus, not a terminal input hook. */
+/** Share one above-editor slot. Pi dispatches keys to the focused component. */
 export function showPanel(
   ctx: ExtensionContext,
   create: (tui: TUI, theme: Theme, keys: KeybindingsManager, close: () => void) => Inspector,
@@ -26,23 +26,28 @@ export function showPanel(
       const screen = tui as TuiMainScreen | TuiAltScreen;
       const editor = screen.getFocusedComponent();
       const panel = create(tui, theme, getKeybindings(), close);
+      // A form returns focus to the editor. The next key may precede the next
+      // render, so restore focus before either, without reading or consuming keys.
+      function resume() {
+        if (screen.getFocusedComponent() === editor) screen.setFocus(widget);
+        return undefined;
+      }
       const widget = {
         capturesViewportInput: true,
         handleInput: (data: string) => panel.handleInput?.(data),
         invalidate: () => panel.invalidate(),
         render(width: number) {
-          // A blocking form takes focus and returns it to the editor on dismissal.
-          const focus = screen.getFocusedComponent();
-          if (focus === editor) screen.setFocus(widget);
-          else if (focus !== widget) return [];
-          return panel.render(width);
+          resume();
+          return screen.getFocusedComponent() === widget ? panel.render(width) : [];
         },
         dispose() {
+          stopWatching();
           if (screen.getFocusedComponent() === widget) screen.setFocus(editor);
           panel.dispose?.();
           resolve();
         },
       };
+      const stopWatching = tui.addInputListener(resume);
       screen.setFocus(widget);
       return widget;
     });

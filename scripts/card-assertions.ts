@@ -32,6 +32,7 @@ export function mockInspector(bindings: KeybindingsManager = getKeybindings(), r
   const tui = {
     terminal,
     requestRender: () => renders++,
+    addInputListener: () => () => {},
     getFocusedComponent: () => focus,
     setFocus: (target: Component | null) => {
       focus = target;
