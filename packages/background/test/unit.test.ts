@@ -279,14 +279,7 @@ test("standalone completion rows retain the job lifetime, actual outcome and exp
   job.tail.append(Buffer.from(tail));
   const render = (details?: NotificationDetails, expanded = false) =>
     renderNotification(
-      {
-        role: "custom",
-        customType: "bash-job:notification",
-        content: "",
-        display: true,
-        timestamp: 1,
-        ...(details && { details }),
-      },
+      details ? { details } : {},
       { expanded, outputPad: 1, keyHint: ansiKeyHint } as Parameters<typeof renderNotification>[1],
       ansiTheme,
     );

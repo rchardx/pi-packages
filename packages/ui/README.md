@@ -94,6 +94,14 @@ mode to toggle it individually.
 
 ## Behavior notes
 
+- **Working indicator.** The existing spinner shows the current phase and its
+  elapsed time, for example `Thinking · 1m 23s`. A turn starts as `Working`,
+  then shows `Waiting for response` when Pi prepares the provider request.
+  Reasoning and text stream events select `Thinking` and `Responding`; tool
+  arguments use `Working` until execution starts. `Running tools` covers the
+  whole batch, including parallel and nested calls. Repeated events in the
+  same phase do not reset the clock. These are activity labels, not timeout
+  warnings. Pi retains its own retry and compaction indicators.
 - **Terminal title.** Pi sets its native idle title after binding the root TUI
   on startup and session switches, and restores it on reload. On a rename or
   activity change, this package shows the project basename and optional session

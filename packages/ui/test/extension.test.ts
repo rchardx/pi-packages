@@ -169,27 +169,137 @@ async function createUiRuntime(t: TestContext) {
   return runtime;
 }
 
-test("title, thinking label and footer stay TUI-only even with an available UI", async (t) => {
+test("session UI stays TUI-only even with an available UI", async (t) => {
   const { session } = await createUiRuntime(t);
   const onError = t.mock.fn();
   const setTitle = t.mock.fn();
+  const setWorkingMessage = t.mock.fn();
   const setFooter = t.mock.fn();
   const setHiddenThinkingLabel = t.mock.fn();
   const uiContext = {
     ...session.extensionRunner.getUIContext(),
     setTitle,
+    setWorkingMessage,
     setFooter,
     setHiddenThinkingLabel,
   };
   for (const mode of ["rpc", "print", "json"] as const) {
     await session.bindExtensions({ mode, uiContext, onError });
     await session.extensionRunner.emit({ type: "agent_start" });
+    await session.extensionRunner.emit({ type: "turn_start", turnIndex: 0, timestamp: Date.now() });
     await session.extensionRunner.emit({ type: "agent_settled", aborted: true });
     assert.deepEqual(onError.mock.calls, []);
     assert.equal(setTitle.mock.callCount(), 0, `No title in ${mode} mode`);
+    assert.equal(setWorkingMessage.mock.callCount(), 0, `No phase in ${mode} mode`);
     assert.equal(setFooter.mock.callCount(), 0, `No footer in ${mode} mode`);
     assert.equal(setHiddenThinkingLabel.mock.callCount(), 0, `No label override in ${mode} mode`);
   }
+});
+
+const emptyBoundary = () => ({
+  contextEntries: [],
+  contextMessages: [],
+  llmMessages: [],
+  pendingMessages: [],
+  canContinue: true,
+});
+
+test("the working clock follows stream phases and tool batches, not individual events", async (t) => {
+  const { session } = await createUiRuntime(t);
+  const runner = session.extensionRunner;
+  const message = session.messages.find((entry) => entry.role === "assistant");
+  assert.ok(message);
+  const labels: (string | undefined)[] = [];
+  const uiContext = {
+    ...runner.getUIContext(),
+    setWorkingMessage: (label?: string) => void labels.push(label),
+  };
+  const bind = () => session.bindExtensions({ mode: "tui", uiContext });
+  await bind();
+  t.mock.timers.enable({ apis: ["setInterval", "Date"] });
+  t.mock.method(performance, "now", () => Date.now());
+  const start = () => runner.emit({ type: "turn_start", turnIndex: 0, timestamp: Date.now() });
+  const stream = (type: "thinking_start" | "text_start" | "toolcall_start") =>
+    runner.emit({
+      type: "message_update",
+      message,
+      assistantMessageEvent: { type, contentIndex: 0, partial: message },
+    });
+  const tool = (id: string) =>
+    runner.emit({ type: "tool_execution_start", toolCallId: id, toolName: id, args: {} });
+
+  await start();
+  const payload = {};
+  assert.equal(await runner.emitBeforeProviderRequest(payload), payload);
+  t.mock.timers.tick(1000);
+  await stream("thinking_start");
+  t.mock.timers.tick(750);
+  await stream("thinking_start");
+  t.mock.timers.tick(250);
+  assert.deepEqual(labels, [
+    "Working · 0s",
+    "Waiting for response · 0s",
+    "Waiting for response · 1s",
+    "Thinking · 0s",
+    "Thinking · 1s",
+  ]);
+  t.mock.timers.tick(82_000);
+  assert.equal(labels.at(-1), "Thinking · 1m 23s");
+  labels.length = 0;
+  await stream("text_start");
+  await stream("toolcall_start");
+  await tool("first");
+  t.mock.timers.tick(500);
+  await tool("second");
+  await runner.emit({
+    type: "tool_execution_end",
+    toolCallId: "first",
+    toolName: "first",
+    result: {},
+    isError: false,
+  });
+  t.mock.timers.tick(500);
+  assert.deepEqual(labels, [
+    "Responding · 0s",
+    "Working · 0s",
+    "Running tools · 0s",
+    "Running tools · 1s",
+  ]);
+  labels.length = 0;
+  await runner.emitBoundary(
+    {
+      type: "turn_end",
+      turnIndex: 0,
+      outcome: "completed",
+      message,
+      messageEntryId: "assistant",
+      toolResults: [],
+      toolResultEntryIds: [],
+    },
+    emptyBoundary,
+  );
+  await runner.emitBeforeProviderRequest({});
+  await tool("outside-turn");
+  t.mock.timers.tick(2000);
+  assert.deepEqual(labels, [undefined]);
+
+  labels.length = 0;
+  await start();
+  await runner.emit({ type: "agent_end", messages: [] });
+  t.mock.timers.tick(2000);
+  await start();
+  await runner.emit({ type: "agent_settled", aborted: true });
+  t.mock.timers.tick(2000);
+  assert.deepEqual(labels, ["Working · 0s", undefined, "Working · 0s", undefined]);
+
+  labels.length = 0;
+  await start();
+  await bind();
+  await start();
+  await runner.emit({ type: "session_shutdown", reason: "quit" });
+  await start();
+  t.mock.timers.tick(2000);
+  assert.deepEqual(labels, ["Working · 0s", undefined, "Working · 0s", undefined]);
 });
 
 test("title follows the main run across retries, continuations and session replacement", async (t) => {
@@ -203,13 +313,7 @@ test("title follows the main run across retries, continuations and session repla
 
   const runner = runtime.session.extensionRunner;
   const boundary = (outcome: "completed" | "error") =>
-    runner.emitBoundary({ type: "agent_before_settle", outcome }, () => ({
-      contextEntries: [],
-      contextMessages: [],
-      llmMessages: [],
-      pendingMessages: [],
-      canContinue: true,
-    }));
+    runner.emitBoundary({ type: "agent_before_settle", outcome }, emptyBoundary);
   const start = () => runner.emit({ type: "agent_start" });
   const settle = (aborted = false) => runner.emit({ type: "agent_settled", aborted });
 
