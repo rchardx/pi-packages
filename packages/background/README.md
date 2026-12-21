@@ -63,6 +63,22 @@ bg_a812c903  running  18s
 
 With no running jobs, `/background` displays `No background jobs running.`
 
+To inspect a running job without starting a model turn or adding to the
+transcript:
+
+```text
+/background tail bg_6f6bb444
+```
+
+In the TUI, this opens a read-only **snapshot** at the end of the captured
+output. Use Up/Down or Page Up/Page Down to scroll, Home/End to jump, and Esc
+to close (default bindings). RPC receives a text notification instead.
+The snapshot shows the command preview, running state and elapsed time at
+capture, and marks when earlier output was discarded from the 64 KiB buffer.
+Only captured stdout and stderr are visible; buffered or redirected output
+may be absent. Reopen to refresh. Closing never stops the job, and completion
+notifications are unchanged even if the job exits while the snapshot is open.
+
 To stop a running job from the prompt or from the model:
 
 ```text
@@ -73,8 +89,8 @@ To stop a running job from the prompt or from the model:
 bash_cancel({ job_id: "bg_6f6bb444" })
 ```
 
-In interactive TUI mode, argument completion on `/background` suggests `stop`
-and running `bg_<hex>` job ids with elapsed durations and single-line command
+In interactive TUI mode, argument completion on `/background` suggests `tail`
+and `stop`, then running job IDs with elapsed durations and single-line command
 previews. Stopping a job kills its process tree (`SIGKILL` on Unix,
 `taskkill /F /T` on Windows), updates the `background` status indicator, and
 confirms the stop without waking the model.
