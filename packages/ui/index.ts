@@ -11,6 +11,7 @@ export default function ui(pi: ExtensionAPI) {
   });
   pi.on("session_start", (_event, ctx) => {
     if (ctx.mode !== "tui") return;
+    ctx.ui.setHiddenThinkingLabel("");
     ctx.ui.setFooter((tui, theme, footerData) =>
       createStatuslineFooter(pi, ctx, tui, theme, footerData, () => treeVersion),
     );
