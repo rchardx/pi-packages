@@ -78,13 +78,14 @@ ask({
   declarations and prompt guidelines whenever no interactive UI is bound. Direct
   calls in non-interactive modes fail closed with an explicit error.
 
-## Tool cards in Pi
+## Transcript in Pi
 
-Cards use a lowercase **`ask`** header (`ask  <question>` for one question or
-`ask (N questions)  <headers>` for multi-question calls) and a two-line
-collapsed summary (`Answered: …` or `Answered N questions`, or `Cancelled`).
-Expanding (`app.tools.expand`, `ctrl+o` by default) reveals each question and
-its selected or custom answer.
+The interactive form stays open until you submit or cancel. In the transcript,
+each collapsed `ask` shows one row with the question (or batch count and tab
+labels), the answer or answer count, cancellation, or a short error. Long
+answers are clipped only in the preview. Expand the row with `Ctrl+O` (or your
+configured `app.tools.expand` binding) to see each question with its full
+selection and any `Other…` text, or the complete error.
 
 ## Platform and requirements
 

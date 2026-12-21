@@ -1,145 +1,77 @@
-import type {
-  AgentToolResult,
-  Theme,
-  ToolDefinition,
-  ToolRenderResultOptions,
-} from "@earendil-works/pi-coding-agent";
-import {
-  type Component,
-  Container,
-  Spacer,
-  sliceByColumn,
-  Text,
-  visibleWidth,
-} from "@earendil-works/pi-tui";
+import { Text } from "@earendil-works/pi-tui";
+import { compactTool } from "@rchardx/pi-ui/compact";
 import {
   type AskDetails,
-  type AskInput,
   formatAnswerChoice,
+  type RawAskQuestion,
   sanitizeDisplayText,
-  singleLine,
 } from "./schema.ts";
 
-type RenderContext = Parameters<NonNullable<ToolDefinition["renderResult"]>>[3];
+type CallArgs = { questions?: Partial<RawAskQuestion>[] } | undefined;
 
-type PartialQuestion = Partial<{
-  id: string;
-  header: string;
-  question: string;
-}>;
+function field(value: unknown): string {
+  return typeof value === "string" ? sanitizeDisplayText(value).trim() : "";
+}
 
-const INLINE_SGR_RESET = "\u001b[22;23;24;25;27;28;29;39m";
+function questionsOf(args: CallArgs) {
+  return Array.isArray(args?.questions) ? args.questions : [];
+}
 
-function oneLineText(text: string, theme: Pick<Theme, "fg">, prefix = "", suffix = ""): Component {
-  const body = (text.split("\n", 1)[0] ?? "").replaceAll("\t", "   ");
-  const line = prefix + body + suffix;
-  const ellipsis = theme.fg("dim", "…");
-  const ending = INLINE_SGR_RESET + ellipsis;
-  return {
-    invalidate() {},
-    render(width: number): string[] {
-      if (width <= 0) return [""];
-      if (visibleWidth(line) <= width) return [line];
-      const budget = width - visibleWidth(ellipsis);
-      if (budget <= 0) return [ellipsis];
-      if (suffix) {
-        const available = budget - visibleWidth(prefix) - visibleWidth(suffix);
-        const preview = sliceByColumn(body, 0, available, true);
-        if (visibleWidth(preview) > 0) return [prefix + preview + ending + suffix];
+function header(question: Partial<RawAskQuestion> | undefined): string {
+  return field(question?.header) || field(question?.id);
+}
+
+export const askRenderer = compactTool<CallArgs, AskDetails | undefined>({
+  call(args, theme) {
+    const questions = questionsOf(args);
+    const [first] = questions;
+    if (questions.length <= 1) {
+      const question = field(first?.question) || header(first);
+      return { label: "ask", target: question ? theme.fg("muted", question) : "" };
+    }
+    const headers = questions.map(header).filter(Boolean).join(" · ");
+    return {
+      label: "ask",
+      target: theme.fg("accent", `${questions.length} questions`),
+      preview: headers ? theme.fg("muted", headers) : "",
+    };
+  },
+  result({ content, details }, { args, expanded, isError, isPartial }, theme) {
+    const answers = details?.answers;
+    if (isError || isPartial || !answers?.length) {
+      // A cancelled batch or a failed call has no answer records to show its questions.
+      const questions = questionsOf(args);
+      const lines =
+        expanded && questions.length > 1 ? questions.map((q) => field(q?.question)) : [];
+      const cancelled = !isError && !isPartial && details?.cancelled;
+      const text = content
+        .flatMap((item) => (item.type === "text" ? [field(item.text)] : []))
+        .join("\n")
+        .trim();
+      if (expanded && isError && text) lines.push(theme.fg("error", text));
+      const body = lines.length ? { body: new Text(lines.join("\n"), 0, 0) } : {};
+
+      if (cancelled) return { status: "cancelled", summary: "cancelled", ...body };
+      if (isError) {
+        const diagnostic = expanded ? "Error" : text.split("\n", 1)[0] || "Error";
+        return { summary: theme.fg("error", diagnostic), ...body };
       }
-      return [sliceByColumn(line, 0, budget, true) + ending];
-    },
-  };
-}
+      return { summary: text || (isPartial ? "Waiting for answers" : "No answers"), ...body };
+    }
 
-function errorText(result: AgentToolResult<unknown>, theme: Theme): Text {
-  const text = result.content
-    .flatMap((item) => (item.type === "text" ? [item.text] : []))
-    .join("\n");
-  return new Text(theme.fg("error", sanitizeDisplayText(text)), 0, 0);
-}
+    const [only] = answers;
+    if (!expanded && answers.length === 1 && only) {
+      const choice =
+        only.selected.length === 0 && only.customText ? only.customText : formatAnswerChoice(only);
+      return { summary: theme.fg("toolOutput", sanitizeDisplayText(choice)) };
+    }
+    const summary = `${answers.length} answered`;
+    if (!expanded) return { summary };
 
-export function renderAskCall(
-  args: Partial<{ questions: PartialQuestion[] }> | Partial<AskInput> | undefined,
-  theme: Theme,
-) {
-  const rawQuestions = Array.isArray(args?.questions) ? args.questions : [];
-  const title = theme.fg("toolTitle", theme.bold("ask"));
-  if (rawQuestions.length === 0) {
-    return oneLineText(title, theme);
-  }
-  if (rawQuestions.length === 1) {
-    const first = rawQuestions[0];
-    const preview = typeof first?.question === "string" ? singleLine(first.question) : "";
-    return oneLineText(title + (preview ? `  ${theme.fg("muted", preview)}` : ""), theme);
-  }
-  const headers = rawQuestions
-    .flatMap((question) => {
-      const header =
-        typeof question?.header === "string"
-          ? singleLine(question.header)
-          : typeof question?.id === "string"
-            ? singleLine(question.id)
-            : "";
-      return header ? [header] : [];
-    })
-    .join(" · ");
-  const badge = theme.fg("accent", `(${rawQuestions.length} questions)`);
-  return oneLineText(`${title} ${badge}${headers ? `  ${theme.fg("muted", headers)}` : ""}`, theme);
-}
-
-export function renderAskResult(
-  result: AgentToolResult<AskDetails>,
-  { expanded }: ToolRenderResultOptions,
-  theme: Theme,
-  context: RenderContext,
-) {
-  if (context.isError) return errorText(result, theme);
-  const { cancelled, answers } = result.details;
-  const sep = theme.fg("dim", " · ");
-  const timing =
-    context.durationMs !== undefined
-      ? [theme.fg("dim", `${(context.durationMs / 1000).toFixed(1)}s`)]
-      : [];
-  if (cancelled) {
-    return oneLineText([theme.fg("dim", "Cancelled"), ...timing].join(sep), theme);
-  }
-
-  const expandHint = context.keyHint("app.tools.expand", expanded ? "to collapse" : "to expand");
-  const [onlyAnswer] = answers;
-  if (!expanded && answers.length === 1 && onlyAnswer) {
-    const prefix = theme.fg("dim", "Answered: ");
-    const answer =
-      onlyAnswer.selected.length === 0 && onlyAnswer.customText
-        ? onlyAnswer.customText
-        : formatAnswerChoice(onlyAnswer);
-    const choice = theme.fg("toolOutput", singleLine(answer));
-    const suffix = `${sep}${[...timing, expandHint].join(sep)}`;
-    return oneLineText(choice, theme, prefix, suffix);
-  }
-
-  const summary = theme.fg(
-    "dim",
-    expanded && answers.length === 1
-      ? "Answered 1 question"
-      : `Answered ${answers.length} questions`,
-  );
-  const headerLine = [summary, ...timing, expandHint].join(sep);
-  if (!expanded) {
-    return oneLineText(headerLine, theme);
-  }
-
-  const view = new Container();
-  view.addChild(new Text(headerLine, 0, 0));
-  view.addChild(new Spacer(1));
-  for (const answer of answers) {
-    const header = singleLine(answer.header);
-    const question = singleLine(answer.question);
-    const choice = singleLine(formatAnswerChoice(answer));
-    view.addChild(
-      new Text(`${theme.fg("accent", header)}${theme.fg("muted", ` — ${question}`)}`, 0, 0),
-    );
-    view.addChild(new Text(theme.fg("toolOutput", `  → ${choice}`), 0, 0));
-  }
-  return view;
-}
+    const lines = answers.flatMap((answer) => [
+      `${theme.fg("accent", header(answer))} — ${theme.fg("muted", field(answer.question))}`,
+      theme.fg("toolOutput", `  → ${sanitizeDisplayText(formatAnswerChoice(answer))}`),
+    ]);
+    return { summary, body: new Text(lines.join("\n"), 0, 0) };
+  },
+});
