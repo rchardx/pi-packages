@@ -33,10 +33,9 @@ subagent_cancel({ id: "<full UUID returned by subagent>" })
 ```
 
 Each launch returns a full UUID after the child has loaded and is ready to work.
-Completion arrives automatically as a `subagent:result` message (rendered as a
-collapsible card in the TUI): an idle parent wakes automatically, and a busy
-parent receives the report after its current turn without preempting running
-tools. Do not poll or use sleep loops. See
+Completion arrives automatically as a `subagent:result` message:
+an idle parent wakes automatically, and a busy parent receives the report
+after its current turn without preempting running tools. Do not poll or use sleep loops. See
 [Delivery to the root session](#delivery-to-the-root-session) for host event
 details.
 
@@ -93,8 +92,14 @@ outcome, and time spent waiting. Lists show the running count or an empty
 state. Cancellation shows the actual outcome, even if the child finished first.
 
 Expand a row with Pi's tool shortcut (default `Ctrl+O`) to see full UUIDs,
-tasks, messages, wait targets, and available usage counts and reports. Incoming
-`subagent:result` and `subagent:message` cards are separate events.
+tasks, messages, wait targets, and available usage counts and reports.
+
+Each incoming message or result gets its own borderless row. A
+`subagent:message` shows the sender and a preview; expand it to see both
+endpoints and the Markdown body. A `subagent:result` shows the short ID, role,
+outcome, elapsed time and as much of the task summary as fits. Expand it to
+see the full UUID, request and token counts, and the available report, including
+partial progress if the run was interrupted.
 
 ### Live session communication
 

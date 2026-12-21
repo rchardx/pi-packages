@@ -11,7 +11,7 @@ import {
   type Theme,
   type ToolRenderers,
 } from "@earendil-works/pi-coding-agent";
-import { CURSOR_MARKER, visibleWidth } from "@earendil-works/pi-tui";
+import { CURSOR_MARKER } from "@earendil-works/pi-tui";
 import { ansiTheme, assertCardLines, assertCompactRow } from "../../../scripts/card-assertions.ts";
 import { completeSubagentArgs } from "../index.ts";
 import {
@@ -32,19 +32,17 @@ import { AgentInbox, formatAgentList, formatWaitOutcome } from "../src/inbox.ts"
 import { Mailbox } from "../src/mailbox.ts";
 import {
   buildNotification,
-  formatDuration,
   formatMessage,
   MESSAGE_TYPE,
   NOTIFICATION_TYPE,
   renderMessageNotification,
   renderNotification,
-  sanitizeDisplayText,
-  singleLine,
 } from "../src/notify.ts";
 import {
   boundedUtf8,
   childInstructions,
   DEADLINE_MS,
+  formatDuration,
   formatIncompleteReport,
   isPersistentHostMode,
   isProgress,
@@ -64,6 +62,8 @@ import {
   MAX_WAIT_SECONDS,
   type MessageEnvelope,
   type Result,
+  sanitizeDisplayText,
+  singleLine,
   WAIT_COALESCE_MS,
 } from "../src/protocol.ts";
 import {
@@ -104,8 +104,8 @@ function msgOptions(expanded: boolean, outputPad = 1): CustomMessageOptions {
   return {
     expanded,
     outputPad,
-    keyText: () => "ctrl+o",
-    keyHint: (_binding, label) => `ctrl+o ${label}`,
+    keyText: () => "alt+o",
+    keyHint: (_binding, label) => `alt+o ${label}`,
   };
 }
 
@@ -462,57 +462,135 @@ test("activity, assistant text and IPC stay bounded independently and reject inv
   assert.equal(formatActivity(calls.snapshot()), "✓ grep");
 });
 
-test("notification cards wrap summaries and expand into Markdown with full IDs", () => {
-  const built = buildNotification(
-    { id: CHILD_ID, role: "reviewer", task: "Review changes\nLine 2", startedAt: 1_000 },
-    { status: "completed", report: `${ESC}[2J**Clean** pass.`, requests: 1, tokens: 95 },
-    73_000,
-  );
-  const collapsed = renderNotification(
-    customMsg(NOTIFICATION_TYPE, built.details),
-    msgOptions(false),
-    plainTheme,
-  );
-  const expanded = renderNotification(
-    customMsg(NOTIFICATION_TYPE, built.details),
-    msgOptions(true),
-    plainTheme,
-  );
-  assert.ok(collapsed && expanded);
-  assert.equal(collapsed.render(40).length, 3);
-  assert.ok(collapsed.render(40).every((line) => visibleWidth(line) <= 40));
-  const expandedNote = stripVTControlCharacters(expanded.render(100).join("\n"));
-  assert.match(expandedNote, new RegExp(`${CHILD_ID} · 1 request · 95 tokens`, "u"));
-  assert.match(expandedNote, /Clean pass\./u);
+const controls = `${ESC}_Gf=100;payload${ESC}\\${ESC}[2J${ESC}]52;c;YQ==\u0007${CURSOR_MARKER}\u0000`;
 
-  const envelope: MessageEnvelope = {
-    id: "m1",
-    from: CHILD_ID,
-    to: "main",
-    message: "**Question**",
+function assertSanitized(lines: readonly string[]) {
+  const raw = lines.join("\n");
+  for (const unsafe of [CURSOR_MARKER, `${ESC}[2J`, "YQ==", "payload", "\u0000"]) {
+    assert.ok(!raw.includes(unsafe), JSON.stringify(raw));
+  }
+}
+
+function notification<T>(
+  render: MessageRenderer<T>,
+  type: string,
+  details: T,
+  theme: Theme,
+  pad: number,
+) {
+  const message = customMsg(type, details);
+  const row = render(message, msgOptions(false, pad), theme);
+  const open = render(message, msgOptions(true, pad), theme);
+  assert.ok(row && open);
+  const collapsed = (width: number) => {
+    const lines = row.render(width);
+    assertSanitized(lines);
+    return assertCompactRow(lines, width);
   };
-  assert.match(formatMessage(envelope), new RegExp(`^Message from subagent ${CHILD_ID}:`, "u"));
-  const msgExpanded = renderMessageNotification(
-    customMsg(MESSAGE_TYPE, envelope),
-    msgOptions(true),
-    plainTheme,
-  );
-  assert.match(
-    stripVTControlCharacters(msgExpanded?.render(100).join("\n") ?? ""),
-    new RegExp(`${CHILD_ID} → main`, "u"),
-  );
+  const wide = collapsed(180);
+  for (const width of [1, 2, 12, 32, 60, 80]) collapsed(width);
+  assert.equal(collapsed(180), wide);
+  const lines = open.render(180);
+  assertSanitized(lines);
+  assertCardLines(lines, 180);
+  const full = stripVTControlCharacters(lines.join("\n"));
+  assert.match(full, /alt\+o to collapse/u);
+  return { collapsed, wide, full };
+}
 
-  for (const card of [
-    renderNotification(customMsg(NOTIFICATION_TYPE, built.details), msgOptions(false), ansiTheme),
-    renderMessageNotification(customMsg(MESSAGE_TYPE, envelope), msgOptions(false), ansiTheme),
-  ]) {
-    assert.ok(card);
-    assertCardLines(card.render(40), 40);
+test("result notifications show the terminal outcome and expand to usage and the available report", () => {
+  for (const [status, icon, phrase] of [
+    ["completed", "✓", "completed"],
+    ["cancelled", "-", "cancelled"],
+    ["failed", "✗", "failed"],
+    ["limit_reached", "✗", "limit reached"],
+    ["timed_out", "✗", "timed out"],
+  ] as const) {
+    const report =
+      status === "completed"
+        ? "**Clean** pass."
+        : formatIncompleteReport("Interrupted", "Recent activity");
+    const { details } = buildNotification(
+      { id: CHILD_ID, role: "reviewer", task: "Review changes\nLine 2", startedAt: 1_000 },
+      { status, report: controls + report, requests: 1, tokens: 95 },
+      73_000,
+    );
+    for (const [theme, pad] of [
+      [plainTheme, 0],
+      [ansiTheme, 1],
+    ] as const) {
+      const { wide, full, collapsed } = notification(
+        renderNotification,
+        NOTIFICATION_TYPE,
+        details,
+        theme,
+        pad,
+      );
+      const hint = icon === "✗" ? " · alt+o to expand" : "";
+      assert.equal(
+        wide,
+        `${" ".repeat(pad)}${icon} subagent ebb6911b (reviewer) · ${phrase} · Review changes Line 2 · 1m 12s${hint}`,
+      );
+      assert.ok(collapsed(40).includes(phrase));
+      assert.ok(full.includes(CHILD_ID));
+      assert.match(full, /1 request · 95 tokens/u);
+      assert.ok(full.includes(status === "completed" ? "Clean pass." : "Recent activity"));
+    }
   }
 });
 
+test("messages keep the sender before a clipped preview and expand to both endpoints and Markdown", () => {
+  for (const [from, to, label] of [
+    [CHILD_ID, "main", "subagent ebb6911b"],
+    ["main", OTHER_CHILD_ID, "main"],
+  ] as const) {
+    const envelope: MessageEnvelope = {
+      id: "m1",
+      from,
+      to,
+      message: `${controls}**Question**\n${"大e\u0301".repeat(30)} end`,
+    };
+    const sender = from === "main" ? "main" : `subagent ${from}`;
+    assert.equal(formatMessage(envelope), `Message from ${sender}:\n\n${envelope.message}`);
+    for (const [theme, pad] of [
+      [plainTheme, 0],
+      [ansiTheme, 1],
+    ] as const) {
+      const { collapsed, wide, full } = notification(
+        renderMessageNotification,
+        MESSAGE_TYPE,
+        envelope,
+        theme,
+        pad,
+      );
+      const prefix = `${" ".repeat(pad)}→ ${label}  **Question**`;
+      assert.ok(wide.startsWith(prefix) && wide.endsWith(" end"));
+      assert.ok(collapsed(42).startsWith(prefix));
+      assert.doesNotMatch(collapsed(42), /e…| end/u);
+      assert.ok(full.includes(`${from} → ${to}`));
+      assert.match(full, /Question[\s\S]* end/u);
+      assert.doesNotMatch(full, /\*\*Question\*\*/u);
+    }
+  }
+  const historical = {
+    role: "custom",
+    customType: MESSAGE_TYPE,
+    content: "legacy",
+    display: true,
+    timestamp: 1,
+  } as const;
+  assert.equal(renderMessageNotification(historical, msgOptions(false), plainTheme), undefined);
+  assert.equal(
+    renderNotification(
+      { ...historical, customType: NOTIFICATION_TYPE },
+      msgOptions(true),
+      plainTheme,
+    ),
+    undefined,
+  );
+});
+
 const ids = [CHILD_ID, OTHER_CHILD_ID];
-const controls = `${ESC}_Gf=100;payload${ESC}\\${ESC}[2J${ESC}]52;c;YQ==\u0007${CURSOR_MARKER}\u0000`;
 const prompt = `${controls}Review 大e\u0301\n\n${"details ".repeat(30)}**last line**`;
 const agent = { id: CHILD_ID, role: "reviewer", task: prompt };
 const cancelled = { id: CHILD_ID, status: "cancelled", requests: 1, tokens: 42, report: prompt };
@@ -580,7 +658,6 @@ function toolRow(
   assert.equal(renderer.renderShell, "self");
   const context = {
     ...msgOptions(expanded, outputPad),
-    keyHint: (_action: string, label: string) => `alt+o ${label}`,
     state: {},
     args,
     durationMs: isPartial ? undefined : 250,
@@ -603,13 +680,10 @@ function toolRow(
     const outcome = result();
     return (width = 120) => {
       const lines = [...heading.render(width), ...outcome.render(width)];
-      const raw = lines.join("\n");
-      for (const unsafe of [CURSOR_MARKER, `${ESC}[2J`, "YQ==", "payload", "\u0000"]) {
-        assert.ok(!raw.includes(unsafe), JSON.stringify(raw));
-      }
+      assertSanitized(lines);
       if (!expanded) return assertCompactRow(lines, width);
       assertCardLines(lines, width);
-      return stripVTControlCharacters(raw);
+      return stripVTControlCharacters(lines.join("\n"));
     };
   }
   return { call, result, compose, context };
