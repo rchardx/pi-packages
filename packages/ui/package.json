@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Compact interactive TUI customization: single-line collapsed tool rows and editor-border statusline",
+  "description": "Compact interactive TUI customization: single-line collapsed tool rows and two-line inline footer",
   "license": "MIT",
   "engines": {
     "node": ">=22.19.0"

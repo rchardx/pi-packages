@@ -1,8 +1,7 @@
 # @rchardx/pi-ui
 
 Interactive TUI customization for Pi: single-line borderless collapsed tool rows
-and a two-row statusline embedded directly in the prompt editor's top and bottom
-borders.
+and a fixed two-line footer with inline extension statuses.
 
 ## What changes
 
@@ -37,38 +36,33 @@ rows:
   other custom tools pass through unchanged, including Pi's default rendering
   for tools without dedicated handlers.
 
-### Editor-border statusline
+### Two-line inline statusline footer
 
-Pi's built-in footer renders two to three lines below the prompt editor. In
-interactive `tui` sessions, `@rchardx/pi-ui` replaces the footer with an empty
-zero-row component and embeds both statusline rows directly into a `CustomEditor`
-with `embedWorkingStatus: true`:
+Pi's built-in footer renders extension statuses from `ctx.ui.setStatus()` on a
+separate third line sorted alphabetically by key. In interactive `tui` sessions,
+`@rchardx/pi-ui` replaces the footer with a fixed two-line layout:
 
-- **Top border:** active working/compaction/retry indicator (collapsing the
-  routine working message to its compact spinner when terminal width is
-  constrained, while preserving compaction and retry alerts), working directory
-  (with `~` home shortening), Git branch, optional session name (`• <name>`),
-  and active extension statuses joined by ` · `, plus `↑ N more` when scrolling
-  a multi-line prompt. When width is constrained, active statuses are preserved
-  first by truncating the location prefix with `...` (or omitting it when no
-  room remains for a shortened prefix).
-- **Bottom border:** left-aligned segments joined by ` · ` in priority order —
-  active model, thinking level, and multi-provider suffix (`(<provider>)`),
-  followed by context-window usage, Pi-reported cumulative cost (when positive),
-  and cumulative token/cache counters — right-truncated with `...` when narrow,
-  plus `↓ N more` when multi-line prompt lines remain below the viewport.
+- **Line 1:** working directory (with `~` home shortening), Git branch, optional
+  session name (`• <name>`), and active extension statuses joined by ` · `.
+  When terminal width is constrained, active statuses are preserved first by
+  truncating the location prefix with `...` (or omitting it when no room remains
+  for a shortened prefix).
+- **Line 2:** left-aligned segments joined by ` · ` in priority order — active
+  model, thinking level, and multi-provider suffix (`(<provider>)`), followed by
+  context-window usage, Pi-reported cumulative cost (when positive), and
+  cumulative token/cache counters — right-truncated with `...` when narrow so
+  active model details and context usage precede cost and cumulative token/cache
+  counters.
 
 ```text
-── ~/projects/pi-packages (main) · swarm: 1 working · subagents: 2 running ──
-Write a migration test
-── claude-opus-4-6 • high (anthropic) · 9.9%/1.0M (auto) · $0.809 · ↑208k ───
+~/projects/pi-packages (main) · swarm: 1 working · subagents: 2 running · background: 1 running
+claude-opus-4-6 • high (anthropic) · 9.9%/1.0M (auto) · $0.809 · ↑208k ↓25k R1.4M CH97.4%
 ```
 
 Extension statuses are ordered with `swarm` first, `subagents` second,
 `background` third, and any remaining extension keys sorted alphabetically.
 Empty or whitespace-only statuses are omitted; when no extension status is
-active, the top border shows only any active working indicator, path, branch,
-and optional session name.
+active, line 1 shows only the path, branch, and optional session name.
 
 ## Usage
 
@@ -83,21 +77,15 @@ mode to toggle it individually.
 
 - **Presentation-only.** No tools, slash commands, or system-prompt sections are
   added or modified. Print, JSON, and RPC sessions do not install a custom
-  footer or editor component; RPC clients continue receiving raw `setStatus`
-  updates through Pi's extension UI protocol, and `/export` HTML session exports
-  inherit the compact collapsed/expanded views for non-template tools
-  (`codemode`, `grep`, `find`, `powershell`, `tool_search`, and MCP tools).
-  Since HTML toggles only results, expanded results also include the full call
-  for these tools.
-- **Single footer and editor-chrome owner.** Pi allows one custom footer
-  (`ctx.ui.setFooter`) and one custom editor component
-  (`ctx.ui.setEditorComponent`) at a time. Do not combine this package with
-  another extension that replaces the footer or main editor component. Active
-  session user prompts remain recallable via Up/Down across startup, `/resume`,
-  `/fork`, and `/reload`; ephemeral non-message history (such as `!` shell
-  commands or prompts from a prior `/new` session) is not transferred when Pi
-  recreates custom editors.
-- **Public host data.** The bottom border computes token, cache, Pi-reported
+  footer; RPC clients continue receiving raw `setStatus` updates through Pi's
+  extension UI protocol, and `/export` HTML session exports inherit the compact
+  collapsed/expanded views for non-template tools (`codemode`, `grep`, `find`,
+  `powershell`, `tool_search`, and MCP tools). Since HTML toggles only results,
+  expanded results also include the full call for these tools.
+- **Single footer owner.** Pi allows one custom footer at a time
+  (`ctx.ui.setFooter`). Do not combine this package with another extension that
+  replaces the footer.
+- **Public host data.** Footer line 2 computes token, cache, Pi-reported
   cumulative cost (shown when positive regardless of credential or billing
   plan), context, and model state from Pi's public session and settings APIs.
   Host-internal fields not exposed to extensions (such as active virtual-model
@@ -105,8 +93,8 @@ mode to toggle it individually.
 
 ## Platform and requirements
 
-Interactive (`tui`) presentation (plus HTML session export for non-template tool
-renderers); uses Pi's public renderer, editor, footer, session, and settings
-APIs with no external binaries or network access. See the
+Interactive (`tui`) presentation (plus HTML session export for non-template tool renderers);
+uses Pi's public renderer, footer, session, and settings APIs with no external
+binaries or network access. See the
 [root compatibility matrix](../../README.md#compatibility) for verified Pi and
 Node.js versions.

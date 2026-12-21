@@ -1,34 +1,19 @@
 import { isAbsolute, relative, resolve, sep } from "node:path";
-import {
-  type ContextUsage,
-  CustomEditor,
-  type ExtensionAPI,
-  type ExtensionContext,
-  type KeybindingsManager,
-  type ReadonlyFooterDataProvider,
-  type SessionEntry,
-  sessionEntryToContextMessages,
-  type Theme,
+import type {
+  ContextUsage,
+  ExtensionAPI,
+  ExtensionContext,
+  ReadonlyFooterDataProvider,
+  SessionEntry,
+  Theme,
 } from "@earendil-works/pi-coding-agent";
-import {
-  type Component,
-  type EditorTheme,
-  type TUI,
-  truncateToWidth,
-  visibleWidth,
-} from "@earendil-works/pi-tui";
+import { type Component, type TUI, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 
 const PRIORITY_STATUS_KEYS: readonly string[] = ["swarm", "subagents", "background"];
-const EMPTY_STATUSES: ReadonlyMap<string, string> = new Map();
-const EMPTY_FOOTER_LINES: string[] = [];
-const EMPTY_FOOTER: Component = {
-  invalidate() {},
-  render: () => EMPTY_FOOTER_LINES,
-};
 
 type VtState = "ground" | "esc" | "esc_int" | "csi" | "osc" | "osc_esc" | "dcs" | "dcs_esc";
 
-export type StatuslineTheme = Pick<Theme, "fg">;
+export type FooterTheme = Pick<Theme, "fg">;
 
 export interface UsageTotals {
   input: number;
@@ -60,38 +45,7 @@ export interface StatuslineState {
   availableProviderCount: number;
 }
 
-export type LocationState = Pick<
-  StatuslineState,
-  "cwd" | "home" | "branch" | "sessionName" | "extensionStatuses"
->;
-
-export type StatsState = Pick<
-  StatuslineState,
-  | "usageTotals"
-  | "latestCacheHitRate"
-  | "contextUsage"
-  | "autoCompactEnabled"
-  | "model"
-  | "thinkingLevel"
-  | "availableProviderCount"
->;
-
-export interface BorderIndicator {
-  readonly kind: "working" | "retry" | "compaction" | "branchSummary";
-  renderInBorder(width: number): string;
-  renderSpinnerInBorder(width: number): string;
-}
-
-export interface StatuslineReaders {
-  readLocation(): LocationState;
-  readStats(): StatsState;
-}
-
-function stripStatuslineSequences(
-  text: string,
-  allowSgr: boolean,
-  collapseSpaces: boolean,
-): string {
+function stripFooterSequences(text: string, allowSgr: boolean, collapseSpaces: boolean): string {
   let state: VtState = "ground";
   let pendingCr = false;
   let hasVisible = false;
@@ -218,12 +172,12 @@ function stripStatuslineSequences(
 
 /** Single-line identifier text preserving literal spaces while stripping terminal sequences and controls. */
 export function sanitizeIdentifier(text: string): string {
-  return stripStatuslineSequences(text, false, false);
+  return stripFooterSequences(text, false, false);
 }
 
 /** Single-line plain display text with all terminal sequences and control characters removed. */
 export function sanitizePlainText(text: string): string {
-  return stripStatuslineSequences(text, false, true);
+  return stripFooterSequences(text, false, true);
 }
 
 /**
@@ -231,7 +185,7 @@ export function sanitizePlainText(text: string): string {
  * stripping non-SGR terminal sequences, control characters, and blank-only SGR runs.
  */
 export function sanitizeStatusText(text: string): string {
-  return stripStatuslineSequences(text, true, true);
+  return stripFooterSequences(text, true, true);
 }
 
 export function formatTokens(count: number): string {
@@ -315,12 +269,11 @@ export function accumulateSessionStats(entries: readonly SessionEntry[]): {
   };
 }
 
-export function renderLocationRow(
-  state: LocationState,
+export function renderStatuslineRows(
+  state: StatuslineState,
   width: number,
-  theme: StatuslineTheme,
-): string {
-  if (width <= 0) return "";
+  theme: FooterTheme,
+): [string, string] {
   let pwd = sanitizeIdentifier(formatCwd(state.cwd, state.home));
   const cleanBranch = state.branch ? sanitizeIdentifier(state.branch) : "";
   if (cleanBranch.trim()) pwd = `${pwd} (${cleanBranch})`;
@@ -331,31 +284,30 @@ export function renderLocationRow(
   const separator = theme.fg("dim", " · ");
   const ellipsis = theme.fg("dim", "...");
   const statuses = orderExtensionStatuses(state.extensionStatuses);
-  if (statuses.length === 0) return truncateToWidth(location, width, ellipsis);
-
-  const statusText = statuses
-    .map((status) =>
-      status.includes("\u001b")
-        ? status.endsWith("\u001b[0m")
-          ? status
-          : `${status}\u001b[0m`
-        : theme.fg("dim", status),
-    )
-    .join(separator);
-  const fullLine = `${location}${separator}${statusText}`;
-  const availableForLocation = width - visibleWidth(separator) - visibleWidth(statusText);
-  if (visibleWidth(fullLine) <= width) return fullLine;
-  if (availableForLocation > visibleWidth(ellipsis)) {
-    const truncatedLocation = truncateToWidth(location, availableForLocation, ellipsis);
-    return `${truncatedLocation}${separator}${statusText}`;
+  let pwdLine: string;
+  if (statuses.length === 0) {
+    pwdLine = truncateToWidth(location, width, ellipsis);
+  } else {
+    const statusText = statuses
+      .map((status) =>
+        status.includes("\u001b")
+          ? status.endsWith("\u001b[0m")
+            ? status
+            : `${status}\u001b[0m`
+          : theme.fg("dim", status),
+      )
+      .join(separator);
+    const fullLine = `${location}${separator}${statusText}`;
+    const availableForLocation = width - visibleWidth(separator) - visibleWidth(statusText);
+    if (visibleWidth(fullLine) <= width) {
+      pwdLine = fullLine;
+    } else if (availableForLocation > visibleWidth(ellipsis)) {
+      const truncatedLocation = truncateToWidth(location, availableForLocation, ellipsis);
+      pwdLine = `${truncatedLocation}${separator}${statusText}`;
+    } else {
+      pwdLine = truncateToWidth(statusText, width, ellipsis);
+    }
   }
-  return truncateToWidth(statusText, width, ellipsis);
-}
-
-export function renderStatsRow(state: StatsState, width: number, theme: StatuslineTheme): string {
-  if (width <= 0) return "";
-  const separator = theme.fg("dim", " · ");
-  const ellipsis = theme.fg("dim", "...");
 
   const rawModelName = state.model ? sanitizeIdentifier(state.model.id) : "";
   const modelName = rawModelName.trim() ? rawModelName : "no-model";
@@ -386,9 +338,9 @@ export function renderStatsRow(state: StatsState, width: number, theme: Statusli
         ? theme.fg("warning", contextPercentDisplay)
         : theme.fg("dim", contextPercentDisplay);
 
-  const segments = [theme.fg("dim", modelText), styledContext];
+  const line2Segments = [theme.fg("dim", modelText), styledContext];
   if (usageTotals.cost > 0) {
-    segments.push(theme.fg("dim", `$${usageTotals.cost.toFixed(3)}`));
+    line2Segments.push(theme.fg("dim", `$${usageTotals.cost.toFixed(3)}`));
   }
 
   const tokenParts: string[] = [];
@@ -403,97 +355,12 @@ export function renderStatsRow(state: StatsState, width: number, theme: Statusli
     tokenParts.push(`CH${state.latestCacheHitRate.toFixed(1)}%`);
   }
   if (tokenParts.length > 0) {
-    segments.push(theme.fg("dim", tokenParts.join(" ")));
+    line2Segments.push(theme.fg("dim", tokenParts.join(" ")));
   }
 
-  return truncateToWidth(segments.join(separator), width, ellipsis);
-}
+  const statsLine = truncateToWidth(line2Segments.join(separator), width, ellipsis);
 
-export function renderStatuslineRows(
-  state: StatuslineState,
-  width: number,
-  theme: StatuslineTheme,
-): [string, string] {
-  return [renderLocationRow(state, width, theme), renderStatsRow(state, width, theme)];
-}
-
-export function composeTopBorderContent(
-  state: LocationState,
-  width: number,
-  theme: StatuslineTheme,
-  indicator?: BorderIndicator,
-): string {
-  if (width <= 0) return "";
-  if (!indicator) return renderLocationRow(state, width, theme);
-  const fullStatus = indicator.renderInBorder(width);
-  const fullStatusWidth = visibleWidth(fullStatus);
-  if (fullStatusWidth === 0) return renderLocationRow(state, width, theme);
-
-  const separator = theme.fg("dim", " · ");
-  const sepWidth = visibleWidth(separator);
-  const fullLocation = renderLocationRow(state, Number.MAX_SAFE_INTEGER, theme);
-  if (fullStatusWidth + sepWidth + visibleWidth(fullLocation) <= width) {
-    return `${fullStatus}${separator}${fullLocation}`;
-  }
-
-  if (indicator.kind === "working") {
-    const spinner = indicator.renderSpinnerInBorder(width);
-    const spinnerWidth = visibleWidth(spinner);
-    if (spinnerWidth > 0) {
-      const remaining = width - spinnerWidth - sepWidth;
-      if (remaining >= 4) {
-        return `${spinner}${separator}${renderLocationRow(state, remaining, theme)}`;
-      }
-      return spinner;
-    }
-  }
-
-  const remaining = width - fullStatusWidth - sepWidth;
-  if (remaining >= 4) {
-    return `${fullStatus}${separator}${renderLocationRow(state, remaining, theme)}`;
-  }
-  return fullStatus;
-}
-
-export function frameStatusBorder(
-  width: number,
-  renderContent: (budget: number) => string,
-  borderColor: (text: string) => string,
-  scrollIndicator?: { direction: "↑" | "↓"; count: number },
-): string {
-  if (width <= 0) return "";
-  const scrollLabel =
-    scrollIndicator && scrollIndicator.count > 0
-      ? ` ${scrollIndicator.direction} ${scrollIndicator.count} more `
-      : undefined;
-
-  if (scrollLabel) {
-    const scrollWidth = visibleWidth(scrollLabel);
-    const budget = width - 6 - scrollWidth;
-    if (budget >= 4) {
-      const content = renderContent(budget);
-      const contentWidth = visibleWidth(content);
-      if (contentWidth > 0) {
-        const fill = Math.max(0, width - 6 - contentWidth - scrollWidth);
-        return `${borderColor("── ")}${content}${borderColor(` ${"─".repeat(fill)}${scrollLabel}──`)}`;
-      }
-    }
-    if (scrollWidth + 2 <= width) {
-      const left = Math.floor((width - scrollWidth) / 2);
-      return borderColor(
-        `${"─".repeat(left)}${scrollLabel}${"─".repeat(width - left - scrollWidth)}`,
-      );
-    }
-    return borderColor(truncateToWidth(`───${scrollLabel}`, width, "..."));
-  }
-
-  const budget = width - 6;
-  if (budget < 1) return borderColor("─".repeat(width));
-  const content = renderContent(budget);
-  const contentWidth = visibleWidth(content);
-  if (contentWidth === 0) return borderColor("─".repeat(width));
-  const fill = Math.max(2, width - 4 - contentWidth);
-  return `${borderColor("── ")}${content}${borderColor(` ${"─".repeat(fill)}`)}`;
+  return [pwdLine, statsLine];
 }
 
 type StatsSnapshot = Pick<
@@ -509,15 +376,18 @@ interface CachedStats {
   snapshot: StatsSnapshot;
 }
 
-export function createStatuslineReaders(
+export function createStatuslineFooter(
   pi: ExtensionAPI,
   ctx: ExtensionContext,
-  getFooterData: () => ReadonlyFooterDataProvider | undefined,
+  tui: TUI,
+  theme: Theme,
+  footerData: ReadonlyFooterDataProvider,
   getTreeVersion: () => number = () => 0,
-): StatuslineReaders {
+): Component & { dispose(): void } {
+  const unsubscribeBranch = footerData.onBranchChange(() => tui.requestRender());
   let cached: CachedStats | undefined;
 
-  const readSnapshot = (): StatsSnapshot => {
+  const readStats = (): StatsSnapshot => {
     const sessionId = ctx.sessionManager.getSessionId();
     const leafId = ctx.sessionManager.getLeafId();
     const model = ctx.model;
@@ -544,127 +414,38 @@ export function createStatuslineReaders(
   };
 
   return {
-    readLocation(): LocationState {
-      const { sessionName } = readSnapshot();
-      const home = process.env.HOME || process.env.USERPROFILE;
-      const footerData = getFooterData();
-      return {
-        cwd: ctx.sessionManager.getCwd(),
-        ...(home !== undefined ? { home } : {}),
-        branch: footerData?.getGitBranch() ?? null,
-        ...(sessionName !== undefined ? { sessionName } : {}),
-        extensionStatuses: footerData?.getExtensionStatuses() ?? EMPTY_STATUSES,
-      };
+    dispose() {
+      unsubscribeBranch();
     },
-    readStats(): StatsState {
-      const { usageTotals, latestCacheHitRate, contextUsage } = readSnapshot();
+    invalidate() {},
+    render(width: number): string[] {
+      const stats = readStats();
       const model = ctx.model;
-      const footerData = getFooterData();
-      return {
-        usageTotals,
-        ...(latestCacheHitRate !== undefined ? { latestCacheHitRate } : {}),
-        ...(contextUsage !== undefined ? { contextUsage } : {}),
-        autoCompactEnabled: pi.getSettings().compaction?.enabled !== false,
-        ...(model !== undefined
-          ? {
-              model: {
-                id: model.id,
-                provider: model.provider,
-                reasoning: model.reasoning,
-                contextWindow: model.contextWindow,
-              },
-            }
-          : {}),
-        thinkingLevel: ctx.thinkingLevel ?? pi.getThinkingLevel(),
-        availableProviderCount: footerData?.getAvailableProviderCount() ?? 0,
-      };
+      const home = process.env.HOME || process.env.USERPROFILE;
+      return renderStatuslineRows(
+        {
+          cwd: ctx.sessionManager.getCwd(),
+          ...(home !== undefined ? { home } : {}),
+          branch: footerData.getGitBranch(),
+          extensionStatuses: footerData.getExtensionStatuses(),
+          ...stats,
+          autoCompactEnabled: pi.getSettings().compaction?.enabled !== false,
+          ...(model !== undefined
+            ? {
+                model: {
+                  id: model.id,
+                  provider: model.provider,
+                  reasoning: model.reasoning,
+                  contextWindow: model.contextWindow,
+                },
+              }
+            : {}),
+          thinkingLevel: ctx.thinkingLevel ?? pi.getThinkingLevel(),
+          availableProviderCount: footerData.getAvailableProviderCount(),
+        },
+        width,
+        theme,
+      );
     },
   };
-}
-
-export class StatuslineEditor extends CustomEditor {
-  private activeIndicator: BorderIndicator | undefined;
-  private readonly readers: StatuslineReaders;
-  private readonly getTheme: () => StatuslineTheme;
-
-  constructor(
-    tui: TUI,
-    editorTheme: EditorTheme,
-    keybindings: KeybindingsManager,
-    readers: StatuslineReaders,
-    getTheme: () => StatuslineTheme,
-  ) {
-    super(tui, editorTheme, keybindings, { embedWorkingStatus: true });
-    this.readers = readers;
-    this.getTheme = getTheme;
-  }
-
-  override setWorkingStatusIndicator(
-    indicator: Parameters<CustomEditor["setWorkingStatusIndicator"]>[0],
-  ): void {
-    this.activeIndicator = indicator;
-    super.setWorkingStatusIndicator(indicator);
-  }
-
-  protected override renderTopBorder(width: number, hiddenLineCount: number): string {
-    const location = this.readers.readLocation();
-    const theme = this.getTheme();
-    return frameStatusBorder(
-      width,
-      (budget) => composeTopBorderContent(location, budget, theme, this.activeIndicator),
-      (text) => this.borderColor(text),
-      hiddenLineCount > 0 ? { direction: "↑", count: hiddenLineCount } : undefined,
-    );
-  }
-
-  protected override renderBottomBorder(width: number, hiddenLineCount: number): string {
-    const stats = this.readers.readStats();
-    const theme = this.getTheme();
-    return frameStatusBorder(
-      width,
-      (budget) => renderStatsRow(stats, budget, theme),
-      (text) => this.borderColor(text),
-      hiddenLineCount > 0 ? { direction: "↓", count: hiddenLineCount } : undefined,
-    );
-  }
-}
-
-function seedSessionPromptHistory(
-  editor: Pick<CustomEditor, "addToHistory">,
-  entries: readonly SessionEntry[],
-): void {
-  for (const entry of entries) {
-    for (const message of sessionEntryToContextMessages(entry)) {
-      if (message.role !== "user") continue;
-      const text =
-        typeof message.content === "string"
-          ? message.content
-          : message.content
-              .filter((part) => part.type === "text")
-              .map((part) => part.text)
-              .join("");
-      if (text) editor.addToHistory(text);
-    }
-  }
-}
-
-export function installStatusline(
-  pi: ExtensionAPI,
-  ctx: ExtensionContext,
-  getTreeVersion: () => number = () => 0,
-): void {
-  let footerData: ReadonlyFooterDataProvider | undefined;
-  let activeTheme: StatuslineTheme = ctx.ui.theme;
-  const readers = createStatuslineReaders(pi, ctx, () => footerData, getTreeVersion);
-
-  ctx.ui.setFooter((_tui, theme, provider) => {
-    footerData = provider;
-    activeTheme = theme;
-    return EMPTY_FOOTER;
-  });
-  ctx.ui.setEditorComponent((tui, editorTheme, keybindings) => {
-    const editor = new StatuslineEditor(tui, editorTheme, keybindings, readers, () => activeTheme);
-    seedSessionPromptHistory(editor, ctx.sessionManager.buildContextEntries());
-    return editor;
-  });
 }

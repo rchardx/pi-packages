@@ -2,24 +2,22 @@ import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import { stripVTControlCharacters } from "node:util";
 import {
-  type KeybindingsManager as AppKeybindingsManager,
   type ContextUsage,
   createCodemodeExtension,
   createReadTool,
   createWriteToolDefinition,
   type ExtensionAPI,
   type ExtensionContext,
-  getSelectListTheme,
   highlightCode,
   initTheme,
   type ReadonlyFooterDataProvider,
   type SessionEntry,
+  type Theme,
   ToolExecutionComponent,
   type ToolRenderers,
 } from "@earendil-works/pi-coding-agent";
 import {
   CURSOR_MARKER,
-  type EditorTheme,
   KeybindingsManager,
   setKeybindings,
   type Terminal,
@@ -27,26 +25,20 @@ import {
   type TUI,
   TUI_KEYBINDINGS,
   TuiMainScreen,
-  visibleWidth,
 } from "@earendil-works/pi-tui";
 import { ansiTheme, assertCardLines } from "../../../scripts/card-assertions.ts";
 import {
   accumulateSessionStats,
-  type BorderIndicator,
-  composeTopBorderContent,
-  createStatuslineReaders,
+  createStatuslineFooter,
   formatCwd,
   formatTokens,
-  frameStatusBorder,
   orderExtensionStatuses,
-  renderStatsRow,
   renderStatuslineRows,
-  StatuslineEditor,
   type StatuslineState,
   sanitizeIdentifier,
   sanitizePlainText,
   sanitizeStatusText,
-} from "../src/statusline.ts";
+} from "../src/footer.ts";
 import { resolveCompactToolRenderer } from "../src/tools.ts";
 
 const ESC = "\u001b";
@@ -189,6 +181,7 @@ test("renderStatuslineRows sanitizes untrusted fields, preserves narrow statuses
     "claude-opus-4-6 • high (anthropic) · 9.9%/1.0M (auto) · $0.809 · ↑208k ↓25k R1.4M CH97.4%",
   );
 
+  // Identifiers preserve literal spaces; single-provider zero-usage sessions omit provider suffix and zero counters.
   const idleUsage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 };
   assert.deepEqual(
     renderStatuslineRows(
@@ -302,72 +295,7 @@ test("renderStatuslineRows sanitizes untrusted fields, preserves narrow statuses
   );
 });
 
-test("frameStatusBorder and composeTopBorderContent fit exact border widths across indicators and scroll labels", () => {
-  const state = baseState({
-    extensionStatuses: new Map([["swarm", "swarm: 1 working"]]),
-  });
-  const working: BorderIndicator = {
-    kind: "working",
-    renderInBorder: (w) => "⠋ Working... (esc to interrupt)".slice(0, w),
-    renderSpinnerInBorder: () => "⠋",
-  };
-  const compacting: BorderIndicator = {
-    kind: "compaction",
-    renderInBorder: (w) => "⠋ Auto-compacting... (esc to cancel)".slice(0, w),
-    renderSpinnerInBorder: () => "⠋",
-  };
-
-  // Wide top border keeps the full working indicator alongside location and statuses.
-  const wideTop = composeTopBorderContent(state, 120, plainTheme, working);
-  assert.equal(
-    wideTop,
-    "⠋ Working... (esc to interrupt) · ~/projects/pi-packages (main) · swarm: 1 working",
-  );
-
-  // Constrained top border collapses working text to spinner-only so active statuses survive.
-  const narrowWorking = composeTopBorderContent(state, 60, plainTheme, working);
-  assert.match(narrowWorking, /^⠋ · ~\/projects\/.* · swarm: 1 working$/u);
-
-  // When the spinner is hidden (`frames: []`), remaining border space still renders active statuses.
-  const spinnerlessWorking: BorderIndicator = {
-    kind: "working",
-    renderInBorder: (w) => "Working...".slice(0, w),
-    renderSpinnerInBorder: () => "",
-  };
-  for (const budget of [34, 54]) {
-    const row = composeTopBorderContent(state, budget, plainTheme, spinnerlessWorking);
-    assert.match(row, /^Working\.\.\. · .*swarm: 1 working$/u, `budget=${budget}`);
-  }
-
-  // High-priority compaction/retry indicators keep their full message ahead of location.
-  const narrowCompacting = composeTopBorderContent(state, 60, plainTheme, compacting);
-  assert.match(narrowCompacting, /^⠋ Auto-compacting\.\.\. \(esc to cancel\) · /u);
-
-  for (const width of [1, 2, 5, 10, 18, 36, 76, 120]) {
-    for (const scroll of [undefined, { direction: "↑" as const, count: 3 }]) {
-      const top = frameStatusBorder(
-        width,
-        (budget) => composeTopBorderContent(state, budget, plainTheme, working),
-        (s) => s,
-        scroll,
-      );
-      const bottom = frameStatusBorder(
-        width,
-        (budget) => renderStatsRow(state, budget, plainTheme),
-        (s) => s,
-        scroll ? { direction: "↓", count: scroll.count } : undefined,
-      );
-      assert.equal(visibleWidth(top), width, `top width=${width}`);
-      assert.equal(visibleWidth(bottom), width, `bottom width=${width}`);
-      if (scroll && width >= 36) {
-        assert.match(top, /↑ 3 more ──$/u);
-        assert.match(bottom, /↓ 3 more ──$/u);
-      }
-    }
-  }
-});
-
-test("StatuslineEditor embeds both rows in borders, preserves autocomplete, and caches stats in O(1)", async () => {
+test("accumulateSessionStats and createStatuslineFooter cache stats in O(1) per frame and invalidate cleanly", () => {
   const ts = "2026-01-01T00:00:00Z";
   const usage = (input: number, output: number, cacheRead: number, total: number) => ({
     input,
@@ -430,7 +358,9 @@ test("StatuslineEditor embeds both rows in borders, preserves autocomplete, and 
   let sessionName: string | undefined;
   let scans = 0;
   let nameReads = 0;
-  let settingsReads = 0;
+  let renders = 0;
+  let onBranch: (() => void) | undefined;
+  let unsubscribed = false;
   let model = {
     id: "claude-opus-5-5",
     provider: "anthropic",
@@ -439,25 +369,9 @@ test("StatuslineEditor embeds both rows in borders, preserves autocomplete, and 
   } as ExtensionContext["model"];
   let contextUsage: ContextUsage = { tokens: 20_000, contextWindow: 200_000, percent: 10 };
 
-  const provider: ReadonlyFooterDataProvider = {
-    getGitBranch: () => "main",
-    getExtensionStatuses: () => new Map([["swarm", "swarm: 1 working"]]),
-    getAvailableProviderCount: () => 1,
-    onBranchChange: () => () => {},
-  };
-  const tui = createStubTui();
-  const mockTui = {
-    ...tui,
-    terminal: tui.terminal,
-    requestRender: () => {},
-  } as unknown as TUI;
-
-  const readers = createStatuslineReaders(
+  const footer = createStatuslineFooter(
     {
-      getSettings: () => {
-        settingsReads++;
-        return { compaction: { enabled: true } };
-      },
+      getSettings: () => ({ compaction: { enabled: true } }),
       getThinkingLevel: () => "high",
     } as unknown as ExtensionAPI,
     {
@@ -480,118 +394,66 @@ test("StatuslineEditor embeds both rows in borders, preserves autocomplete, and 
         },
       },
     } as unknown as ExtensionContext,
-    () => provider,
+    { requestRender: () => void renders++ } as unknown as TUI,
+    plainTheme as unknown as Theme,
+    {
+      getGitBranch: () => "main",
+      getExtensionStatuses: () => new Map(),
+      getAvailableProviderCount: () => 1,
+      onBranchChange: (cb) => {
+        onBranch = cb;
+        return () => {
+          unsubscribed = true;
+        };
+      },
+    } satisfies ReadonlyFooterDataProvider,
     () => treeVersion,
   );
 
-  const editorTheme: EditorTheme = {
-    borderColor: (s) => s,
-    selectList: getSelectListTheme(),
-  };
-  const editor = new StatuslineEditor(
-    mockTui,
-    editorTheme,
-    defaultBindings as unknown as AppKeybindingsManager,
-    readers,
-    () => plainTheme,
-  );
-  assert.equal(editor.embedWorkingStatus, true);
-
-  const initialFrame = editor.render(120);
-  assert.equal(initialFrame.length, 3);
-  assert.match(initialFrame[0] ?? "", /^── .*\/repo \(main\) · swarm: 1 working ──+$/u);
   assert.match(
-    initialFrame[2] ?? "",
-    /^── claude-opus-5-5 • high · 10\.0%\/200k \(auto\) · \$0\.090 .* ──+$/u,
+    footer.render(120)[1] ?? "",
+    /claude-opus-5-5 • high · 10\.0%\/200k \(auto\) · \$0\.090/u,
   );
-  // Top and bottom borders share one CachedStats scan and read settings only for the bottom border.
   assert.equal(scans, 1);
   assert.equal(nameReads, 1);
-  assert.equal(settingsReads, 1);
 
   // Repeated renders, visual invalidate(), and cloned Model instances retain CachedStats in O(1).
   model = model ? { ...model } : undefined;
   currentEntries = [...entries, { ...warmEntry, id: "u3", parentId: "u1" }];
   sessionName = "audit";
-  editor.invalidate();
-  editor.render(120);
-  editor.render(80);
+  footer.invalidate();
+  footer.render(120);
+  footer.render(80);
   assert.equal(scans, 1);
   assert.equal(nameReads, 1);
 
   // Advancing treeVersion (session_tree), modelKey, leafId, or sessionId each rescan once.
   treeVersion++;
-  const refreshed = editor.render(120);
+  const refreshed = footer.render(120);
   assert.match(refreshed[0] ?? "", /• audit/u);
-  assert.match(refreshed[2] ?? "", /\$0\.110/u);
+  assert.match(refreshed[1] ?? "", /\$0\.110/u);
   assert.equal(scans, 2);
   assert.equal(nameReads, 2);
 
   if (model) model = { ...model, contextWindow: 1_000_000 };
   contextUsage = { tokens: 20_000, contextWindow: 1_000_000, percent: 2 };
-  assert.match(editor.render(120)[2] ?? "", /2\.0%\/1\.0M \(auto\)/u);
+  assert.match(footer.render(120)[1] ?? "", /2\.0%\/1\.0M \(auto\)/u);
   assert.equal(scans, 3);
   assert.equal(nameReads, 3);
 
   leafId = "u3";
-  editor.render(120);
+  footer.render(120);
   assert.equal(scans, 4);
   assert.equal(nameReads, 4);
   sessionId = "s2";
-  editor.render(120);
+  footer.render(120);
   assert.equal(scans, 5);
   assert.equal(nameReads, 5);
 
-  // Public setWorkingStatusIndicator wires working, compaction, and cleared states into the top border.
-  type SettledIndicator = Parameters<StatuslineEditor["setWorkingStatusIndicator"]>[0];
-  const workingIndicator = {
-    kind: "working",
-    renderInBorder: (w: number) => "⠋ Working... (esc to interrupt)".slice(0, w),
-    renderSpinnerInBorder: () => "⠋",
-  } as unknown as SettledIndicator;
-  const compactionIndicator = {
-    kind: "compaction",
-    renderInBorder: (w: number) => "⠋ Auto-compacting... (esc to cancel)".slice(0, w),
-    renderSpinnerInBorder: () => "⠋",
-  } as unknown as SettledIndicator;
-
-  editor.setWorkingStatusIndicator(workingIndicator);
-  assert.match(
-    editor.render(120)[0] ?? "",
-    /^── ⠋ Working\.\.\. \(esc to interrupt\) · .*\/repo \(main\) • audit · swarm: 1 working ──+$/u,
-  );
-  assert.match(editor.render(60)[0] ?? "", /^── ⠋ · .* · swarm: 1 working ──+$/u);
-
-  editor.setWorkingStatusIndicator(compactionIndicator);
-  assert.match(
-    editor.render(80)[0] ?? "",
-    /^── ⠋ Auto-compacting\.\.\. \(esc to cancel\) · .*swarm: 1 working ──+$/u,
-  );
-
-  editor.setWorkingStatusIndicator(undefined);
-  assert.doesNotMatch(editor.render(120)[0] ?? "", /Working|Auto-compacting/u);
-  assert.match(
-    editor.render(120)[0] ?? "",
-    /^── .*\/repo \(main\) • audit · swarm: 1 working ──+$/u,
-  );
-
-  // Autocomplete dropdown renders below the bottom status border without being overwritten.
-  editor.setAutocompleteProvider({
-    async getSuggestions() {
-      return { prefix: "/m", items: [{ value: "/model", label: "/model", description: "Switch" }] };
-    },
-    applyCompletion(lines, cursorLine, cursorCol) {
-      return { lines, cursorLine, cursorCol };
-    },
-  });
-  editor.setText("/m");
-  editor.handleInput("\t");
-  await new Promise((resolve) => setTimeout(resolve, 30));
-  const withAutocomplete = editor.render(120);
-  assert.ok(withAutocomplete.length > 3);
-  assert.match(withAutocomplete[2] ?? "", /^── claude-opus-5-5/u);
-  assert.match(stripVTControlCharacters(withAutocomplete.slice(3).join("\n")), /\/model/u);
-  tui.stop();
+  onBranch?.();
+  assert.equal(renders, 1);
+  footer.dispose();
+  assert.equal(unsubscribed, true);
 });
 
 describe("compact tool rows", () => {
