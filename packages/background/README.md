@@ -53,23 +53,28 @@ While jobs are running, Pi's status area shows `background: N running`. The
 count updates on lifecycle changes and clears when no jobs remain or the session
 shuts down. RPC clients receive the corresponding status update.
 
-Enter `/background` in Pi to show a read-only snapshot of this session's running
-background jobs without starting a model turn:
+Enter `/background` to inspect this session's running jobs without starting
+a model turn. In the TUI, a temporary picker shows each command and its last
+nonblank output line:
 
 ```text
 Background jobs · 2 running
-
-bg_6f6bb444  running  1m23s
-  npm run build
-
-bg_a812c903  running  18s
-  npm test
+> bg_6f6bb444  1m23s  npm run build
+    Compiling…
+  bg_a812c903  18s  npm test
+    No output yet.
+up/down select · enter view · escape close
 ```
 
-With no running jobs, `/background` displays `No background jobs running.`
+Use Up/Down to select a job and Enter to open its output snapshot. Esc
+returns to the same selection; Esc again closes the picker. The list is a
+snapshot that refreshes on return. If the selected job has exited, choose
+another job. These actions use Pi's configured selection keys.
 
-To inspect a running job without starting a model turn or adding to the
-transcript:
+RPC receives the job list as text. With no running jobs, `/background`
+displays `No background jobs running.`
+
+To open a snapshot directly:
 
 ```text
 /background tail bg_6f6bb444
@@ -77,7 +82,8 @@ transcript:
 
 In the TUI, this opens a read-only **snapshot** at the end of the captured
 output. Use Up/Down or Page Up/Page Down to scroll, Home/End to jump, and Esc
-to close (default bindings). RPC receives a text notification instead.
+to close a directly opened snapshot (default bindings). RPC receives a text
+notification instead.
 The snapshot shows the command preview, running state and elapsed time at
 capture, and marks when earlier output was discarded from the 64 KiB buffer.
 Only captured stdout and stderr are visible; buffered or redirected output
