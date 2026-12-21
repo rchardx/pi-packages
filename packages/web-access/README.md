@@ -162,19 +162,23 @@ See the [Exa Search](https://docs.exa.ai/reference/search),
 
 ## Tool cards in Pi
 
-Cards show lowercase **`web_fetch`** and **`web_search`** headers, inline hints
-for `objective` or domain/date filters, and a compact result summary (title or
-result count, provider, search mode or `excerpts` when applicable, and execution
-time). Expanding (`app.tools.expand`, `ctrl+o` by default; omitted on
-zero-result searches) reveals the bounded preview—normalized requested URL,
-wrapped titles, compact dates, provider-accurate body labels (`Summary`,
-`Highlights`, `Excerpts`, `Page content`), and optional page content—without
-refetching or reading saved full-output files.
+Each collapsed tool call and result shares one borderless row. `web_search`
+shows the query, result count and provider; `web_fetch` shows the URL, page
+title and `excerpts` when applicable. Errors, omitted URLs, `no usable results`,
+`truncated` and `unsaved` take priority over secondary details such as filters,
+search mode and elapsed time.
 
-Errors, omitted-source notices, and full-output paths remain visible when
-collapsed. Renderers strip terminal control sequences and shorten ISO timestamps
-for display only; model-facing text and saved files are unchanged. Older session
-results without display metadata use Pi's built-in plain-text result rendering.
+Expand with `app.tools.expand` (`ctrl+o` by default) or click a completed row
+in fullscreen mode to inspect the full diagnostic or bounded preview. This
+includes source links, the normalized requested URL, wrapped titles, compact
+dates, filters, objectives and labeled sections (`Summary`, `Highlights`,
+`Excerpts`, `Page content`). Truncated results show the recovery path for
+`read` or explain that saving failed. Expansion never refetches a page or
+reads a saved file.
+
+Older results without display metadata expand as plain text. Terminal control
+sequences are stripped for display only; model-facing text and saved files are
+unchanged.
 
 ## Shared limits and privacy
 
