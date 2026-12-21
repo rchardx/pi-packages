@@ -247,11 +247,14 @@ test("title follows the main run across retries, continuations and session repla
 
   await runtime.newSession();
   assert.ok(!titles.at(-1)?.includes("Next"));
-  await runtime.session.extensionRunner.emit({ type: "agent_start" });
+  const replacement = runtime.session.extensionRunner;
+  await replacement.emit({ type: "agent_start" });
   assert.equal(titles.at(-1), "… pi-packages");
-  await runtime.session.reload();
-  titles.length = 0;
+  // Use the TUI reload path so the old footer is detached before its context expires.
+  await replacement.createCommandContext().reload();
   const current = runtime.session.extensionRunner;
+  assert.notEqual(current, replacement);
+  titles.length = 0;
   // Rebinding the same runner must replace, not accumulate, subscriptions.
   await runtime.session.bindExtensions({ mode: "tui" });
   await current.emit({ type: "agent_start" });
