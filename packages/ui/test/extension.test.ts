@@ -226,6 +226,67 @@ test("session UI stays TUI-only even with an available UI", async (t) => {
   }
 });
 
+test("/context snapshots the active window without sending a prompt or consuming the draft", async (t) => {
+  const runtime = await createUiRuntime(t);
+  const { session } = runtime;
+  const sm = session.sessionManager;
+  const before = sm.getLeafId();
+  assert.ok(before);
+  sm.appendCompaction("inactive", null, 1000);
+  sm.branch(before);
+  sm.appendCompaction("retained", null, 800);
+  sm.appendCompaction("latest", null, 500);
+  const leaf = sm.getLeafId();
+
+  let usage: ReturnType<typeof session.getContextUsage> = {
+    tokens: null,
+    contextWindow: 200_000,
+    percent: null,
+  };
+  t.mock.method(session, "getContextUsage", () => usage);
+  initTheme("dark");
+  const { terminal, setColumns, clear, output } = createCaptureTerminal(80);
+  let input: (data: string) => void = () => assert.fail("No terminal input handler");
+  terminal.start = (onData) => {
+    input = onData;
+  };
+  const mode = new InteractiveMode(runtime, { terminal, tuiMode: "regular", verbose: false });
+  await mode.init();
+  t.after(() => mode.stop());
+  const ui = session.extensionRunner.getUIContext();
+  ui.setEditorText("preserve me");
+  const messages = session.messages.length;
+  const projection = t.mock.method(sm, "buildSessionProjection");
+  const view = session.prompt("/context");
+  await t.waitFor(() => assert.match(output(), /Estimated composition/u));
+  assert.match(output(), /Context\s+unknown \/ 200k · \?/u);
+  assert.match(output(), /Remaining\s+unknown/u);
+  assert.match(output(), /Compactions\s+2/u);
+  assert.match(output(), /Auto compact\s+on/u);
+  assert.doesNotMatch(output(), /inactive|latest/u);
+  const reads = projection.mock.callCount();
+  usage = { tokens: 84_000, contextWindow: 200_000, percent: 42 };
+  clear();
+  setColumns(30);
+  input("\u001b[F");
+  await t.waitFor(() => assert.match(output(), /unknown/u));
+  assert.doesNotMatch(output(), /~84k/u);
+  setColumns(80);
+  input("\u001b");
+  await view;
+  assert.equal(projection.mock.callCount(), reads);
+  assert.equal(ui.getEditorText(), "preserve me");
+  clear();
+  const next = session.prompt("/context");
+  await t.waitFor(() => assert.match(output(), /~84k \/ 200k · 42\.0%/u));
+  assert.match(output(), /Remaining\s+~116k/u);
+  input("\u001b");
+  await next;
+  assert.equal(sm.getLeafId(), leaf);
+  assert.equal(session.messages.length, messages);
+  assert.equal(session.isIdle, true);
+});
+
 const emptyBoundary = () => ({
   contextEntries: [],
   contextMessages: [],

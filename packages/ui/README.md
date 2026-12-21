@@ -83,6 +83,24 @@ Extension statuses are ordered with `swarm` first, `subagents` second,
 Empty or whitespace-only statuses are omitted; when no extension status is
 active, line 1 shows only the path, branch, and optional session name.
 
+### Context snapshot
+
+Run `/context` in the TUI to inspect the active branch without starting a
+model request. The snapshot stays fixed until you close it with Esc. On a
+small screen, use Up/Down or Page Up/Page Down to scroll.
+
+- **Window and remaining space** use the same Pi estimate as the footer.
+  Remaining space is the raw window headroom, not a guarantee of how much
+  fits before auto-compaction. Unknown usage (for example, immediately after
+  compaction) stays unknown. Compactions count only the current branch.
+- **Estimated composition** uses Pi's local character and image estimates on
+  retained messages after context edits and compaction. Tool results include
+  shell output sent to the model, not `!!` output. Conversation includes user
+  and assistant messages, reasoning text and tool arguments. System and tool
+  declarations are counted once after applying updates. Other includes
+  summaries and delivered custom messages, not separate child usage records.
+  These estimates need not add up to the window total or match provider billing.
+
 ## Usage
 
 Installed as part of the `pi-packages` suite; see
@@ -123,7 +141,7 @@ mode to toggle it individually.
   placeholder and its spacing. Use `Ctrl+T` (or your `app.thinking.toggle`
   binding) to show thinking again; there is no hidden row to click. This does
   not change reasoning effort, message history, or context usage.
-- **Presentation-only.** No tools, slash commands, or system-prompt sections are
+- **Presentation-only.** No tools or system-prompt sections are
   added or modified. Print, JSON, and RPC sessions do not install a custom
   footer; RPC clients continue receiving raw `setStatus` updates through Pi's
   extension UI protocol, and `/export` HTML session exports inherit the compact
