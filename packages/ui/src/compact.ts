@@ -34,6 +34,8 @@ export interface CompactCall {
 
 export interface CompactResult {
   summary: string;
+  /** Continuation clipped before the target and primary summary. */
+  summaryDetail?: string;
   /** A secondary count or badge, dropped before the summary. */
   meta?: string;
   /** Include the word "cancelled" or "skipped" in the summary for the shared "-" glyph. */
@@ -134,7 +136,11 @@ function expanded(
   const title = call
     ? `${glyph(outcome.status, theme)} ${heading(call, theme)}${call.suffix ?? ""}`
     : "";
-  const header = [title, outcome.summary, ...metadata(outcome, options, theme)]
+  const header = [
+    title,
+    outcome.summary + (outcome.summaryDetail ?? ""),
+    ...metadata(outcome, options, theme),
+  ]
     .filter(Boolean)
     .join(theme.fg("dim", " · "));
   view.addChild(new Text(header, 0, 0));
@@ -153,7 +159,8 @@ function compactLine(
 ): (width: number) => string {
   const flat = (text: string) => text.replace(/\r\n?|\n/gu, " ⏎ ").replaceAll("\t", "   ");
   const prefix = `${glyph(outcome.status, theme)} `;
-  const target = flat(call ? heading(call, theme, false) : outcome.summary);
+  const detail = flat(outcome.summaryDetail ?? "");
+  const target = call ? flat(heading(call, theme, false)) : flat(outcome.summary) + detail;
   const preview = call?.preview ? flat(`  ${call.preview}`) : "";
   const suffix = flat(call?.suffix ?? "");
   const summary = call ? flat(outcome.summary) : "";
@@ -204,7 +211,9 @@ function compactLine(
       Math.min(targetWidth, Math.floor(middle * 0.4)),
     );
     const left = clipCall(callCols);
-    return prefix + left + sep + clip(summary, middle - visibleWidth(left)) + tail;
+    const remaining = middle - visibleWidth(left);
+    const result = remaining > summaryWidth ? summary + detail : summary;
+    return prefix + left + sep + clip(result, remaining) + tail;
   };
 }
 

@@ -25,8 +25,7 @@ import {
   NOTIFICATION_TYPE,
   type NotificationDetails,
   oneLine,
-  renderCancelCall,
-  renderCancelResult,
+  cancelRenderer,
   renderNotification,
   renderStartResult,
   type StartDetails,
@@ -369,8 +368,7 @@ export default function background(pi: ExtensionAPI) {
       currentCtx && backgroundAllowed(currentCtx)
         ? undefined
         : { hiddenDeclarations: [CANCEL_TOOL_NAME] },
-    renderCall: renderCancelCall,
-    renderResult: renderCancelResult,
+    ...cancelRenderer,
     async execute(_toolCallId, { job_id }, signal, _onUpdate, ctx) {
       if (!backgroundAllowed(ctx)) {
         throw new Error(

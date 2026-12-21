@@ -23,9 +23,14 @@ stopping running background jobs in interactive (`tui`) and RPC sessions:
   wake-up.
 
 When a background job finishes on its own (or hits an explicit `timeout`), Pi
-receives a `bash-job:notification` message (rendered as a compact, collapsible
-card in the TUI) with the exit status, duration, and sanitized output tail, and
-resumes automatically.
+receives a `bash-job:notification` message with the exit status, duration and
+sanitized output tail, and resumes automatically.
+
+In the TUI, each `bash_cancel` call and each completion notification occupies
+one borderless row when collapsed. The time on a cancellation measures the
+stop request; the time on a completion measures the job's lifetime. Expand
+with `Ctrl+O` (or the configured `app.tools.expand` shortcut) to see the saved
+command summary, any error and the captured tail.
 
 Each background job retains the last **64KiB** of sanitized UTF-8 output in a
 fixed circular buffer (no automatic background log files are written to disk);
