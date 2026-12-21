@@ -1,5 +1,5 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { matchesKey, ScrollView, Text, truncateToWidth } from "@earendil-works/pi-tui";
+import { matchesKey, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { type JobRecord, type SessionJobs, sanitizeDisplay } from "./jobs.ts";
 import { formatDuration, oneLine } from "./notify.ts";
 
@@ -45,14 +45,46 @@ function captureList(jobs: readonly JobRecord[]) {
   });
 }
 
-function openDetail(job: JobRecord) {
-  const { title, command, marker, output } = captureSnapshot(job);
-  return {
-    title,
-    command,
-    marker,
-    view: new ScrollView(new Text(output, 0, 0), { follow: "end" }),
-  };
+const graphemes = new Intl.Segmenter();
+
+// Hard wrap so every screen row has a position in the sanitized stream.
+// The ring may start inside a UTF-8 character; count only the decoded bytes.
+function wrapTail({ tail }: JobRecord, width: number) {
+  const raw = tail.text();
+  let offset = tail.endOffset - Buffer.byteLength(raw);
+  const text = raw.trimEnd();
+  const rows = [];
+  let start = 0;
+  let columns = 0;
+  for (const { segment, index } of graphemes.segment(text)) {
+    const newline = segment === "\n";
+    const cells = visibleWidth(segment);
+    if (newline || (columns > 0 && columns + cells > width)) {
+      const line = text.slice(start, index);
+      rows.push({ offset, line });
+      offset += Buffer.byteLength(line) + (newline ? 1 : 0);
+      start = newline ? index + 1 : index;
+      columns = 0;
+    }
+    columns += cells;
+  }
+  rows.push({ offset, line: text.slice(start) });
+  return { width, end: tail.endOffset, rows };
+}
+
+function jobStatus({ result }: JobRecord) {
+  if (!result) return "running";
+  const { outcome } = result;
+  switch (outcome.kind) {
+    case "exit":
+      return `exit ${outcome.exitCode}`;
+    case "timeout":
+      return `timeout (${outcome.seconds}s)`;
+    case "error":
+      return `error: ${preview(outcome.message)}`;
+    case "stopped":
+      return "stopped";
+  }
 }
 
 export async function showInspector(
@@ -73,7 +105,7 @@ export async function showInspector(
 
   await ctx.ui.custom<void>(
     (tui, theme, keys, done) => {
-      let detail = directJob && openDetail(directJob);
+      const direct = !!directJob;
       let selectedId = items[0]?.id;
       const selectedIndex = () => items.findIndex(({ id }) => id === selectedId);
       const cancel = keys.getKeys("tui.select.cancel")[0];
@@ -82,13 +114,19 @@ export async function showInspector(
       const down = keys.getKeys("tui.select.down")[0];
       const cancelKey = cancel ?? "escape";
       const closeHint = `${cancelKey} close`;
+      let detail = directJob && openDetail(directJob);
       let closed = false;
       // Pi can dispose an overlay on session replacement without a keypress.
       function close() {
         if (closed) return;
         closed = true;
+        session.events.off("shutdown", close);
+        detail?.dispose();
+        detail = undefined;
+        items = [];
         done();
       }
+      session.events.on("shutdown", close);
 
       function renderList(height: number) {
         if (!items.length) return [EMPTY, theme.fg("dim", closeHint)];
@@ -110,44 +148,109 @@ export async function showInspector(
         return [...lines, theme.fg("dim", hints.join(" · "))];
       }
 
-      function renderDetail(
-        { title, command, marker, view }: ReturnType<typeof openDetail>,
-        width: number,
-        height: number,
-      ) {
-        const header = [theme.fg("accent", title), theme.fg("muted", command)];
-        if (marker) header.push(theme.fg("warning", marker));
-        const lines = view.render(width);
-        view.updateLayout(lines.length, Math.max(1, height - header.length - 1), () =>
-          tui.requestRender(),
-        );
-        const start = view.scrollTop;
-        const end = Math.min(lines.length, start + view.viewportHeight);
-        const hints = [directJob ? closeHint : `${cancelKey} back`];
-        if (lines.length > view.viewportHeight) {
-          if (up && down) hints.push(`${up}/${down} scroll`);
-          hints.push(`${start + 1}–${end}/${lines.length}`);
+      function openDetail(job: JobRecord) {
+        const command = preview(job.command);
+        let frame: ReturnType<typeof wrapTail> | undefined;
+        let paused: { offset: number; end: number } | undefined;
+        let top = 0;
+        let page = 1;
+        let pending = false;
+        function refresh() {
+          if (pending) return;
+          pending = true;
+          tui.requestRender();
         }
-        return [...header, ...lines.slice(start, end), theme.fg("dim", hints.join(" · "))];
+        function changed(updated: JobRecord) {
+          if (updated !== job) return;
+          if (job.result) dispose();
+          refresh();
+        }
+        const clock = setInterval(refresh, 1000);
+        session.events.on("change", changed);
+        function dispose() {
+          clearInterval(clock);
+          session.events.off("change", changed);
+        }
+
+        // Navigate the last displayed frame, not output awaiting a redraw.
+        function scroll(by: number) {
+          if (!frame) return;
+          const last = Math.max(top, frame.rows.length - page);
+          const next = Math.max(0, Math.min(top + by, last));
+          const row = frame.rows[next];
+          if (!row || top === next) return;
+          top = next;
+          paused = { offset: row.offset, end: paused?.end ?? frame.end };
+        }
+
+        return {
+          dispose,
+          handleInput(data: string) {
+            if (keys.matches(data, "tui.select.up")) scroll(-1);
+            else if (keys.matches(data, "tui.select.down")) scroll(1);
+            else if (keys.matches(data, "tui.select.pageUp")) scroll(-page);
+            else if (keys.matches(data, "tui.select.pageDown")) scroll(page);
+            else if (matchesKey(data, "home")) scroll(-top);
+            else if (matchesKey(data, "end")) paused = undefined;
+            else return;
+            refresh();
+          },
+          render(width: number, height: number) {
+            pending = false;
+            if (!frame || frame.width !== width || frame.end !== job.tail.endOffset) {
+              frame = wrapTail(job, width);
+            }
+            const { rows, end } = frame;
+            const elapsed = job.result?.durationMs ?? Date.now() - job.startedAtMs;
+            const status = `${jobStatus(job)} · ${formatDuration(elapsed)}`;
+            const summary = `${job.id} · ${status}`;
+            const title = [`Background · ${summary}`, summary].find(
+              (text) => visibleWidth(text) <= width,
+            );
+            const header = [theme.fg("accent", title ?? status)];
+            if (height >= (job.tail.truncated ? 5 : 4)) header.push(theme.fg("muted", command));
+            const gap = paused && paused.offset < (rows[0]?.offset ?? 0);
+            if (job.tail.truncated && height >= 4) {
+              header.push(
+                theme.fg("warning", gap ? "Paused output discarded" : "Earlier output discarded"),
+              );
+            }
+
+            page = Math.max(1, height - header.length - 1);
+            // Keep the anchor at the top even if a taller terminal now fits more rows.
+            const anchor = paused?.offset;
+            top = Math.max(
+              0,
+              anchor === undefined
+                ? rows.length - page
+                : rows.findLastIndex((row) => row.offset <= anchor),
+            );
+            const lines = rows
+              .slice(top, top + page)
+              .map(({ line }) => line.replaceAll("\t", "   "));
+            if (rows.length === 1 && !lines[0]) lines[0] = job.result ? "No output." : NO_OUTPUT;
+            const hints = [paused ? "Paused" : job.result ? "End of output" : "Following output"];
+            if (gap && height < 4) hints.push("gap");
+            if (paused && paused.end < end) hints.push("new output");
+            if (paused) hints.push("end resume");
+            hints.push(direct ? closeHint : `${cancelKey} back`);
+            if (up && down && rows.length > page) hints.push(`${up}/${down} scroll`);
+            return [...header, ...lines, theme.fg("dim", hints.join(" · "))];
+          },
+        };
       }
 
       return {
         dispose: close,
-        invalidate: () => detail?.view.invalidate(),
+        invalidate() {},
         handleInput(data) {
           if (keys.matches(data, "tui.select.cancel") || (!cancel && matchesKey(data, "escape"))) {
-            if (!detail || directJob) return close();
+            if (!detail || direct) return close();
+            detail.dispose();
             detail = undefined;
             items = captureList(session.runningJobs());
           } else if (detail) {
-            const { view } = detail;
-            if (keys.matches(data, "tui.select.up")) view.scrollBy(-1);
-            else if (keys.matches(data, "tui.select.down")) view.scrollBy(1);
-            else if (keys.matches(data, "tui.select.pageUp")) view.scrollBy(-view.viewportHeight);
-            else if (keys.matches(data, "tui.select.pageDown")) view.scrollBy(view.viewportHeight);
-            else if (matchesKey(data, "home")) view.scrollToStart();
-            else if (matchesKey(data, "end")) view.scrollToEnd();
-            return;
+            return detail.handleInput(data);
           } else if (keys.matches(data, "tui.select.confirm")) {
             // An exit must never turn Enter into a request for the next row.
             const running = session.runningJobs();
@@ -167,7 +270,7 @@ export async function showInspector(
         render(width) {
           const { rows } = tui.terminal;
           const height = rows > 6 ? rows - 2 : rows;
-          const lines = detail ? renderDetail(detail, width, height) : renderList(height);
+          const lines = detail ? detail.render(width, height) : renderList(height);
           return lines
             .slice(0, height)
             .map((line) => theme.bg("customMessageBg", truncateToWidth(line, width, "…", true)));
