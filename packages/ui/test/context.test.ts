@@ -1,11 +1,23 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { fauxAssistantMessage, fauxToolCall, type ToolResultMessage } from "@earendil-works/pi-ai";
 import { estimateTokens, SessionManager } from "@earendil-works/pi-coding-agent";
 import { estimateComposition } from "../src/context.ts";
 
-test("context estimates replay system changes once and count only retained contributions", () => {
+function result(toolName: string, toolCallId: string, text: string): ToolResultMessage {
+  return {
+    role: "toolResult",
+    toolCallId,
+    toolName,
+    isError: false,
+    timestamp: 4,
+    content: [{ type: "text", text }],
+  };
+}
+
+test("composition and largest results share the edited, compacted branch projection", () => {
   const sm = SessionManager.inMemory();
-  const totals = () => estimateComposition(sm.buildSessionProjection().messages);
+  const snapshot = () => estimateComposition(sm.buildSessionProjection().messages);
   const tool = { name: "read", description: "Read a file", parameters: { type: "object" } };
   const obsolete = "obsolete".repeat(500);
   sm.appendMessage({
@@ -48,29 +60,16 @@ test("context estimates replay system changes once and count only retained contr
     ],
   } satisfies Parameters<typeof estimateTokens>[0];
   sm.appendContextEdit(user, { content: edited.content });
-  const assistant = {
-    role: "assistant",
-    api: "openai-completions",
-    provider: "mock",
-    model: "offline",
-    timestamp: 3,
-    content: [
-      { type: "thinking", thinking: "plan" },
-      { type: "toolCall", id: "call", name: "read", arguments: { path: "file" } },
-    ],
-    stopReason: "toolUse",
-    usage,
-  } satisfies Parameters<typeof estimateTokens>[0];
-  sm.appendMessage(assistant);
-  const result = sm.appendMessage({
-    role: "toolResult",
-    toolCallId: "call",
-    toolName: "read",
-    isError: false,
-    timestamp: 4,
-    content: [{ type: "text", text: obsolete }],
-  });
-  sm.appendContextEdit(result, { content: "done" });
+  const assistant = fauxAssistantMessage([
+    { type: "thinking", thinking: "plan" },
+    fauxToolCall("read", { path: "C:\\私人 文件\\README.md" }, { id: "call" }),
+  ]);
+  const original = sm.appendMessage(fauxAssistantMessage(obsolete));
+  sm.appendContextEdit(original, { content: assistant.content });
+  const read = sm.appendMessage(result("read", "call", obsolete));
+  sm.appendContextEdit(read, { content: "done" });
+  const dropped = sm.appendMessage(result("grep", "hidden", obsolete));
+  sm.appendContextEdit(dropped, null);
   const bash = {
     role: "bashExecution" as const,
     timestamp: 5,
@@ -93,14 +92,104 @@ test("context estimates replay system changes once and count only retained contr
     "System & tools": system,
     Other: 2,
   };
-  assert.deepEqual(totals(), active);
+  const largest = [
+    { tokens: estimateTokens(bash), label: "shell" },
+    { tokens: 1, label: "read …/README.md" },
+  ];
+  assert.deepEqual(snapshot(), { totals: active, largest });
   sm.appendCompaction("summary", null, 40000);
-  assert.deepEqual(totals(), {
-    "Tool results": 0,
-    Conversation: 0,
-    "System & tools": system,
-    Other: 2,
+  assert.deepEqual(snapshot(), {
+    totals: { "Tool results": 0, Conversation: 0, "System & tools": system, Other: 2 },
+    largest: [],
   });
   sm.branchWithSummary(leaf, "back");
-  assert.deepEqual(totals(), { ...active, Other: 3 });
+  assert.deepEqual(snapshot(), { totals: { ...active, Other: 3 }, largest });
+});
+
+test("rank five results by their actual estimates, retaining projection order on ties", () => {
+  const assistant = fauxAssistantMessage([
+    fauxToolCall("read", { path: "package.json" }, { id: "file" }),
+    fauxToolCall("bash", { command: "npm test" }, { id: "test" }),
+    fauxToolCall("codemode", { code: "private" }, { id: "script" }),
+  ]);
+  const script = result("codemode", "script", "secret output");
+  script.nestedCalls = {
+    complete: true,
+    calls: [
+      { id: "script/1", name: "read", arguments: { path: "private".repeat(500) }, status: "ok" },
+      { id: "script/2", name: "bash", status: "error", error: "secret" },
+    ],
+  };
+  const testRun = { ...result("bash", "test", "diagnostic"), isError: true };
+  const image = result("read", "file", "image");
+  image.content.push({ type: "image", data: "AA==", mimeType: "image/png" });
+  const results = [
+    result("missing", "unknown", "same"),
+    script,
+    result("grep", "a", "same"),
+    testRun,
+    result("third", "b", "same"),
+    image,
+  ];
+  const { totals, largest } = estimateComposition([assistant, ...results]);
+  assert.equal(
+    totals["Tool results"],
+    results.reduce((n, item) => n + estimateTokens(item), 0),
+  );
+  assert.deepEqual(largest, [
+    { tokens: estimateTokens(image), label: "read package.json" },
+    { tokens: estimateTokens(script), label: "codemode 2 nested calls" },
+    { tokens: estimateTokens(testRun), label: "bash npm test (error)" },
+    { tokens: 1, label: "missing" },
+    { tokens: 1, label: "grep" },
+  ]);
+});
+
+test("targets require unambiguous retained calls with matching IDs and tool names", () => {
+  const previous = fauxAssistantMessage(fauxToolCall("read", { path: "README.md" }, { id: "old" }));
+  const current = fauxAssistantMessage([
+    fauxToolCall("bash", { command: "npm test" }, { id: "other" }),
+    fauxToolCall("read", { path: "README.md" }, { id: "duplicate" }),
+    fauxToolCall("read", { path: "package.json" }, { id: "duplicate" }),
+    fauxToolCall("read", { path: "https://secret/README.md" }, { id: "url" }),
+  ]);
+  const { largest } = estimateComposition([
+    previous,
+    current,
+    result("read", "old", "README.md"),
+    result("read", "other", "npm test"),
+    result("read", "duplicate", "package.json"),
+    result("bash", "missing", "npm test"),
+    result("read", "url", "https://secret/README.md"),
+  ]);
+  assert.deepEqual(
+    largest.map((item) => item.label),
+    ["read", "read", "read", "read", "bash"],
+  );
+});
+
+test("omit unsafe targets, raw arguments, controls, and incomplete nested counts", () => {
+  const assistant = fauxAssistantMessage([
+    fauxToolCall("read", { path: "secret-token.ts" }, { id: "path" }),
+    fauxToolCall("read", { path: "bad\n\u001b[2J/README.md" }, { id: "control" }),
+    fauxToolCall("bash", { command: "npm test --token=secret" }, { id: "command" }),
+    fauxToolCall("codemode", { code: "private" }, { id: "script" }),
+  ]);
+  const script = result("codemode", "script", "private");
+  script.nestedCalls = {
+    complete: false,
+    calls: [{ id: "script/1", name: "read", status: "unfinished" }],
+  };
+  const { largest } = estimateComposition([
+    assistant,
+    result("read", "path", "private"),
+    result("read", "control", "private"),
+    result("bash", "command", "private"),
+    script,
+    result("bad\n\u001b[2J", "other", "private"),
+  ]);
+  assert.deepEqual(
+    largest.map((item) => item.label),
+    ["read", "read", "bash", "codemode", "tool"],
+  );
 });
