@@ -33,9 +33,19 @@ interface CompactCallParts {
 }
 
 interface ResultSummary {
-  header: string;
+  summary: string;
+  meta: string;
   calls: string[];
   body: string;
+}
+
+interface CompactLineOptions {
+  prefix: string;
+  body?: string | undefined;
+  bodySuffix?: string | undefined;
+  summary?: string | undefined;
+  meta?: string | undefined;
+  outputPad?: number | undefined;
 }
 
 interface DynamicSlot extends Component {
@@ -141,45 +151,78 @@ function padComponent(inner: Component, outputPad: number): Component {
 }
 
 /**
- * Single-line TUI component that clips `body` with `sliceByColumn` before `suffix` so
- * tool outcomes and errors remain visible ahead of long paths or shell commands.
+ * Single-line TUI component that protects trailing metadata (duration, line count badge,
+ * expand hint) while sharing remaining width between call arguments and outcome diagnostics.
  */
-function oneLineText(
-  body: string,
-  theme: Pick<Theme, "fg">,
-  prefix = "",
-  suffix = "",
-  outputPad = 0,
-): Component {
-  const cleanBody = body.replaceAll("\n", " ⏎ ").replaceAll("\t", "   ");
-  const full = prefix + cleanBody + suffix;
+function compactRowLine(options: CompactLineOptions, theme: Pick<Theme, "fg">): Component {
+  const { prefix, bodySuffix = "", outputPad = 0 } = options;
+  const cleanBody = (options.body ?? "").replaceAll("\n", " ⏎ ").replaceAll("\t", "   ");
+  const cleanSummary = (options.summary ?? "").replaceAll("\n", " ⏎ ").replaceAll("\t", "   ");
+  const cleanMeta = (options.meta ?? "").replaceAll("\n", " ⏎ ").replaceAll("\t", "   ");
+  const sep = theme.fg("dim", " · ");
+  const sepWidth = visibleWidth(sep);
+  const summaryPart = cleanSummary ? sep + cleanSummary : "";
+  const metaPart = cleanMeta ? sep + cleanMeta : "";
+  const full = prefix + cleanBody + bodySuffix + summaryPart + metaPart;
   const ellipsis = theme.fg("dim", "…");
   const ellipsisWidth = visibleWidth(ellipsis);
   const ending = INLINE_SGR_RESET + ellipsis;
 
+  function clip(text: string, maxCols: number): string {
+    if (maxCols <= 0) return "";
+    if (visibleWidth(text) <= maxCols) return text;
+    const budget = maxCols - ellipsisWidth;
+    if (budget <= 0) return maxCols >= ellipsisWidth ? ellipsis : "";
+    const preview = sliceByColumn(text, 0, budget, true);
+    return visibleWidth(preview) > 0 ? preview + ending : ellipsis;
+  }
+
+  function clipCallBody(maxCols: number): string {
+    const callText = cleanBody + bodySuffix;
+    if (visibleWidth(callText) <= maxCols) return callText;
+    if (!cleanBody) return clip(bodySuffix, maxCols);
+    const suffixWidth = visibleWidth(bodySuffix);
+    if (suffixWidth > 0 && maxCols > suffixWidth + ellipsisWidth) {
+      return clip(cleanBody, maxCols - suffixWidth) + bodySuffix;
+    }
+    return clip(callText, maxCols);
+  }
+
   function clipContent(contentWidth: number): string {
     if (contentWidth <= 0) return "";
     if (visibleWidth(full) <= contentWidth) return full;
-    const budget = contentWidth - ellipsisWidth;
-    if (budget <= 0) return ellipsis;
-    if (suffix) {
-      const prefixWidth = visibleWidth(prefix);
-      const available = budget - prefixWidth - visibleWidth(suffix);
-      if (available > 0) {
-        const preview = sliceByColumn(cleanBody, 0, available, true);
-        return visibleWidth(preview) > 0
-          ? prefix + preview + ending + suffix
-          : prefix + ending + suffix;
-      }
-      if (cleanBody && budget - prefixWidth >= 12) {
-        const bodyCap = Math.max(6, Math.floor((budget - prefixWidth) / 3));
-        if (visibleWidth(cleanBody) > bodyCap) {
-          const preview = sliceByColumn(cleanBody, 0, Math.max(1, bodyCap - ellipsisWidth), true);
-          return sliceByColumn(prefix + preview + ending + suffix, 0, budget, true) + ending;
+
+    const prefixWidth = visibleWidth(prefix);
+    const metaWidth = visibleWidth(metaPart);
+    const callWidth = visibleWidth(cleanBody + bodySuffix);
+
+    if (cleanSummary) {
+      const middleBudget = contentWidth - prefixWidth - metaWidth - sepWidth;
+      if (middleBudget >= 4) {
+        if (callWidth === 0) {
+          return prefix + sep + clip(cleanSummary, middleBudget) + metaPart;
+        }
+        const sumWidth = visibleWidth(cleanSummary);
+        const minCallCols = Math.min(callWidth, Math.max(2, Math.floor(middleBudget / 3)));
+        const callCols = Math.max(middleBudget - sumWidth, minCallCols);
+        const renderedCall = clipCallBody(callCols);
+        const sumCols = middleBudget - visibleWidth(renderedCall);
+        if (sumCols >= 1) {
+          return prefix + renderedCall + sep + clip(cleanSummary, sumCols) + metaPart;
         }
       }
+      if (metaWidth > 0 && callWidth === 0) {
+        const tightSumCols = contentWidth - prefixWidth - metaWidth - sepWidth;
+        if (tightSumCols >= 1) return prefix + sep + clip(cleanSummary, tightSumCols) + metaPart;
+      }
+    } else {
+      const bodyBudget = contentWidth - prefixWidth - metaWidth;
+      if (bodyBudget >= 1 && callWidth > 0) {
+        return prefix + clipCallBody(bodyBudget) + metaPart;
+      }
     }
-    return sliceByColumn(full, 0, budget, true) + ending;
+
+    return clip(full, contentWidth);
   }
 
   function renderRow(width: number): string {
@@ -506,12 +549,14 @@ function renderCallComponent(
     state.baseCallComponent = undefined;
     const call = describeCompactCall(toolName, args, theme);
     state.callParts = call;
-    return oneLineText(
-      call.body,
+    return compactRowLine(
+      {
+        prefix: `${callBullet(theme)} ${call.prefix}`,
+        body: call.body,
+        bodySuffix: call.suffix,
+        outputPad: context.outputPad,
+      },
       theme,
-      `${callBullet(theme)} ${call.prefix}`,
-      call.suffix,
-      context.outputPad,
     );
   }
   state.callParts = undefined;
@@ -575,14 +620,15 @@ function summarizeResult(
   const separator = dim(" · ");
 
   // Omit expand shortcut clutter on non-error collapsed rows; retain it on errors and all expanded views.
-  function pack(summary: string, body = "", expandable = true): ResultSummary {
+  function pack(summary: string, body = "", expandable = true, extraMeta = ""): ResultSummary {
     const showHint = expanded || (isError && expandable);
     const hint = showHint
       ? context.keyHint("app.tools.expand", expanded ? "to collapse" : "to expand")
       : "";
-    const header = [summary, duration && dim(duration), hint].filter(Boolean).join(separator);
+    const meta = [extraMeta, duration && dim(duration), hint].filter(Boolean).join(separator);
     return {
-      header,
+      summary,
+      meta,
       calls: expanded && rawCalls.length ? formatCodemodeCalls(rawCalls, theme) : [],
       body: expanded ? body : "",
     };
@@ -615,10 +661,8 @@ function summarizeResult(
     }
     const lines = message.split("\n");
     const diagnostic = shell ? lines.at(-1) : lines[0];
-    const summary = theme.fg("error", `Error: ${singleLine(diagnostic ?? message)}`);
-    return pack(
-      lines.length > 1 ? summary + separator + dim(`+${lineLabel(lines.length - 1)}`) : summary,
-    );
+    const extra = lines.length > 1 ? dim(`+${lineLabel(lines.length - 1)}`) : "";
+    return pack(theme.fg("error", `Error: ${singleLine(diagnostic ?? message)}`), "", true, extra);
   }
 
   const count = lineCount(output);
@@ -708,10 +752,19 @@ function renderMergedCompactRow(
   cachedCall: CompactCallParts | undefined,
 ): Component {
   const call = cachedCall ?? describeCompactCall(toolName, context.args, theme);
-  const { header } = summarizeResult(toolName, result, options, theme, context);
+  const { summary, meta } = summarizeResult(toolName, result, options, theme, context);
   const icon = statusGlyph(options.isPartial, context.isError, theme);
-  const suffix = header ? `${call.suffix}${theme.fg("dim", " · ")}${header}` : call.suffix;
-  return oneLineText(call.body, theme, `${icon} ${call.prefix}`, suffix, context.outputPad);
+  return compactRowLine(
+    {
+      prefix: `${icon} ${call.prefix}`,
+      body: call.body,
+      bodySuffix: call.suffix,
+      summary,
+      meta,
+      outputPad: context.outputPad,
+    },
+    theme,
+  );
 }
 
 function renderResultComponent(
@@ -722,11 +775,12 @@ function renderResultComponent(
   context: RenderContext,
 ): Component {
   const pad = context.outputPad ?? 0;
-  const { header, calls, body } = summarizeResult(toolName, result, options, theme, context);
+  const { summary, meta, calls, body } = summarizeResult(toolName, result, options, theme, context);
   if (!options.expanded) {
     const icon = statusGlyph(options.isPartial, context.isError, theme);
-    return oneLineText(header, theme, `${icon} `, "", pad);
+    return compactRowLine({ prefix: `${icon} `, body: summary, meta, outputPad: pad }, theme);
   }
+  const header = [summary, meta].filter(Boolean).join(theme.fg("dim", " · "));
   const sections = [header];
   if (calls.length) sections.push(calls.join("\n"));
   if (body) sections.push(body);

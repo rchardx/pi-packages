@@ -328,6 +328,17 @@ test("frameStatusBorder and composeTopBorderContent fit exact border widths acro
   const narrowWorking = composeTopBorderContent(state, 60, plainTheme, working);
   assert.match(narrowWorking, /^⠋ · ~\/projects\/.* · swarm: 1 working$/u);
 
+  // When the spinner is hidden (`frames: []`), remaining border space still renders active statuses.
+  const spinnerlessWorking: BorderIndicator = {
+    kind: "working",
+    renderInBorder: (w) => "Working...".slice(0, w),
+    renderSpinnerInBorder: () => "",
+  };
+  for (const budget of [34, 54]) {
+    const row = composeTopBorderContent(state, budget, plainTheme, spinnerlessWorking);
+    assert.match(row, /^Working\.\.\. · .*swarm: 1 working$/u, `budget=${budget}`);
+  }
+
   // High-priority compaction/retry indicators keep their full message ahead of location.
   const narrowCompacting = composeTopBorderContent(state, 60, plainTheme, compacting);
   assert.match(narrowCompacting, /^⠋ Auto-compacting\.\.\. \(esc to cancel\) · /u);
@@ -656,8 +667,13 @@ describe("compact tool rows", () => {
       durationMs: 2300,
     });
     for (let width = 52; width <= 64; width++) {
-      assert.match(compact(wideError, width), /Error: query failed/u, `width=${width}`);
+      assert.match(
+        compact(wideError, width),
+        /^ ✗ read .* · Error: .* · 2\.3s · ctrl\+g to expand$/u,
+        `width=${width}`,
+      );
     }
+    assert.match(compact(wideError, 64), /Error: query failed · 2\.3s · ctrl\+g to expand$/u);
 
     const path = `~/${"p".repeat(100)}/file.ts`;
     const pattern = `${"x".repeat(90)}END`;
@@ -778,36 +794,65 @@ describe("compact tool rows", () => {
         "bash",
         { command: `echo ${"x".repeat(90)}` },
         "stdout\n\nCommand exited with code 1",
-        /✗ \$ echo .* · Error: Command exited with code 1 · \+2 lines · ctrl\+g to expand/u,
+        /✗ \$ echo .* · Error: Command exited with code 1 · \+2 lines · 0\.4s · ctrl\+g to expand/u,
         /stdout/u,
       ],
       [
         "mcp__docs__search",
         { query: `pi${ESC}[1A extensions${controls}` },
         "Connection refused\r\nRetry in 5s",
-        /✗ docs\/search {2}query="pi extensions" · Error: Connection refused · \+1 line · ctrl\+g to expand/u,
+        /✗ docs\/search {2}query="pi extensions" · Error: Connection refused · \+1 line · 0\.4s · ctrl\+g to expand/u,
         /Retry/u,
       ],
       [
         "codemode",
         { code: "return 1;" },
         "success\nScript error:\nboom\nScript error:\nmisleading",
-        /✗ codemode {2}return 1; \(1 line\) · Script failed · ctrl\+g to expand/u,
+        /✗ codemode {2}return 1; \(1 line\) · Script failed · 0\.4s · ctrl\+g to expand/u,
         /success|boom|misleading/u,
       ],
     ] as const) {
       const tool = card(name, args);
-      tool.updateResult({ content: [text(controls + output)], isError: true });
+      tool.updateResult({ content: [text(controls + output)], isError: true, durationMs: 400 });
       const summary = compact(tool);
       assert.match(summary, preview);
       assert.doesNotMatch(summary, hidden);
       if (name === "bash") {
-        // Even at 64 columns with a 95-char command, error diagnostic stays visible.
-        assert.match(compact(tool, 64), /Error: Command exited/u);
+        // Even at 64 columns with a 95-char command, diagnostic, duration, and expand hint survive.
+        assert.match(
+          compact(tool, 64),
+          /Error: Comman.* · \+2 lines · 0\.4s · ctrl\+g to expand$/u,
+        );
       }
       assert.ok(expanded(tool).includes(output.replaceAll("\r\n", "\n")));
       compact(tool, 20);
       expanded(tool, 20);
+    }
+
+    // Long single-line and multi-line diagnostics clip before trailing line badges, duration, and expand hint.
+    const longDiagnostic = card(
+      "edit",
+      { path: "packages/ui/src/tools.ts", edits: [{ oldText: "a", newText: "b" }] },
+      undefined,
+      1,
+    );
+    longDiagnostic.updateResult({
+      content: [
+        text(
+          `Could not find the exact text in packages/ui/src/tools.ts (${"detail ".repeat(24)}).\nThe old text must match uniquely.`,
+        ),
+      ],
+      isError: true,
+      durationMs: 1200,
+    });
+    for (const width of [80, 100, 120, 140]) {
+      const rendered = compact(longDiagnostic, width);
+      assert.ok(rendered.length <= width, `width=${width}`);
+      assert.match(
+        rendered,
+        /^ ✗ edit packages\/.* · Error: Could not .* · \+1 line · 1\.2s · ctrl\+g to expand$/u,
+        `width=${width}`,
+      );
     }
   });
 

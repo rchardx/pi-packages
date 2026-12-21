@@ -438,15 +438,17 @@ export function composeTopBorderContent(
   if (indicator.kind === "working") {
     const spinner = indicator.renderSpinnerInBorder(width);
     const spinnerWidth = visibleWidth(spinner);
-    const remaining = width - spinnerWidth - sepWidth;
-    if (spinnerWidth > 0 && remaining >= 4) {
-      return `${spinner}${separator}${renderLocationRow(state, remaining, theme)}`;
+    if (spinnerWidth > 0) {
+      const remaining = width - spinnerWidth - sepWidth;
+      if (remaining >= 4) {
+        return `${spinner}${separator}${renderLocationRow(state, remaining, theme)}`;
+      }
+      return spinner;
     }
-    return spinner || fullStatus;
   }
 
   const remaining = width - fullStatusWidth - sepWidth;
-  if (remaining >= 8) {
+  if (remaining >= 4) {
     return `${fullStatus}${separator}${renderLocationRow(state, remaining, theme)}`;
   }
   return fullStatus;
