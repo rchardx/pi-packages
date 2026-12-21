@@ -23,7 +23,8 @@
   ],
   "exports": {
     ".": "./index.ts",
-    "./compact": "./src/compact.ts"
+    "./compact": "./src/compact.ts",
+    "./panel": "./src/panel.ts"
   },
   "peerDependencies": {
     "@earendil-works/pi-ai": "*",

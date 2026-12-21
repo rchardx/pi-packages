@@ -58,16 +58,16 @@ count updates on lifecycle changes and clears when no jobs remain or the session
 shuts down. RPC clients receive the corresponding status update.
 
 Enter `/background` to inspect this session's running jobs without starting
-a model turn. In the TUI, a temporary picker shows each command and its last
-nonblank output line:
+a model turn. In the TUI, a full-width picker above the editor shows each
+command and its last nonblank output line:
 
 ```text
-Background jobs · 2 running
-> bg_6f6bb444  1m23s  npm run build
-    Compiling…
-  bg_a812c903  18s  npm test
-    No output yet.
-up/down select · enter view · escape close
+── Background ──────────────────────────────── 2 running ──
+› npm run build                                        1m23s
+  bg_6f6bb444 · Compiling…
+  npm test                                               18s
+  bg_a812c903 · No output yet.
+── escape close · enter view · up/down select ──────────────
 ```
 
 Use Up/Down to select a job and Enter to follow its output. Esc

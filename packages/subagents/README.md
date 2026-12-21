@@ -51,18 +51,18 @@ queued updates are delivered at turn boundaries.
 
 While children are running, Pi's status area shows `subagents: N running` (also
 sent to RPC clients). Enter `/subagents` to inspect running children without
-starting a model turn. In the TUI it opens a temporary, read-only list:
+starting a model turn. In the TUI the live list opens above the editor
+without covering the conversation:
 
 ```text
-Subagents · 2 running
-
-> 550e8400  1m12s  8 requests · 124000 tokens
+── Subagents ───────────────────────────────────── 2 running ──
+› 550e8400                    8 requests · 124000 tokens · 1m12s
   Implement config validation and run tests.
   … bash npm test (+1 more)
-  6ba7b810 (explorer)  18s  2 requests · 2300 tokens
+  explorer · 6ba7b810             2 requests · 2300 tokens · 18s
   Review documentation changes.
   ✓ read README.md
-escape close · up/down select · enter view
+── escape close · enter view · up/down select ──────────────────
 ```
 
 Use Up/Down to select a child and Enter to see its full UUID, task preview,

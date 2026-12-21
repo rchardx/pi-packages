@@ -1,5 +1,6 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { matchesKey, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { matchesKey, visibleWidth } from "@earendil-works/pi-tui";
+import { panelItem, renderPanel, showPanel } from "@rchardx/pi-ui/panel";
 import { type JobRecord, type SessionJobs, sanitizeDisplay } from "./jobs.ts";
 import { formatDuration, oneLine } from "./notify.ts";
 
@@ -39,7 +40,8 @@ function captureList(jobs: readonly JobRecord[]) {
     const output = tail.text().trimEnd();
     return {
       id,
-      label: `${id}  ${formatDuration(now - startedAtMs)}  ${preview(command)}`,
+      command: preview(command),
+      elapsed: formatDuration(now - startedAtMs),
       preview: preview(output.slice(output.lastIndexOf("\n") + 1)) || NO_OUTPUT,
     };
   });
@@ -103,8 +105,10 @@ export async function showInspector(
     return ctx.ui.notify([title, command, marker, output].filter(Boolean).join("\n"), "info");
   }
 
-  await ctx.ui.custom<void>(
-    (tui, theme, keys, done) => {
+  await showPanel(
+    ctx,
+    // The picker and a directly opened tail share one live detail view.
+    (tui, theme, keys, close) => {
       const direct = !!directJob;
       let selectedId = items[0]?.id;
       const selectedIndex = () => items.findIndex(({ id }) => id === selectedId);
@@ -115,37 +119,26 @@ export async function showInspector(
       const cancelKey = cancel ?? "escape";
       const closeHint = `${cancelKey} close`;
       let detail = directJob && openDetail(directJob);
-      let closed = false;
-      // Pi can dispose an overlay on session replacement without a keypress.
-      function close() {
-        if (closed) return;
-        closed = true;
-        session.events.off("shutdown", close);
-        detail?.dispose();
-        detail = undefined;
-        items = [];
-        done();
-      }
       session.events.on("shutdown", close);
 
-      function renderList(height: number) {
-        if (!items.length) return [EMPTY, theme.fg("dim", closeHint)];
+      function renderList(width: number, height: number) {
+        const title = "Background";
+        if (!items.length) return { title, lines: [EMPTY], hints: [closeHint] };
         const index = selectedIndex();
-        const lines = [theme.fg("accent", `Background jobs · ${items.length} running`)];
+        const lines = [];
         if (index < 0) lines.push(theme.fg("warning", `${selectedId} no longer running.`));
-        const count = Math.max(1, Math.floor((height - lines.length - 1) / 2));
+        const count = Math.max(1, Math.floor((height - lines.length) / 2));
         const start = Math.max(0, Math.min(index - Math.floor(count / 2), items.length - count));
         for (const item of items.slice(start, start + count)) {
           lines.push(
-            item.id === selectedId ? theme.fg("accent", `> ${item.label}`) : `  ${item.label}`,
-            theme.fg("muted", `    ${item.preview}`),
+            panelItem(theme, width, item.id === selectedId, item.command, item.elapsed),
+            theme.fg("muted", `  ${item.id} · ${item.preview}`),
           );
         }
-        const hints = [];
-        if (up && down) hints.push(`${up}/${down} select`);
+        const hints = [closeHint];
         if (confirm && index >= 0) hints.push(`${confirm} view`);
-        hints.push(closeHint);
-        return [...lines, theme.fg("dim", hints.join(" · "))];
+        if (up && down) hints.push(`${up}/${down} select`);
+        return { title, status: `${items.length} running`, lines, hints };
       }
 
       function openDetail(job: JobRecord) {
@@ -203,20 +196,18 @@ export async function showInspector(
             const { rows, end } = frame;
             const elapsed = job.result?.durationMs ?? Date.now() - job.startedAtMs;
             const status = `${jobStatus(job)} · ${formatDuration(elapsed)}`;
-            const summary = `${job.id} · ${status}`;
-            const title = [`Background · ${summary}`, summary].find(
-              (text) => visibleWidth(text) <= width,
-            );
-            const header = [theme.fg("accent", title ?? status)];
-            if (height >= (job.tail.truncated ? 5 : 4)) header.push(theme.fg("muted", command));
+            const full = `Background · ${job.id}`;
+            const title = visibleWidth(full) + visibleWidth(status) + 9 <= width ? full : job.id;
+            const header = [];
+            if (height >= (job.tail.truncated ? 3 : 2)) header.push(theme.fg("muted", command));
             const gap = paused && paused.offset < (rows[0]?.offset ?? 0);
-            if (job.tail.truncated && height >= 4) {
+            if (job.tail.truncated && height >= 2) {
               header.push(
                 theme.fg("warning", gap ? "Paused output discarded" : "Earlier output discarded"),
               );
             }
 
-            page = Math.max(1, height - header.length - 1);
+            page = height - header.length;
             // Keep the anchor at the top even if a taller terminal now fits more rows.
             const anchor = paused?.offset;
             top = Math.max(
@@ -229,19 +220,27 @@ export async function showInspector(
               .slice(top, top + page)
               .map(({ line }) => line.replaceAll("\t", "   "));
             if (rows.length === 1 && !lines[0]) lines[0] = job.result ? "No output." : NO_OUTPUT;
-            const hints = [paused ? "Paused" : job.result ? "End of output" : "Following output"];
-            if (gap && height < 4) hints.push("gap");
-            if (paused && paused.end < end) hints.push("new output");
+            const state = paused
+              ? paused.end < end
+                ? "Paused · new output"
+                : "Paused"
+              : job.result
+                ? "End of output"
+                : "Following output";
+            const hints = [gap && height < 2 ? "Paused · gap" : state];
             if (paused) hints.push("end resume");
             hints.push(direct ? closeHint : `${cancelKey} back`);
             if (up && down && rows.length > page) hints.push(`${up}/${down} scroll`);
-            return [...header, ...lines, theme.fg("dim", hints.join(" · "))];
+            return { title, status, lines: [...header, ...lines], hints };
           },
         };
       }
 
       return {
-        dispose: close,
+        dispose() {
+          session.events.off("shutdown", close);
+          detail?.dispose();
+        },
         invalidate() {},
         handleInput(data) {
           if (keys.matches(data, "tui.select.cancel") || (!cancel && matchesKey(data, "escape"))) {
@@ -268,15 +267,9 @@ export async function showInspector(
           tui.requestRender();
         },
         render(width) {
-          const { rows } = tui.terminal;
-          const height = rows > 6 ? rows - 2 : rows;
-          const lines = detail ? detail.render(width, height) : renderList(height);
-          return lines
-            .slice(0, height)
-            .map((line) => theme.bg("customMessageBg", truncateToWidth(line, width, "…", true)));
+          return renderPanel(theme, width, tui.terminal.rows, detail?.render ?? renderList);
         },
       };
     },
-    { overlay: true, overlayOptions: { width: "90%" } },
   );
 }

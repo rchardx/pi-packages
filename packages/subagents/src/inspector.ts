@@ -1,41 +1,41 @@
 import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
-import { matchesKey, ScrollView, truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { matchesKey, ScrollView, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { panelItem, renderPanel, showPanel } from "@rchardx/pi-ui/panel";
 import { formatActivity } from "./activity.ts";
 import { statusPhrase } from "./notify.ts";
 import { activitySummary, formatDuration } from "./protocol.ts";
 import type { Task, Tasks } from "./tasks.ts";
 
+function statusOf(task: Task) {
+  if (task.result) return statusPhrase(task.result.status);
+  return task.cancelRequested ? "stopping" : undefined;
+}
+
 function describe(task: Task) {
   const progress = task.execution?.progress;
   const { requests = 0, tokens = 0 } = task.result ?? progress ?? {};
-  const status = task.result
-    ? statusPhrase(task.result.status)
-    : task.cancelRequested
-      ? "stopping"
-      : undefined;
   return {
-    label: `${task.id.slice(0, 8)}${task.role ? ` (${activitySummary(task.role)})` : ""}`,
+    label: task.role
+      ? `${activitySummary(task.role)} · ${task.id.slice(0, 8)}`
+      : task.id.slice(0, 8),
     elapsed: formatDuration(Date.now() - task.startedAt),
     usage: `${requests} request${requests === 1 ? "" : "s"} · ${tokens} tokens`,
     task: activitySummary(task.task),
     activity: progress?.activity,
-    status,
+    status: statusOf(task),
   };
 }
 
 function detailLines(task: Task, theme: Theme) {
   const info = describe(task);
   const lines = [
-    theme.fg("accent", `Subagent · ${info.label} · ${info.status ?? `running · ${info.elapsed}`}`),
-    task.id,
-    info.usage,
-    "",
-    theme.fg("accent", "Task"),
-    `  ${info.task}`,
+    task.role ? `${activitySummary(task.role)} · ${task.id}` : task.id,
+    theme.fg("muted", info.usage),
+    `${theme.fg("accent", "Task")}  ${info.task}`,
   ];
   if (info.status) return lines;
 
-  lines.push("", theme.fg("accent", "Recent activity"));
+  lines.push(theme.fg("accent", "Recent activity"));
   const entries = info.activity?.entries ?? [];
   if (!entries.length) lines.push("  Processing…");
   for (const { state, summary } of entries) {
@@ -46,8 +46,10 @@ function detailLines(task: Task, theme: Theme) {
 }
 
 export async function inspectSubagents(ctx: ExtensionContext, tasks: Tasks, first: Task) {
-  await ctx.ui.custom<void>(
-    (tui, theme, keys, done) => {
+  await showPanel(
+    ctx,
+    // Keep the selected task across list updates and detail navigation.
+    (tui, theme, keys, close) => {
       const cancel = keys.getKeys("tui.select.cancel")[0];
       const confirm = keys.getKeys("tui.select.confirm")[0];
       const up = keys.getKeys("tui.select.up")[0];
@@ -63,18 +65,10 @@ export async function inspectSubagents(ctx: ExtensionContext, tasks: Tasks, firs
         },
         { scrollbar: "hidden" },
       );
-      let closed = false;
       const unwatch = tasks.watch((event) => {
         if (event === "shutdown") close();
         else tui.requestRender();
       });
-
-      function close() {
-        if (closed) return;
-        closed = true;
-        unwatch();
-        done();
-      }
 
       // Keep only the selected record if it exits, so Enter cannot target its successor.
       function list() {
@@ -85,8 +79,46 @@ export async function inspectSubagents(ctx: ExtensionContext, tasks: Tasks, firs
         return { rows, running, index: Math.max(0, index) };
       }
 
+      function renderDetail(width: number, height: number) {
+        const body = view.render(width);
+        view.updateLayout(body.length, height, () => tui.requestRender());
+        const end = Math.min(body.length, view.scrollTop + height);
+        const hints = [`${cancel ?? "escape"} back`];
+        if (body.length > height) {
+          if (arrows) hints.push(`${arrows} scroll`);
+          hints.push(`${view.scrollTop + 1}–${end}/${body.length}`);
+        }
+        return {
+          title: `Subagent · ${selected.id.slice(0, 8)}`,
+          status:
+            statusOf(selected) ?? `running · ${formatDuration(Date.now() - selected.startedAt)}`,
+          lines: body.slice(view.scrollTop, end),
+          hints,
+        };
+      }
+
+      function renderList(width: number, height: number) {
+        const { rows, index, running } = list();
+        const size = Math.max(1, Math.floor(height / 3));
+        const start = Math.max(0, Math.min(index - Math.floor(size / 2), rows.length - size));
+        const lines = [];
+        for (const task of rows.slice(start, start + size)) {
+          const info = describe(task);
+          const metadata = info.status ? info.usage : `${info.usage} · ${info.elapsed}`;
+          lines.push(
+            panelItem(theme, width, task.id === selected.id, info.label, metadata),
+            `  ${info.task}`,
+            theme.fg("muted", `  ${info.status ?? formatActivity(info.activity)}`),
+          );
+        }
+        const hints = [`${cancel ?? "escape"} close`];
+        if (confirm) hints.push(`${confirm} view`);
+        if (arrows) hints.push(`${arrows} select`);
+        return { title: "Subagents", status: `${running} running`, lines, hints };
+      }
+
       return {
-        dispose: close,
+        dispose: unwatch,
         invalidate: () => view.invalidate(),
         handleInput(data) {
           const previous = keys.matches(data, "tui.select.up");
@@ -112,44 +144,9 @@ export async function inspectSubagents(ctx: ExtensionContext, tasks: Tasks, firs
           tui.requestRender();
         },
         render(width) {
-          const height = tui.terminal.rows > 6 ? tui.terminal.rows - 2 : tui.terminal.rows;
-          const hints = [`${cancel ?? "escape"} ${detail ? "back" : "close"}`];
-          const lines: string[] = [];
-          if (detail) {
-            const body = view.render(width);
-            view.updateLayout(body.length, Math.max(1, height - 1), () => tui.requestRender());
-            const end = Math.min(body.length, view.scrollTop + view.viewportHeight);
-            lines.push(...body.slice(view.scrollTop, end));
-            if (body.length > view.viewportHeight) {
-              if (arrows) hints.push(`${arrows} scroll`);
-              hints.push(`${view.scrollTop + 1}–${end}/${body.length}`);
-            }
-          } else {
-            const { rows, index, running } = list();
-            const size = Math.max(1, Math.floor((height - 2) / 3));
-            const start = Math.max(0, Math.min(index - Math.floor(size / 2), rows.length - size));
-            lines.push(theme.fg("accent", `Subagents · ${running} running`));
-            for (const task of rows.slice(start, start + size)) {
-              const info = describe(task);
-              const label = [info.label, info.status ? "" : info.elapsed, info.usage]
-                .filter(Boolean)
-                .join("  ");
-              lines.push(
-                task.id === selected.id ? theme.fg("accent", `> ${label}`) : `  ${label}`,
-                `  ${info.task}`,
-                theme.fg("muted", `  ${info.status ?? formatActivity(info.activity)}`),
-              );
-            }
-            if (arrows) hints.push(`${arrows} select`);
-            if (confirm) hints.push(`${confirm} view`);
-          }
-          lines.push(theme.fg("dim", hints.join(" · ")));
-          return lines
-            .slice(0, height)
-            .map((line) => theme.bg("customMessageBg", truncateToWidth(line, width, "…", true)));
+          return renderPanel(theme, width, tui.terminal.rows, detail ? renderDetail : renderList);
         },
       };
     },
-    { overlay: true, overlayOptions: { width: "90%" } },
   );
 }

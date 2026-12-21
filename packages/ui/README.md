@@ -55,6 +55,22 @@ for messages, `!` for warnings and `-` with a cancelled or skipped summary.
 The label and path are plain text. Sanitize untrusted values with `sanitizeToolText`
 before styling other fields or building unpadded expanded components.
 
+### Inspector panels
+
+The `/background`, `/subagents` and `/context` inspectors open above the
+editor. They span the terminal width without covering the conversation or
+replacing the draft. The panel takes at most 40% of the rows (minimum one).
+The title and shortcuts sit in horizontal rules when space allows. A `›`
+marks the selection without a background highlight.
+
+The panel owns navigation until closed. A blocking question temporarily
+takes its place; the panel resumes when focus returns to the editor.
+Closing the panel returns keyboard input to the unchanged draft.
+
+The `@rchardx/pi-ui/panel` subpath provides `showPanel` for mounting and
+focus, `renderPanel` for layout and `panelItem` for selectable rows.
+Callers own selection, scrolling and updates.
+
 ### Two-line inline statusline footer
 
 Pi's built-in footer renders extension statuses from `ctx.ui.setStatus()` on a

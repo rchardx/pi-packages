@@ -8,8 +8,9 @@ import {
   type ExtensionContext,
   type SessionProjection,
 } from "@earendil-works/pi-coding-agent";
-import { matchesKey, ScrollView, Text, truncateToWidth } from "@earendil-works/pi-tui";
+import { matchesKey, ScrollView, Text } from "@earendil-works/pi-tui";
 import { formatTokens } from "./footer.ts";
+import { renderPanel, showPanel } from "./panel.ts";
 
 /** Estimate retained content, not the sum of billed tokens or historical prompt patches. */
 export function estimateComposition(messages: SessionProjection["messages"]) {
@@ -134,14 +135,16 @@ export async function inspectContext(ctx: ExtensionContext, autoCompact: boolean
     .filter((entry) => entry.type === "compaction").length;
   const { totals, largest } = estimateComposition(sessionManager.buildSessionProjection().messages);
 
-  await ctx.ui.custom<void>(
-    (tui, theme, keys, done) => {
+  await showPanel(
+    ctx,
+    // Freeze the snapshot on open; resizing only reflows the existing text.
+    (tui, theme, keys, close) => {
       const row = (label: string, value: string) => `${label.padEnd(16)}${value}`;
       const lines = [
         theme.fg(
           "accent",
           row(
-            "Context",
+            "Window",
             `${estimate(usage?.tokens)} / ${size ? formatTokens(size) : "?"} · ${percent}`,
           ),
         ),
@@ -163,15 +166,7 @@ export async function inspectContext(ctx: ExtensionContext, autoCompact: boolean
       lines.push(theme.fg("muted", "Local estimates, not window totals or billed tokens."));
       const view = new ScrollView(new Text(lines.join("\n"), 0, 0), { scrollbar: "hidden" });
       const cancel = keys.getKeys("tui.select.cancel")[0];
-      let closed = false;
-      function close() {
-        if (closed) return;
-        closed = true;
-        done();
-      }
-
       return {
-        dispose: close,
         invalidate: () => view.invalidate(),
         handleInput(data) {
           if (keys.matches(data, "tui.select.cancel") || (!cancel && matchesKey(data, "escape")))
@@ -184,22 +179,20 @@ export async function inspectContext(ctx: ExtensionContext, autoCompact: boolean
           else if (matchesKey(data, "end")) view.scrollToEnd();
         },
         render(width) {
-          const body = view.render(width);
-          view.updateLayout(body.length, Math.max(1, tui.terminal.rows - 3), () =>
-            tui.requestRender(),
-          );
-          const end = Math.min(body.length, view.scrollTop + view.viewportHeight);
-          const range =
-            body.length > view.viewportHeight
-              ? ` · ${view.scrollTop + 1}–${end}/${body.length}`
-              : "";
-          const hint = theme.fg("dim", `${cancel ?? "escape"} close${range}`);
-          return [...body.slice(view.scrollTop, end), hint]
-            .slice(0, tui.terminal.rows)
-            .map((line) => theme.bg("customMessageBg", truncateToWidth(line, width, "…", true)));
+          return renderPanel(theme, width, tui.terminal.rows, (inner, height) => {
+            const body = view.render(inner);
+            view.updateLayout(body.length, height, () => tui.requestRender());
+            const end = Math.min(body.length, view.scrollTop + height);
+            const hints = [`${cancel ?? "escape"} close`];
+            if (body.length > height) hints.push(`${view.scrollTop + 1}–${end}/${body.length}`);
+            return {
+              title: "Context",
+              lines: body.slice(view.scrollTop, end),
+              hints,
+            };
+          });
         },
       };
     },
-    { overlay: true, overlayOptions: { width: 56 } },
   );
 }
