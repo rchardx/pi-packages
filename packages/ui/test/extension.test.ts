@@ -9,7 +9,6 @@ import {
   createAgentSessionFromServices,
   createAgentSessionRuntime,
   createAgentSessionServices,
-  type ExtensionContext,
   InteractiveMode,
   initTheme,
   ModelRuntime,
@@ -24,6 +23,7 @@ const ENV_KEYS = ["HOME", "USERPROFILE", "PI_OFFLINE", "PI_CODING_AGENT_DIR"] as
 function createCaptureTerminal(initialColumns = 140) {
   let columns = initialColumns;
   const chunks: string[] = [];
+  const titles: string[] = [];
   const noop = () => {};
   const terminal: Terminal = {
     start: noop,
@@ -41,12 +41,13 @@ function createCaptureTerminal(initialColumns = 140) {
     clearLine: noop,
     clearFromCursor: noop,
     clearScreen: noop,
-    setTitle: noop,
+    setTitle: (title) => void titles.push(title),
     setProgress: noop,
     setProgramStatus: noop,
   };
   return {
     terminal,
+    titles,
     setColumns: (next: number) => {
       columns = next;
     },
@@ -63,7 +64,7 @@ function createCaptureTerminal(initialColumns = 140) {
   };
 }
 
-test("ui keeps thinking labels and footer TUI-only, folds tool rows, and reuses statusline stats", async (t: TestContext) => {
+async function createUiRuntime(t: TestContext) {
   const root = await mkdtemp(join(tmpdir(), "pi-ui-"));
   const cwd = join(root, "projects", "pi-packages");
   await mkdir(cwd, { recursive: true });
@@ -129,7 +130,6 @@ test("ui keeps thinking labels and footer TUI-only, folds tool rows, and reuses 
     timestamp: 3,
   });
 
-  let capturedCtx: ExtensionContext | undefined;
   const runtime = await createAgentSessionRuntime(
     async ({ cwd: targetCwd, agentDir, sessionManager, sessionStartEvent }) => {
       const settingsManager = SettingsManager.create(targetCwd, agentDir);
@@ -150,13 +150,6 @@ test("ui keeps thinking labels and footer TUI-only, folds tool rows, and reuses 
           noPromptTemplates: true,
           noThemes: true,
           noContextFiles: true,
-          extensionFactories: [
-            (pi) => {
-              pi.on("session_start", (_event, ctx) => {
-                capturedCtx = ctx;
-              });
-            },
-          ],
         },
       });
       const created = await createAgentSessionFromServices({
@@ -173,20 +166,106 @@ test("ui keeps thinking labels and footer TUI-only, folds tool rows, and reuses 
   assert.deepEqual(runtime.diagnostics, []);
   assert.deepEqual(runtime.services.resourceLoader.getExtensions().errors, []);
 
+  return runtime;
+}
+
+test("title, thinking label and footer stay TUI-only even with an available UI", async (t) => {
+  const { session } = await createUiRuntime(t);
   const onError = t.mock.fn();
-  await runtime.session.bindExtensions({ mode: "print", onError });
-  assert.ok(capturedCtx);
+  const setTitle = t.mock.fn();
   const setFooter = t.mock.fn();
   const setHiddenThinkingLabel = t.mock.fn();
-  const uiContext = { ...capturedCtx.ui, setFooter, setHiddenThinkingLabel };
+  const uiContext = {
+    ...session.extensionRunner.getUIContext(),
+    setTitle,
+    setFooter,
+    setHiddenThinkingLabel,
+  };
   for (const mode of ["rpc", "print", "json"] as const) {
-    await runtime.session.bindExtensions({ mode, uiContext, onError });
+    await session.bindExtensions({ mode, uiContext, onError });
+    await session.extensionRunner.emit({ type: "agent_start" });
+    await session.extensionRunner.emit({ type: "agent_settled", aborted: true });
     assert.deepEqual(onError.mock.calls, []);
-    assert.equal(capturedCtx.hasUI, true);
+    assert.equal(setTitle.mock.callCount(), 0, `No title in ${mode} mode`);
     assert.equal(setFooter.mock.callCount(), 0, `No footer in ${mode} mode`);
     assert.equal(setHiddenThinkingLabel.mock.callCount(), 0, `No label override in ${mode} mode`);
   }
+});
 
+test("title follows the main run across retries, continuations and session replacement", async (t) => {
+  const runtime = await createUiRuntime(t);
+  initTheme("dark");
+  const { terminal, titles } = createCaptureTerminal();
+  const mode = new InteractiveMode(runtime, { terminal, tuiMode: "regular", verbose: false });
+  await mode.init();
+  t.after(() => mode.stop());
+  assert.ok(titles.at(-1)?.includes("pi-packages"));
+
+  const runner = runtime.session.extensionRunner;
+  const boundary = (outcome: "completed" | "error") =>
+    runner.emitBoundary({ type: "agent_before_settle", outcome }, () => ({
+      contextEntries: [],
+      contextMessages: [],
+      llmMessages: [],
+      pendingMessages: [],
+      canContinue: true,
+    }));
+  const start = () => runner.emit({ type: "agent_start" });
+  const settle = (aborted = false) => runner.emit({ type: "agent_settled", aborted });
+
+  runtime.session.setSessionName("UI\t\u001b[31m一致\u001b[0m\u009d0;payload\u009c\u202e e\u0301");
+  const label = "pi-packages · UI 一致 e\u0301";
+  assert.equal(titles.at(-1), label);
+  titles.length = 0;
+  await start();
+  await runner.emit({
+    type: "tool_execution_end",
+    toolCallId: "failure",
+    toolName: "edit",
+    result: {},
+    isError: true,
+  });
+  await runner.emit({ type: "agent_end", messages: [] });
+  await start();
+  await boundary("error");
+  await start();
+  await boundary("completed");
+  assert.deepEqual(titles, [`… ${label}`]);
+  await settle();
+  assert.equal(titles.at(-1), `✓ ${label}`);
+
+  await start();
+  runtime.session.setSessionName("Next");
+  assert.equal(titles.at(-1), "… pi-packages · Next");
+  await boundary("error");
+  await settle();
+  assert.equal(titles.at(-1), "! pi-packages · Next");
+  await start();
+  await boundary("completed");
+  await settle(true);
+  assert.equal(titles.at(-1), "pi-packages · Next");
+
+  await runtime.newSession();
+  assert.ok(!titles.at(-1)?.includes("Next"));
+  const replacement = runtime.session.extensionRunner;
+  await replacement.emit({ type: "agent_start" });
+  assert.equal(titles.at(-1), "… pi-packages");
+  // Use the TUI reload path so the old footer is detached before its context expires.
+  await replacement.createCommandContext().reload();
+  const current = runtime.session.extensionRunner;
+  assert.notEqual(current, replacement);
+  titles.length = 0;
+  // Rebinding the same runner must replace, not accumulate, subscriptions.
+  await runtime.session.bindExtensions({ mode: "tui" });
+  await current.emit({ type: "agent_start" });
+  await current.emit({ type: "agent_settled", aborted: true });
+  await current.emit({ type: "session_shutdown", reason: "quit" });
+  await current.emit({ type: "agent_start" });
+  assert.deepEqual(titles, ["… pi-packages", "pi-packages"]);
+});
+
+test("ui folds tool rows, hides thinking and reuses statusline stats", async (t) => {
+  const runtime = await createUiRuntime(t);
   const getEntriesSpy = t.mock.method(runtime.session.sessionManager, "getEntries");
   const getSessionNameSpy = t.mock.method(runtime.session.sessionManager, "getSessionName");
 
@@ -213,7 +292,7 @@ test("ui keeps thinking labels and footer TUI-only, folds tool rows, and reuses 
   assert.equal(initialRendered.includes("const port = 8080;"), false);
   assert.equal(initialRendered.includes("to expand"), false);
 
-  assert.ok(capturedCtx);
+  const capturedCtx = runtime.session.extensionRunner.createContext();
   // Toggling setToolsExpanded(true) reveals the full diff, and false collapses it again.
   clear();
   capturedCtx.ui.setToolsExpanded(true);

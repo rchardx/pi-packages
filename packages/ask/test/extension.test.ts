@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
@@ -17,6 +17,7 @@ import {
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 import type { ProgramStatus, Terminal } from "@earendil-works/pi-tui";
+import ui from "@rchardx/pi-ui";
 import type { AskInput } from "../src/schema.ts";
 
 const askPackagePath = fileURLToPath(new URL("../", import.meta.url));
@@ -67,6 +68,7 @@ async function createAskRuntime(
         resourceLoaderOptions: {
           additionalExtensionPaths: [askPackagePath],
           extensionFactories: [
+            ui,
             (pi) => {
               pi.on("session_start", (_event, ctx) => {
                 boundCtx = ctx;
@@ -132,12 +134,13 @@ const sampleQuestion = {
 };
 
 for (const tuiMode of ["regular", "fullscreen"] as const) {
-  test(`ask dispatches the ${tuiMode} form with blocked question status`, async (t) => {
+  test(`only the ${tuiMode} ask form signals a waiting title and blocked question status`, async (t) => {
     initTheme("dark");
     const tui = await createAskRuntime(t, { bind: false });
 
     let sendInput: ((data: string) => void) | undefined;
     const programStatuses: Array<ProgramStatus | undefined> = [];
+    const titles: string[] = [];
     const terminal: Terminal = {
       columns: 100,
       rows: 30,
@@ -153,7 +156,9 @@ for (const tuiMode of ["regular", "fullscreen"] as const) {
       clearLine() {},
       clearFromCursor() {},
       clearScreen() {},
-      setTitle() {},
+      setTitle(title) {
+        titles.push(title);
+      },
       setProgress() {},
       setProgramStatus(status) {
         programStatuses.push(status);
@@ -169,21 +174,55 @@ for (const tuiMode of ["regular", "fullscreen"] as const) {
     assert.equal(registered?.executionMode, "sequential");
     assert.equal(registered?.exposure, "model-only");
 
+    const project = basename(tui.runtime.cwd);
+    const runner = tui.session.extensionRunner;
+    titles.length = 0;
+    await runner.emit({ type: "agent_start" });
+    await runner.getUIContext().custom<void>((_tui, _theme, _keys, done) => {
+      done();
+      return { render: () => [], invalidate() {} };
+    });
+    assert.deepEqual(titles, [`… ${project}`]);
+
     const pendingAsk = tui.executeAsk("call-tui", { questions: [sampleQuestion] });
     await new Promise((resolve) => setImmediate(resolve));
     assert.ok(programStatuses.some((s) => s?.kind === "question" && s.message === "Which auth?"));
+    assert.equal(titles.at(-1), `? ${project}`);
     assert.ok(sendInput);
     sendInput("\r");
     assert.deepEqual((await pendingAsk).content, [
       { type: "text", text: "Answer (auth): Device code" },
     ]);
 
+    assert.equal(titles.at(-1), `… ${project}`);
+    const cancel = tui.executeAsk("call-cancel", { questions: [sampleQuestion] });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(titles.at(-1), `? ${project}`);
+    sendInput("\u001b");
+    await cancel;
+    assert.equal(titles.at(-1), `… ${project}`);
+
+    const controller = new AbortController();
+    const interrupted = tui.executeAsk(
+      "call-aborted",
+      { questions: [sampleQuestion] },
+      controller.signal,
+    );
+    await new Promise((resolve) => setImmediate(resolve));
+    tui.session.setSessionName("Renamed");
+    assert.equal(titles.at(-1), `? ${project} · Renamed`);
+    controller.abort(new Error("interrupted"));
+    await assert.rejects(interrupted, /interrupted/u);
+    assert.equal(titles.at(-1), `… ${project} · Renamed`);
+
+    titles.length = 0;
     const preAborted = new AbortController();
     preAborted.abort(new Error("pre-cancelled"));
     await assert.rejects(
       tui.executeAsk("call-preaborted", { questions: [sampleQuestion] }, preAborted.signal),
       /pre-cancelled/u,
     );
+    assert.deepEqual(titles, []);
   });
 }
 

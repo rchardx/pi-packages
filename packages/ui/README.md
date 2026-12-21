@@ -86,6 +86,13 @@ mode to toggle it individually.
 
 ## Behavior notes
 
+- **Terminal title.** Pi sets its native idle title after binding the root TUI
+  on startup and session switches, and restores it on reload. On a rename or
+  activity change, this package shows the project basename and optional session
+  name, prefixed with `…` while running, `?` while the `ask` form is open, `✓`
+  after completion, or `!` after a final error. Idle and cancelled runs have no
+  prefix. Completion refers to the main run, not detached work. Passive panels
+  do not change the title. Pi's OSC 7501 program status remains independent.
 - **Hidden thinking.** When thinking is hidden, the TUI omits the `Thinking...`
   placeholder and its spacing. Use `Ctrl+T` (or your `app.thinking.toggle`
   binding) to show thinking again; there is no hidden row to click. This does
