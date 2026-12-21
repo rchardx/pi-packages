@@ -861,6 +861,18 @@ describe("compact tool rows", () => {
     verboseGrep.updateResult({ content: [text("match\n")], isError: false, durationMs: 200 });
     assert.match(compact(verboseGrep, 80), /· 1 line · 0\.2s$/u);
 
+    const grep = card("grep", {
+      pattern: "requestHandler",
+      path: "packages/client/authentication",
+    });
+    grep.updateResult({ content: [text("ENOENT: no such file or directory")], isError: true });
+    for (const [width, name] of [
+      [59, "…thentication"],
+      [60, "authentication"],
+    ] as const) {
+      assert.equal(compact(grep, width), `✗ grep /requestHandler/ in ${name} · Error: ENOENT: …`);
+    }
+
     // Leading wide CJK graphemes never drop trailing outcome/error summaries at odd column boundaries.
     const wideError = card("read", { path: "大".repeat(80) }, undefined, 1);
     wideError.updateResult({
@@ -871,7 +883,7 @@ describe("compact tool rows", () => {
     for (let width = 52; width <= 64; width++) {
       assert.match(
         compact(wideError, width),
-        /^ ✗ read …大+ · Error: query failed$/u,
+        /^ ✗ read …大+ · Error: query fai?…$/u,
         `width=${width}`,
       );
     }
@@ -1042,20 +1054,6 @@ describe("compact tool rows", () => {
       if (width >= visibleWidth(full) + 16 + 1) assert.ok(row.startsWith(full), row);
     }
     assert.match(compact(read, 120), /no such file or directory · 0\.2s · ctrl\+g to expand$/u);
-
-    const longName = card("read", {
-      path: "packages/subagents/src/authentication-controller.ts",
-      offset: 12,
-      limit: 21,
-    });
-    longName.updateResult({
-      content: [text("ENOENT: no such file or directory")],
-      isError: true,
-      durationMs: 200,
-    });
-    for (const width of [45, 46]) {
-      assert.match(compact(longName, width), /^✗ read ….*troller\.ts · Error: ENOENT: no/u);
-    }
 
     // Preserve the path and short diagnostic before adding optional metadata.
     const longDiagnostic = card(

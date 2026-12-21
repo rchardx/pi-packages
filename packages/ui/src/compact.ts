@@ -206,15 +206,13 @@ function compactLine(
   const targetWidth = visibleWidth(target);
   const suffixWidth = visibleWidth(suffix);
   const summaryWidth = visibleWidth(summary);
-  const filenameWidth = location ? pathStart + location.basenameWidth : 0;
   // Label-only calls (notably server/tool names) need the label itself to identify the action.
   const targetFloor = Math.min(targetWidth, call?.target || path ? 10 : 14);
   return (width) => {
     const available = width - visibleWidth(prefix) - (summary ? visibleWidth(sep) : 0);
     const diagnostic = Math.min(summaryWidth, 16);
     const pathBudget = available - diagnostic;
-    const pathFloor =
-      location && pathBudget >= filenameWidth ? visibleWidth(fitTarget(pathBudget)) : 0;
+    const pathFloor = location && pathBudget > pathStart ? visibleWidth(fitTarget(pathBudget)) : 0;
     // Only spend space left by the fitted path, range and diagnostic on metadata.
     const primaryWidth = location ? pathFloor + diagnostic : targetWidth + summaryWidth;
     // Keep room for a recognizable target and diagnostic before secondary badges and time.
