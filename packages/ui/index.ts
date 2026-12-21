@@ -1,4 +1,5 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { inspectContext } from "./src/context.ts";
 import { createStatuslineFooter } from "./src/footer.ts";
 import { trackSessionTitle } from "./src/title.ts";
 import { resolveCompactToolRenderer } from "./src/tools.ts";
@@ -8,6 +9,13 @@ export { withAskForm } from "./src/title.ts";
 
 export default function ui(pi: ExtensionAPI) {
   pi.registerToolRenderer(resolveCompactToolRenderer);
+  pi.registerCommand("context", {
+    description: "Inspect context window usage and estimated composition",
+    async handler(_args, ctx) {
+      if (ctx.mode === "tui")
+        await inspectContext(ctx, pi.getSettings().compaction?.enabled !== false);
+    },
+  });
 
   let treeVersion = 0;
   pi.on("session_tree", () => {
