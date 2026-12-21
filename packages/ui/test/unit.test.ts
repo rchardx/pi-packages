@@ -885,6 +885,12 @@ describe("compact tool rows", () => {
       );
     }
 
+    const search = card("mcp__github__search_issues", {}, undefined, 1);
+    search.updateResult({ content: [text("Permission denied")], isError: true });
+    for (const width of [47, 48, 49, 50, 51]) {
+      assert.match(compact(search, width), /^ ✗ github\/search.* · Error: Permission denied$/u);
+    }
+
     // Long MCP server/tool labels clip inside the call budget so diagnostics, duration, and hints survive.
     const verboseMcp = card(
       "mcp__github_enterprise__list_pull_request_review_comments",

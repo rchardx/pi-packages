@@ -177,18 +177,19 @@ function compactLine(
   const targetWidth = visibleWidth(target);
   const suffixWidth = visibleWidth(suffix);
   const summaryWidth = visibleWidth(summary);
+  const primaryWidth = targetWidth + summaryWidth;
+  // Label-only calls (notably server/tool names) need the label itself to identify the action.
+  const targetFloor = Math.min(targetWidth, call?.target ? 10 : 14);
   return (width) => {
     const available = width - visibleWidth(prefix) - (summary ? visibleWidth(sep) : 0);
     // Keep room for a recognizable target and diagnostic before secondary badges and time.
-    const primaryWidth = targetWidth + summaryWidth;
     let tail = "";
     for (const part of meta) {
       const candidate = sep + part + tail;
       const hint = outcome.status === "error" && !tail;
-      const minimum =
-        primaryWidth <= available
-          ? primaryWidth
-          : Math.min(targetWidth, hint ? 10 : 14) + Math.min(summaryWidth, hint ? 12 : 16);
+      const targetMin = hint ? targetFloor : Math.min(targetWidth, 14);
+      const summaryMin = Math.min(summaryWidth, hint ? 12 : 16);
+      const minimum = primaryWidth <= available ? primaryWidth : targetMin + summaryMin;
       if (available - visibleWidth(candidate) < minimum) break;
       tail = candidate;
     }
@@ -196,6 +197,7 @@ function compactLine(
     if (middle < 6) return clip(prefix + target + suffix, width);
     if (!summary) return prefix + clipCall(middle) + tail;
     const callCols = Math.max(
+      tail ? targetFloor : 0,
       middle - summaryWidth,
       Math.min(targetWidth, Math.floor(middle * 0.4)),
     );
