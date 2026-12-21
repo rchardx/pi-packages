@@ -109,6 +109,16 @@ mode to toggle it individually.
   after completion, or `!` after a final error. Idle and cancelled runs have no
   prefix. Completion refers to the main run, not detached work. Passive panels
   do not change the title. Pi's OSC 7501 program status remains independent.
+- **Terminal notifications.** In the TUI, a successful main run lasting at
+  least 30 seconds sends `Ready for input`, a final error sends `Run failed`,
+  and an `ask` form still open after 5 seconds sends `Question waiting` once.
+  Retries, queued follow-ups and manual cancellation do not trigger separate
+  alerts. Notifications include only the sanitized project basename and that
+  fixed text. Direct Kitty sessions use OSC 99; Ghostty, WezTerm and iTerm2
+  use OSC 777. Unknown terminals and multiplexers are skipped. Pi does not
+  always forward window focus reports. Notifications are suppressed on known
+  focus, and Kitty is asked to show them only when unfocused. Otherwise,
+  display depends on your terminal's notification settings.
 - **Hidden thinking.** When thinking is hidden, the TUI omits the `Thinking...`
   placeholder and its spacing. Use `Ctrl+T` (or your `app.thinking.toggle`
   binding) to show thinking again; there is no hidden row to click. This does

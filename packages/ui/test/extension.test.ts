@@ -9,6 +9,7 @@ import {
   createAgentSessionFromServices,
   createAgentSessionRuntime,
   createAgentSessionServices,
+  createEventBus,
   InteractiveMode,
   initTheme,
   ModelRuntime,
@@ -16,6 +17,7 @@ import {
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 import type { Terminal } from "@earendil-works/pi-tui";
+import { notificationFormatter } from "../src/notifications.ts";
 
 const uiRoot = fileURLToPath(new URL("../", import.meta.url));
 const ENV_KEYS = ["HOME", "USERPROFILE", "PI_OFFLINE", "PI_CODING_AGENT_DIR"] as const;
@@ -24,9 +26,12 @@ function createCaptureTerminal(initialColumns = 140) {
   let columns = initialColumns;
   const chunks: string[] = [];
   const titles: string[] = [];
+  let input: (data: string) => void;
   const noop = () => {};
   const terminal: Terminal = {
-    start: noop,
+    start(onInput) {
+      input = onInput;
+    },
     stop: noop,
     async drainInput() {},
     write: (data) => void chunks.push(data),
@@ -48,6 +53,9 @@ function createCaptureTerminal(initialColumns = 140) {
   return {
     terminal,
     titles,
+    input: (data: string) => input(data),
+    notifications: () =>
+      chunks.filter((data) => data.startsWith("\u001b]777;") || data.startsWith("\u001b]99;")),
     setColumns: (next: number) => {
       columns = next;
     },
@@ -64,7 +72,20 @@ function createCaptureTerminal(initialColumns = 140) {
   };
 }
 
-async function createUiRuntime(t: TestContext) {
+function useRecordingTTY(t: TestContext) {
+  const env = process.env;
+  const tty = Object.getOwnPropertyDescriptor(process.stdout, "isTTY");
+  process.env = { ...env, TERM_PROGRAM: "WezTerm", TERM: "xterm-256color" };
+  for (const key of ["TMUX", "STY", "ZELLIJ", "WT_SESSION"]) delete process.env[key];
+  process.stdout.isTTY = true;
+  t.after(() => {
+    process.env = env;
+    if (tty) Object.defineProperty(process.stdout, "isTTY", tty);
+    else Reflect.deleteProperty(process.stdout, "isTTY");
+  });
+}
+
+async function createUiRuntime(t: TestContext, eventBus = createEventBus()) {
   const root = await mkdtemp(join(tmpdir(), "pi-ui-"));
   const cwd = join(root, "projects", "pi-packages");
   await mkdir(cwd, { recursive: true });
@@ -146,6 +167,7 @@ async function createUiRuntime(t: TestContext) {
         settingsManager,
         modelRuntime,
         resourceLoaderOptions: {
+          eventBus,
           noSkills: true,
           noPromptTemplates: true,
           noThemes: true,
@@ -170,15 +192,18 @@ async function createUiRuntime(t: TestContext) {
 }
 
 test("session UI stays TUI-only even with an available UI", async (t) => {
+  useRecordingTTY(t);
   const { session } = await createUiRuntime(t);
   const onError = t.mock.fn();
   const setTitle = t.mock.fn();
+  const onTerminalInput = t.mock.fn(() => () => {});
   const setWorkingMessage = t.mock.fn();
   const setFooter = t.mock.fn();
   const setHiddenThinkingLabel = t.mock.fn();
   const uiContext = {
     ...session.extensionRunner.getUIContext(),
     setTitle,
+    onTerminalInput,
     setWorkingMessage,
     setFooter,
     setHiddenThinkingLabel,
@@ -187,7 +212,12 @@ test("session UI stays TUI-only even with an available UI", async (t) => {
     await session.bindExtensions({ mode, uiContext, onError });
     await session.extensionRunner.emit({ type: "agent_start" });
     await session.extensionRunner.emit({ type: "turn_start", turnIndex: 0, timestamp: Date.now() });
-    await session.extensionRunner.emit({ type: "agent_settled", aborted: true });
+    await session.extensionRunner.emitBoundary(
+      { type: "agent_before_settle", outcome: "error" },
+      emptyBoundary,
+    );
+    await session.extensionRunner.emit({ type: "agent_settled", aborted: false });
+    assert.equal(onTerminalInput.mock.callCount(), 0, `No focus listener in ${mode} mode`);
     assert.deepEqual(onError.mock.calls, []);
     assert.equal(setTitle.mock.callCount(), 0, `No title in ${mode} mode`);
     assert.equal(setWorkingMessage.mock.callCount(), 0, `No phase in ${mode} mode`);
@@ -302,14 +332,50 @@ test("the working clock follows stream phases and tool batches, not individual e
   assert.deepEqual(labels, ["Working · 0s", undefined, "Working · 0s", undefined]);
 });
 
-test("title follows the main run across retries, continuations and session replacement", async (t) => {
+test("terminal notifications use known direct transports and defer to Kitty focus policy", () => {
+  const kitty = notificationFormatter("project", { KITTY_WINDOW_ID: "1" }, true);
+  assert.equal(
+    kitty?.("Ready for input"),
+    "\u001b]99;i=pi:d=0:o=unfocused;project\u001b\\\u001b]99;i=pi:p=body;Ready for input\u001b\\",
+  );
+  for (const TERM_PROGRAM of ["WezTerm", "ghostty", "iTerm.app"]) {
+    const format = notificationFormatter("a; b", { TERM_PROGRAM }, true);
+    assert.equal(format?.("Run failed"), "\u001b]777;notify;a b;Run failed\u0007");
+  }
+  const supported = { TERM_PROGRAM: "ghostty" };
+  assert.equal(notificationFormatter("p", supported, false), undefined);
+  for (const env of [
+    {},
+    { TERM: "xterm-256color" },
+    { TERM_PROGRAM: "vscode", KITTY_WINDOW_ID: "1" },
+    { ...supported, TERM: "dumb" },
+    { ...supported, TERM: "screen-256color" },
+    { ...supported, TERM: "tmux" },
+    { ...supported, TMUX: "1" },
+    { ...supported, STY: "1" },
+    { ...supported, ZELLIJ: "1" },
+    { ...supported, WT_SESSION: "1" },
+  ]) {
+    assert.equal(notificationFormatter("p", env, true), undefined);
+  }
+});
+
+test("title and notifications follow one main run across retries and continuations", async (t) => {
+  useRecordingTTY(t);
   const runtime = await createUiRuntime(t);
   initTheme("dark");
-  const { terminal, titles } = createCaptureTerminal();
+  const { terminal, titles, notifications } = createCaptureTerminal();
+  const status = t.mock.method(terminal, "setProgramStatus");
   const mode = new InteractiveMode(runtime, { terminal, tuiMode: "regular", verbose: false });
   await mode.init();
   t.after(() => mode.stop());
   assert.ok(titles.at(-1)?.includes("pi-packages"));
+  assert.ok(status.mock.callCount() > 0);
+  status.mock.resetCalls();
+  t.mock.timers.enable({ apis: ["Date"] });
+  t.mock.method(performance, "now", () => Date.now());
+  const ready = "\u001b]777;notify;pi-packages;Ready for input\u0007";
+  const failed = "\u001b]777;notify;pi-packages;Run failed\u0007";
 
   const runner = runtime.session.extensionRunner;
   const boundary = (outcome: "completed" | "error") =>
@@ -322,6 +388,7 @@ test("title follows the main run across retries, continuations and session repla
   assert.equal(titles.at(-1), label);
   titles.length = 0;
   await start();
+  t.mock.timers.tick(29_999);
   await runner.emit({
     type: "tool_execution_end",
     toolCallId: "failure",
@@ -333,10 +400,19 @@ test("title follows the main run across retries, continuations and session repla
   await start();
   await boundary("error");
   await start();
+  t.mock.timers.tick(1);
   await boundary("completed");
+  assert.deepEqual(notifications(), []);
   assert.deepEqual(titles, [`… ${label}`]);
   await settle();
   assert.equal(titles.at(-1), `✓ ${label}`);
+  assert.deepEqual(notifications(), [ready]);
+
+  await start();
+  t.mock.timers.tick(29_999);
+  await boundary("completed");
+  await settle();
+  assert.deepEqual(notifications(), [ready]);
 
   await start();
   runtime.session.setSessionName("Next");
@@ -344,10 +420,15 @@ test("title follows the main run across retries, continuations and session repla
   await boundary("error");
   await settle();
   assert.equal(titles.at(-1), "! pi-packages · Next");
+  assert.deepEqual(notifications(), [ready, failed]);
   await start();
-  await boundary("completed");
+  t.mock.timers.tick(30_000);
+  await boundary("error");
   await settle(true);
   assert.equal(titles.at(-1), "pi-packages · Next");
+  assert.deepEqual(notifications(), [ready, failed]);
+  assert.equal(status.mock.callCount(), 0);
+  t.mock.timers.reset();
 
   await runtime.newSession();
   assert.ok(!titles.at(-1)?.includes("Next"));
@@ -366,6 +447,61 @@ test("title follows the main run across retries, continuations and session repla
   await current.emit({ type: "session_shutdown", reason: "quit" });
   await current.emit({ type: "agent_start" });
   assert.deepEqual(titles, ["… pi-packages", "pi-packages"]);
+});
+
+test("ask reminders respect focus, form lifetime and session teardown", async (t) => {
+  useRecordingTTY(t);
+  const bus = createEventBus();
+  const runtime = await createUiRuntime(t, bus);
+  initTheme("dark");
+  const { terminal, input, notifications } = createCaptureTerminal();
+  const mode = new InteractiveMode(runtime, { terminal, tuiMode: "regular", verbose: false });
+  await mode.init();
+  t.after(() => mode.stop());
+  const { session } = runtime;
+  const runner = session.extensionRunner;
+  t.mock.method(session.sessionManager, "getCwd", () =>
+    join("private", "例;\u001b]52;c;payload\u0007\u202e子"),
+  );
+  await session.bindExtensions({ mode: "tui" });
+  session.setSessionName("private session");
+  await runner.emit({ type: "agent_start" });
+  const ask = (open: boolean) => bus.emit("pi-ask:form", open);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+
+  ask(true);
+  t.mock.timers.tick(4_999);
+  ask(false);
+  t.mock.timers.tick(10_000);
+  assert.deepEqual(notifications(), []);
+
+  ask(true);
+  t.mock.timers.tick(4_999);
+  ask(true);
+  assert.deepEqual(notifications(), []);
+  t.mock.timers.tick(1);
+  const waiting = "\u001b]777;notify;例 子;Question waiting\u0007";
+  assert.deepEqual(notifications(), [waiting]);
+  t.mock.timers.tick(10_000);
+  ask(false);
+
+  ask(true);
+  input("\u001b[I");
+  t.mock.timers.tick(5_000);
+  ask(false);
+  await runner.emitBoundary({ type: "agent_before_settle", outcome: "error" }, emptyBoundary);
+  await runner.emit({ type: "agent_settled", aborted: false });
+  assert.deepEqual(notifications(), [waiting]);
+
+  input("\u001b[O");
+  await runner.emit({ type: "agent_start" });
+  ask(true);
+  t.mock.timers.tick(5_000);
+  ask(false);
+  ask(true);
+  await runner.emit({ type: "session_shutdown", reason: "new" });
+  t.mock.timers.tick(10_000);
+  assert.deepEqual(notifications(), [waiting, waiting]);
 });
 
 test("ui folds tool rows, hides thinking and reuses statusline stats", async (t) => {
