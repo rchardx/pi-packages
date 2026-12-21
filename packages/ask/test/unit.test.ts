@@ -642,6 +642,17 @@ test("ask keeps one row through partial calls, streaming, submission, cancellati
       render(80, true),
       /ctrl\+g to collapse\n\n *Auth — Which flow\?\n +→ Device code/u,
     );
+    const wide = { ...auth, question: "中文?", selected: ["中文"] };
+    card.updateArgs({ questions: [wide] });
+    card.updateResult({
+      content: [],
+      details: { cancelled: false, answers: [wide] },
+      isError: false,
+    });
+    for (const width of [1, 2, 3]) {
+      const text = render(width, true);
+      if (width >= 2) assert.match(text.replace(/\s/gu, ""), /中文\?.*→中文/u);
+    }
     card.updateArgs({ questions: [auth, scopes] });
     card.updateResult({
       content: [],

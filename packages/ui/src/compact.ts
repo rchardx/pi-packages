@@ -58,12 +58,11 @@ type Outcome = Omit<CompactResult, "status"> & {
   durationMs?: number | undefined;
 };
 
-function horizontalMarginCols(width: number, outputPad: number): number {
-  return Math.min(Math.max(0, outputPad), Math.max(0, Math.floor((width - 1) / 2)));
+function horizontalMarginCols(width: number, outputPad: number, minContent = 1): number {
+  return Math.min(Math.max(0, outputPad), Math.max(0, Math.floor((width - minContent) / 2)));
 }
 
 function padComponent(inner: Component, outputPad: number): Component {
-  if (outputPad <= 0) return inner;
   let cache: { width: number; source: readonly string[]; lines: string[] } | undefined;
   return {
     invalidate() {
@@ -71,7 +70,10 @@ function padComponent(inner: Component, outputPad: number): Component {
       inner.invalidate?.();
     },
     render(width) {
-      const marginCols = horizontalMarginCols(width, outputPad);
+      // Leave room for a wide grapheme; at one column even an unpadded Text can overflow.
+      if (width === 1)
+        return inner.render(width).map((line) => (visibleWidth(line) > width ? "…" : line));
+      const marginCols = horizontalMarginCols(width, outputPad, 2);
       if (marginCols <= 0) return inner.render(width);
       const contentWidth = Math.max(1, width - marginCols * 2);
       const source = inner.render(contentWidth);
@@ -277,7 +279,10 @@ export function compactTool<Args = unknown, Details = unknown>(owner: {
       return padComponent(inner, context.outputPad);
     }
     const call = owner.call(args, theme);
-    return new Text(`${heading(call, theme)}${call.suffix ?? ""}`, context.outputPad, 0);
+    return padComponent(
+      new Text(`${heading(call, theme)}${call.suffix ?? ""}`, 0, 0),
+      context.outputPad,
+    );
   }
 
   return {
