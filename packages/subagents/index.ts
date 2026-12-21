@@ -7,7 +7,6 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import type { AutocompleteItem } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
-import { formatActivity } from "./src/activity.ts";
 import { MCP_RESOURCE_TOOLS, parentOptions } from "./src/cli.ts";
 import {
   formatRolesPrompt,
@@ -26,6 +25,7 @@ import {
   SubagentSendOutputSchema,
   waitTimeoutParameter,
 } from "./src/inbox.ts";
+import { inspectSubagents } from "./src/inspector.ts";
 import { Mailbox } from "./src/mailbox.ts";
 import {
   buildNotification,
@@ -493,16 +493,13 @@ export default function subagents(pi: ExtensionAPI) {
       const trimmed = args.trim();
       if (trimmed === "") {
         const running = tasks?.runningTasks() ?? [];
+        if (ctx.mode === "tui" && tasks && running[0]) {
+          return inspectSubagents(ctx, tasks, running[0]);
+        }
         const now = Date.now();
         const rows = running.map((child) => {
           const role = child.role ? `  ${child.role}` : "";
           const elapsed = formatDuration(now - child.startedAt);
-          if (ctx.mode === "tui") {
-            const progress = child.execution?.progress;
-            const requests = progress?.requests ?? 0;
-            const header = `${child.id.slice(0, 8)}${role}  ${elapsed}  ${requests} request${requests === 1 ? "" : "s"}`;
-            return `${header}\n  ${singleLine(child.task, 120)}\n  ${formatActivity(progress?.activity)}`;
-          }
           const header = `${child.id}${role}  running  ${elapsed}`;
           const body = sanitizeDisplayText(boundedUtf8(child.task.trim(), 512))
             .split("\n")

@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { json } from "node:stream/consumers";
 import { type TestContext, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { stripVTControlCharacters } from "node:util";
 import {
   type AgentSession,
   type AgentToolResult,
@@ -18,12 +19,22 @@ import {
   createMcpExtension,
   createToolSearchExtension,
   type ExtensionAPI,
+  type ExtensionUIContext,
   type InlineExtension,
+  type KeybindingsManager,
   ModelRuntime,
   SessionManager,
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
+import {
+  type Component,
+  type TUI,
+  TUI_KEYBINDINGS,
+  KeybindingsManager as TuiBindings,
+  visibleWidth,
+} from "@earendil-works/pi-tui";
 import { Check } from "typebox/value";
+import { ansiTheme } from "../../../scripts/card-assertions.ts";
 import { environment } from "../index.ts";
 import { type Launch, record, SUBAGENT_TOOL_NAMES, subagentHostBridge } from "../src/protocol.ts";
 import { startChild } from "../src/runner.ts";
@@ -210,6 +221,7 @@ async function createHostSession(
   dir: string,
   options: {
     mode?: "tui" | "rpc" | "print" | "json";
+    custom?: ExtensionUIContext["custom"];
     extensions?: string[];
     factories?: InlineExtension[];
     sessionManager?: SessionManager;
@@ -265,6 +277,7 @@ async function createHostSession(
     mode: options.mode ?? "rpc",
     uiContext: {
       ...session.extensionRunner.getUIContext(),
+      ...(options.custom && { custom: options.custom }),
       notify: (message) => notices.push(message),
       setStatus(key, text) {
         if (text === undefined) statuses.delete(key);
@@ -738,35 +751,170 @@ test(
   },
 );
 
+function inspectorUI(keys = new TuiBindings(TUI_KEYBINDINGS)) {
+  const terminal = { rows: 24 };
+  let renders = 0;
+  let closed = 0;
+  let panel: Component & { dispose?(): void };
+  const custom: ExtensionUIContext["custom"] = (factory, options) =>
+    new Promise((resolve) => {
+      assert.equal(options?.overlay, true);
+      const component = factory(
+        { terminal, requestRender: () => renders++ } as unknown as TUI,
+        ansiTheme,
+        keys as KeybindingsManager,
+        (value) => {
+          closed++;
+          panel.dispose?.();
+          resolve(value);
+        },
+      );
+      assert.ok(!(component instanceof Promise));
+      panel = component;
+    });
+  return {
+    custom,
+    terminal,
+    counts: () => ({ renders, closed }),
+    key: (data: string) => panel.handleInput?.(data),
+    render(width = 80) {
+      const lines = panel.render(width);
+      assert.ok(lines.length <= terminal.rows);
+      assert.ok(lines.every((line) => visibleWidth(line) <= width));
+      assert.ok(!lines.join("").includes("\u001b[31m"));
+      return lines.map((line) => stripVTControlCharacters(line).trimEnd()).join("\n");
+    },
+  };
+}
+
 test(
-  "/subagents stop and subagent_cancel update the running snapshot and status",
+  "/subagents follows live activity and selection without waking or stopping children",
   childTest,
   async (t) => {
-    const { dir, callTool, delegate } = await setupServer(t, () => ({
+    const { dir, requests, callTool, delegate } = await setupServer(t, ({ toolCount }) => ({
       name: "bash",
-      arguments: { command: "sleep 30" },
+      arguments: { command: ["true", "false"][toolCount] ?? "sleep 30" },
     }));
-    const { session, statuses, notices } = await createHostSession(t, dir, { mode: "tui" });
+    const view = inspectorUI(
+      new TuiBindings(TUI_KEYBINDINGS, {
+        "tui.select.up": "k",
+        "tui.select.down": "j",
+        "tui.select.confirm": "v",
+        "tui.select.cancel": "q",
+      }),
+    );
+    const { session, statuses, notices } = await createHostSession(t, dir, {
+      mode: "tui",
+      custom: view.custom,
+    });
+    const parentRequests = () => requests.filter((request) => !request.isChild).length;
     const first = await delegate(session, "First sleeper");
-    const second = await delegate(session, "Second sleeper");
+    const beforeOpening = parentRequests();
+    const inspecting = session.prompt("/subagents");
+    await t.waitFor(() => assert.ok(view.render().includes(`> ${first.slice(0, 8)}`)), waitOptions);
+    assert.equal(parentRequests(), beforeOpening);
+    const second = await delegate(session, "Second 行 é\u001b[31m\u202e\n sleeper");
     assert.equal(statuses.get("subagents"), "subagents: 2 running");
-    await t.waitFor(async () => {
-      await session.prompt("/subagents");
-      const snapshot = notices.at(-1) ?? "";
-      assert.ok(snapshot.includes(first.slice(0, 8)) && !snapshot.includes(first));
-      assert.ok(snapshot.includes("1 request\n  First sleeper\n  … bash sleep 30"));
-    }, waitOptions);
+    assert.ok(view.counts().renders > 0);
+    const before = parentRequests();
+    const messages = session.messages.length;
+    assert.match(view.render(), /q close · k\/j select · v view/u);
+    view.key("k");
+    assert.ok(view.render().includes(`> ${second.slice(0, 8)}`));
+    view.key("j");
+    assert.ok(view.render().includes(`> ${first.slice(0, 8)}`));
+    view.key("j");
+    view.key("\r");
+    assert.ok(!view.render().includes(second));
+    view.key("v");
+    await t.waitFor(() => assert.match(view.render(), /… bash sleep 30/u), waitOptions);
+    const detail = view.render();
+    assert.ok(detail.includes(second) && !detail.includes("First sleeper"));
+    assert.match(detail, /3 requests · 45 tokens/u);
+    assert.match(detail, /Second 行 é\uFFFD sleeper/u);
+    assert.ok(
+      detail.includes("Recent activity\n  ✓ bash true\n  ✗ bash false\n  … bash sleep 30\nq back"),
+    );
+    view.terminal.rows = 8;
+    for (const width of [1, 20, 120]) view.render(width);
+    view.key("j");
+    assert.ok(!view.render().includes("Subagent ·"));
+    view.key("\u001b[F");
+    assert.match(view.render(), /… bash sleep 30/u);
+    view.key("\u001b[5~");
+    assert.doesNotMatch(view.render(), /… bash sleep 30/u);
+    view.key("\u001b[6~");
+    assert.match(view.render(), /… bash sleep 30/u);
+    view.key("\u001b[H");
+    assert.ok(view.render().includes(second));
+    view.key("q");
+    assert.equal(view.counts().closed, 0);
+    assert.ok(view.render().includes(`> ${second.slice(0, 8)}`));
     await session.prompt(`/subagents stop ${first}`);
     assert.ok(notices.at(-1)?.startsWith(`Stopped subagent ${first}:`));
     assert.equal(statuses.get("subagents"), "subagents: 1 running");
-    await session.prompt("/subagents");
-    assert.ok(!notices.at(-1)?.includes("First sleeper"));
+    assert.ok(view.render().includes(`> ${second.slice(0, 8)}`));
+    view.key("q");
+    await inspecting;
+    assert.equal(parentRequests(), before);
+    assert.equal(session.messages.length, messages);
+    const afterClose = view.counts();
+    assert.equal(afterClose.closed, 1);
     const cancelled = await callTool(session, "subagent_cancel", { id: second });
     assert.ok(record(cancelled));
     assert.equal(cancelled.status, "cancelled");
+    assert.deepEqual(view.counts(), afterClose);
     assert.equal(statuses.get("subagents"), undefined);
     await session.prompt("/subagents");
     assert.equal(notices.at(-1), "No subagents running.");
+  },
+);
+
+test(
+  "/subagents keeps a finished selection until navigation and closes on shutdown",
+  childTest,
+  async (t) => {
+    const { dir, delegate, callTool } = await setupServer(t, ({ text }) =>
+      text.includes("FINISH_CHILD")
+        ? "Final report."
+        : { name: "subagent_wait", arguments: { timeoutSeconds: 30 } },
+    );
+    const view = inspectorUI();
+    const { runtime, session, statuses } = await createHostSession(t, dir, {
+      mode: "tui",
+      custom: view.custom,
+    });
+    const first = await delegate(session, "First");
+    const second = await delegate(session, "Second");
+    const inspecting = session.prompt("/subagents");
+    await t.waitFor(() => assert.ok(view.render().includes(`> ${first.slice(0, 8)}`)), waitOptions);
+    view.key("\r");
+    await t.waitFor(() => assert.match(view.render(), /… subagent_wait/u), waitOptions);
+    const before = view.counts().renders;
+    await callTool(session, "subagent_send", { to: first, message: "Continue waiting." });
+    await t.waitFor(() => {
+      assert.ok(view.counts().renders > before);
+      assert.match(view.render(), /✓ subagent_wait\s+… subagent_wait/u);
+    }, waitOptions);
+    view.key("\u001b");
+    await callTool(session, "subagent_send", { to: first, message: "FINISH_CHILD" });
+    await t.waitFor(
+      () => assert.equal(statuses.get("subagents"), "subagents: 1 running"),
+      waitOptions,
+    );
+    await session.waitForIdle();
+    view.key("\r");
+    const finished = view.render();
+    assert.ok(finished.includes(first) && !finished.includes(second));
+    assert.match(finished, /completed/u);
+    assert.doesNotMatch(finished, /Final report|Processing/u);
+    view.key("\u001b");
+    view.key("\u001b[B");
+    view.key("\r");
+    assert.ok(view.render().includes(second));
+    await runtime.dispose();
+    await inspecting;
+    assert.equal(view.counts().closed, 1);
   },
 );
 

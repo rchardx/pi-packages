@@ -50,26 +50,32 @@ queued updates are delivered at turn boundaries.
 ### Inspect and stop running subagents
 
 While children are running, Pi's status area shows `subagents: N running` (also
-sent to RPC clients). Enter `/subagents` for a read-only snapshot without
-starting a model turn. In the TUI:
+sent to RPC clients). Enter `/subagents` to inspect running children without
+starting a model turn. In the TUI it opens a temporary, read-only list:
 
 ```text
 Subagents · 2 running
 
-550e8400  1m12s  8 requests
+> 550e8400  1m12s  8 requests · 124000 tokens
   Implement config validation and run tests.
   … bash npm test (+1 more)
-
-6ba7b810  explorer  18s  2 requests
+  6ba7b810 (explorer)  18s  2 requests · 2300 tokens
   Review documentation changes.
   ✓ read README.md
+escape close · up/down select · enter view
 ```
 
-The TUI shows a running tool and the number of other concurrent calls, or the
-most recently finished tool (`✓` success, `✗` error). Before any tool activity
-it shows `Processing…`. The snapshot uses the same bounded window of up to eight
-tool summaries as incomplete reports. It does not show assistant text, reasoning,
-or tool output. Short IDs are display-only; use the full UUID for commands.
+Use Up/Down to select a child and Enter to see its full UUID, task preview,
+request and token counts, and up to eight recent tool calls. Scroll long details
+with Up/Down, Page Up/Down, or Home/End. Esc returns to the list or closes it
+without stopping a child. The inspector respects Pi's `tui.select.*` bindings.
+If the selected child finishes, its status remains visible until you change
+selection or close the list.
+
+The list updates as children report progress. It shows a running tool and the
+number of other concurrent calls, or the most recently finished tool (`✓` success,
+`✗` error). Before any tool activity it shows `Processing…`. Neither view shows
+assistant text, reasoning, or tool output. Use the full UUID for commands.
 RPC snapshots retain the full UUID, running status, elapsed time, and task text.
 
 With no running children it displays `No subagents running.` To stop a running

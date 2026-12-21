@@ -54,16 +54,28 @@ type ManagedLaunchOptions = Pick<
   signal?: AbortSignal;
 };
 
+type Viewer = (event: "update" | "shutdown") => void;
+
 export class Tasks {
   // Only ordinary children that completed startup are addressable by the model.
   private readonly records = new Map<string, Task>();
   private readonly active = new Set<Execution>();
+  private readonly viewers = new Set<Viewer>();
   private closed = false;
 
   private readonly options: TasksOptions;
 
   constructor(options: TasksOptions = {}) {
     this.options = options;
+  }
+
+  watch(viewer: Viewer): () => void {
+    this.viewers.add(viewer);
+    return () => this.viewers.delete(viewer);
+  }
+
+  private refreshViewers(): void {
+    for (const viewer of this.viewers) viewer(this.closed ? "shutdown" : "update");
   }
 
   /** Includes starting, stopping, and managed children until process cleanup finishes. */
@@ -193,6 +205,7 @@ export class Tasks {
       launch,
       {
         onSend: (message) => this.sendToMain(id, message),
+        onProgress: () => this.refreshViewers(),
         onUsage: (usage) => this.options.onUsage?.("subagent", usage, launch.role),
       },
       signal,
@@ -212,11 +225,13 @@ export class Tasks {
           task.result = result;
           delete task.execution;
           if (!task.cancelRequested) this.options.onChange?.();
+          this.refreshViewers();
           this.options.onSettled?.();
           if (!task.cancelRequested) this.options.notify?.(task, result);
           this.prune();
         });
         this.options.onChange?.();
+        this.refreshViewers();
         return id;
       },
     );
@@ -262,7 +277,10 @@ export class Tasks {
   private claimCancel(task: Task): void {
     if (task.cancelRequested) return;
     task.cancelRequested = true;
-    if (!this.closed) this.options.onChange?.();
+    if (!this.closed) {
+      this.options.onChange?.();
+      this.refreshViewers();
+    }
   }
 
   async cancel(rawId: string): Promise<Result & { id: string }> {
@@ -294,6 +312,7 @@ export class Tasks {
     const hadRunning = this.runningCount() > 0;
     const hadUnsettled = this.unsettledCount() > 0;
     this.closed = true;
+    this.refreshViewers();
     if (hadRunning) this.options.onChange?.();
     await Promise.allSettled([...this.active].map((execution) => execution.cancel()));
     this.records.clear();
