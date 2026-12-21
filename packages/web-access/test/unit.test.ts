@@ -12,7 +12,7 @@ import { gzipSync } from "node:zlib";
 import {
   DefaultResourceLoader,
   initTheme,
-  keyHint,
+  type Theme,
   SettingsManager,
   ToolExecutionComponent,
   type ToolRenderers,
@@ -23,14 +23,11 @@ import {
   setKeybindings,
   type Terminal,
   TUI_KEYBINDINGS,
+  TuiAltScreen,
   TuiMainScreen,
 } from "@earendil-works/pi-tui";
 import { Check } from "typebox/value";
-import {
-  ansiTheme,
-  assertCardLines,
-  assertClippedTitle,
-} from "../../../scripts/card-assertions.ts";
+import { ansiTheme, assertCardLines, assertCompactRow } from "../../../scripts/card-assertions.ts";
 import {
   DEEPSEEK_API_ORIGIN,
   EXA_API_ORIGIN,
@@ -44,7 +41,7 @@ import { fetchParameters, MAX_FETCH_OBJECTIVE_CHARACTERS } from "../src/fetch.ts
 import { fetchDeepSeek, searchDeepSeek } from "../src/providers/deepseek.ts";
 import { searchExa } from "../src/providers/exa.ts";
 import { fetchParallel, searchParallel } from "../src/providers/parallel.ts";
-import { displayText, renderWebCall } from "../src/render.ts";
+import { displayText, webRenderer } from "../src/render.ts";
 import {
   FETCH_TIMEOUT_MS,
   MAX_RESPONSE_BYTES,
@@ -687,7 +684,7 @@ test("shared HTTP transport, 2 MiB decoded stream cap, deadlines, and temp-file 
   );
 });
 
-test("TUI call/result cards render normalized fetch URLs, wrap expanded headings, omit empty-search expand hints, and strip VT500 controls", async (t) => {
+test("web transcript renderers", async (t) => {
   preserveEnv(t, "PI_CODING_AGENT_DIR");
   const directory = await mkdtemp(join(tmpdir(), "pi-web-render-"));
   process.env.PI_CODING_AGENT_DIR = directory;
@@ -737,7 +734,9 @@ test("TUI call/result cards render normalized fetch URLs, wrap expanded headings
     async drainInput() {},
   };
   const ui = new TuiMainScreen(terminal);
+  const fullscreen = new TuiAltScreen(terminal);
   t.after(() => ui.stop());
+  t.after(() => fullscreen.stop());
   initTheme("dark");
   setKeybindings(
     new KeybindingsManager(
@@ -754,309 +753,405 @@ test("TUI call/result cards render normalized fetch URLs, wrap expanded headings
   const card = (
     kind: "fetch" | "search",
     args: unknown = kind === "fetch" ? { url } : { query: "release notes" },
+    screen: TuiMainScreen | TuiAltScreen = ui,
   ) => {
     const def = tools.get(`web_${kind}`);
     assert.ok(def?.renderCall && def.renderResult);
+    assert.equal(def.renderShell, "self");
     return new ToolExecutionComponent(
       `web_${kind}`,
       "render-fixture",
       args,
       { outputPad: 0 },
       def,
-      ui,
+      screen,
       directory,
     );
   };
-  const lines = (component: ToolExecutionComponent, expanded = false, width = 100) => {
-    component.setExpanded(expanded);
-    return component
-      .render(width)
-      .map((line) => stripVTControlCharacters(line).trimEnd())
-      .filter(Boolean);
+  const render = (tool: ToolExecutionComponent, width: number) => {
+    const [gap, ...content] = tool.render(width);
+    assert.equal(gap, "");
+    return content;
   };
-  const text = (component: ToolExecutionComponent, expanded = false, width = 100) =>
-    lines(component, expanded, width).join("\n");
+  const collapsed = (tool: ToolExecutionComponent, width = 100) => {
+    tool.setExpanded(false);
+    return assertCompactRow(render(tool, width), width);
+  };
+  const expanded = (tool: ToolExecutionComponent, width = 100) => {
+    tool.setExpanded(true);
+    const lines = render(tool, width);
+    assertCardLines(lines, width);
+    return lines
+      .map((line) => stripVTControlCharacters(line).trim())
+      .filter(Boolean)
+      .join("\n");
+  };
 
-  // 1. Streaming args, error cards, and VT500 display sanitizer (including APC BEL CURSOR_MARKER, non-SGR CSI, DCS, C1).
-  assert.equal(displayText(`before${CURSOR_MARKER}after`), "beforeafter");
-  assert.equal(
-    displayText(
-      `${ESC}[1Aerror: missing file | ${ESC}Pqfoo\u0007bar${ESC}\\ok | ${ESC}_Gf=100;ok${ESC}\\img | \u009d0;title\u009cdone`,
-    ),
-    "error: missing file | ok | img | done",
-  );
-
-  assertClippedTitle(renderWebCall("fetch", {}, ansiTheme));
-  const fetchCard = card("fetch", {});
-  assert.match(text(fetchCard), /^web_fetch/u);
-  fetchCard.updateArgs({ url: `${url}#ignored-fragment` });
-  fetchCard.setArgsComplete();
-  fetchCard.markExecutionStarted();
-
-  const errorSearchCard = card("search");
-  for (const errCard of [fetchCard, errorSearchCard]) {
-    errCard.updateResult({
-      content: [{ type: "text", text: `${ESC}[2JHTTP 401: invalid API key` }],
-      isError: true,
-    });
-    assert.equal(errCard.render(100).join("\n").includes(`${ESC}[2J`), false);
-    for (const expanded of [false, true]) {
-      const errRendered = text(errCard, expanded);
-      assert.match(errRendered, /HTTP 401: invalid API key/u);
-      assert.doesNotMatch(errRendered, /results|to expand|to collapse/u);
+  await t.test("partial arguments, streaming output and errors replace one row", () => {
+    for (const kind of ["search", "fetch"] as const) {
+      const tool = card(kind, {});
+      assert.equal(collapsed(tool), `• web_${kind}`);
+      tool.updateArgs(kind === "fetch" ? { url } : { query: "release notes" });
+      tool.setArgsComplete();
+      tool.markExecutionStarted();
+      const target = kind === "fetch" ? url : "release notes";
+      tool.updateResult({ content: [{ type: "text", text: "Loading" }], isError: false }, true);
+      assert.equal(collapsed(tool), `… web_${kind} ${target} · Loading`);
+      tool.updateResult({
+        content: [
+          { type: "text", text: `${ESC}[2JHTTP 401: invalid API key\nCheck provider credentials.` },
+        ],
+        isError: true,
+      });
+      assert.match(collapsed(tool), /^✗ web_.* · HTTP 401: invalid API key.*ctrl\+g to expand$/u);
+      assert.match(
+        expanded(tool),
+        /HTTP 401: invalid API key\nCheck provider credentials\. · ctrl\+g to collapse/u,
+      );
+      assert.ok(!tool.render(100).join("").includes(`${ESC}[2J`));
     }
-  }
+  });
 
-  const longTitle = "Comprehensive Architecture Guide for Distributed Event-Driven Storage Engines";
-  const fetched = await fetchDeepSeek(`${url}#ignored-fragment`, dsAuth, undefined, async () =>
-    Response.json({ title: longTitle, content: "# Body heading\n\nA **bold** paragraph." }),
+  await t.test(
+    "fetch titles wrap on expansion alongside normalized URLs and Markdown",
+    async () => {
+      const fetchCard = card("fetch", { url: `${url}#ignored-fragment` });
+      const longTitle =
+        "Comprehensive Architecture Guide for Distributed Event-Driven Storage Engines";
+      const fetched = await fetchDeepSeek(`${url}#ignored-fragment`, dsAuth, undefined, async () =>
+        Response.json({ title: longTitle, content: "# Body heading\n\nA **bold** paragraph." }),
+      );
+      fetchCard.updateResult({ ...fetched, isError: false, durationMs: 2400 });
+      assert.equal(
+        collapsed(fetchCard, 180),
+        `✓ web_fetch ${url}#ignored-fragment · ${longTitle} · DeepSeek · 2.4s`,
+      );
+      assert.doesNotMatch(collapsed(fetchCard, 42), /Storage Engines/u);
+      assert.ok(expanded(fetchCard, 42).replaceAll("\n", " ").includes("Storage Engines"));
+      const full = expanded(fetchCard, 180);
+      assert.ok(
+        full.includes(
+          `web_fetch ${url}#ignored-fragment\n✓ ${longTitle} · DeepSeek · 2.4s · ctrl+g to collapse\n${url}\n`,
+        ),
+      );
+      assert.match(full, /Body heading[\s\S]*A bold paragraph\./u);
+      assert.doesNotMatch(full, /Provider:|Requested URL:|Title:/u);
+    },
   );
-  fetchCard.updateResult({ ...fetched, isError: false, durationMs: 2400 });
-  assert.deepEqual(lines(fetchCard), [
-    `web_fetch  ${url}#ignored-fragment`,
-    longTitle,
-    "DeepSeek · 2.4s · ctrl+g to expand",
-  ]);
-  const hint = keyHint("app.tools.expand", "to expand");
-  const metadata = fetchCard.render(100).join("");
-  assert.ok(["39", "22;39"].some((sgr) => metadata.includes(` · ${ESC}[${sgr}m${hint}`)));
-  // Narrow collapsed truncates title; narrow expanded wraps full title AND reveals normalized requested URL!
-  assert.doesNotMatch(text(fetchCard, false, 42), /Storage Engines/u);
-  const narrowExpandedFetch = lines(fetchCard, true, 42).join(" ");
-  assert.ok(narrowExpandedFetch.includes("Storage Engines"));
-  const wideExpandedFetch = lines(fetchCard, true, 100);
-  assert.deepEqual(wideExpandedFetch.slice(0, 4), [
-    `web_fetch  ${url}#ignored-fragment`,
-    longTitle,
-    "DeepSeek · 2.4s · ctrl+g to collapse",
-    url,
-  ]);
-  assert.match(wideExpandedFetch.join("\n"), /Body heading[\s\S]*A bold paragraph\./u);
-  assert.doesNotMatch(wideExpandedFetch.join("\n"), /Provider:|Requested URL:|Title:/u);
 
-  // Raw rendered card output strips terminal sequences (while leaving model content untouched).
-  const unsafePayload = `safe${ESC}[2J${ESC}]52;c;YQ==\u0007${CURSOR_MARKER}\u0000\u0007text`;
-  const unsafeFetched = await fetchDeepSeek(url, dsAuth, undefined, async () =>
-    Response.json({ title: unsafePayload, content: unsafePayload }),
-  );
-  const unsafeCard = card("fetch", { url: unsafePayload });
-  unsafeCard.updateResult({ ...unsafeFetched, isError: false });
-  unsafeCard.setExpanded(true);
-  const rawRendered = unsafeCard.render(100).join("\n");
-  for (const seq of [`${ESC}[2J`, `${ESC}]52;`, CURSOR_MARKER, "\u0000", "\u0007"]) {
-    assert.equal(rawRendered.includes(seq), false);
-  }
-  assert.match(stripVTControlCharacters(rawRendered), /safetext/u);
-  assert.equal(unsafeFetched.content[0]?.text.includes(unsafePayload), true);
+  await t.test("untrusted arguments and output stay safe through resize in both TUIs", async () => {
+    assert.equal(displayText(`before${CURSOR_MARKER}after`), "beforeafter");
+    assert.equal(displayText(`a${ESC}(${ESC}[32mnext${ESC}[0m`), "anext");
+    assert.equal(displayText("a\u0090image\u0007data\u009cb\u009fpi:c\u0007c"), "abc");
+    assert.equal(
+      displayText(
+        `${ESC}[1Aerror: missing file | ${ESC}Pqfoo\u0007bar${ESC}\\ok | ${ESC}_Gf=100;ok${ESC}\\img | \u009d0;title\u009cdone`,
+      ),
+      "error: missing file | ok | img | done",
+    );
 
-  // Theme invalidation, background-preserving truncation, and strict width bounds across narrow Unicode layouts.
-  for (const themeName of ["dark", "light"] as const) {
-    initTheme(themeName);
-    fetchCard.invalidate();
-    for (const expanded of [false, true]) {
-      fetchCard.setExpanded(expanded);
-      for (const width of [20, 40, 80]) {
-        assertCardLines(fetchCard.render(width), width);
+    const controls = `${ESC}[2J${ESC}]52;c;YQ==\u0007${CURSOR_MARKER}\u0000\u0007`;
+    const unsafe = `safe${controls}text${"送信e\u0301".repeat(40)}`;
+    const fetched = await fetchDeepSeek(url, dsAuth, undefined, async () =>
+      Response.json({ title: unsafe, content: unsafe }),
+    );
+    assert.ok(fetched.content[0]?.text.includes(unsafe));
+    for (const screen of [ui, fullscreen]) {
+      const tool = card("fetch", { url: unsafe }, screen);
+      tool.updateResult({ ...fetched, isError: false });
+      for (const pad of [0, 1]) {
+        tool.setOutputPad(pad);
+        for (const open of [false, true]) {
+          tool.setExpanded(open);
+          for (const width of [80, 20, 40, 160, 80]) {
+            const lines = render(tool, width);
+            const raw = lines.join("");
+            for (const seq of [`${ESC}[2J`, `${ESC}]52;`, CURSOR_MARKER, "\u0000", "\u0007"]) {
+              assert.ok(!raw.includes(seq));
+            }
+            if (open) {
+              assertCardLines(lines, width);
+              assert.match(stripVTControlCharacters(raw), /safetext/u);
+            } else {
+              const row = assertCompactRow(lines, width);
+              assert.ok(row.startsWith(`${" ".repeat(pad)}✓ web_`));
+              if (width >= 80) assert.match(row, /safetext送信e\u0301.* · safetext送信e\u0301/u);
+            }
+          }
+        }
       }
     }
-  }
-  initTheme("dark");
-
-  // 2. Exa & Parallel cards: mode, excerpts, compact ISO dates, filter call hints, and legacy bodyLabels fallback.
-  const focusedFetched = await fetchParallel(
-    url,
-    parallelAuth,
-    { objective: "authentication headers" },
-    undefined,
-    async () =>
-      Response.json({
-        results: [
-          {
-            url,
-            title: "Parallel auth",
-            publish_date: "2026-10-05T00:00:00.000Z",
-            excerpts: ["Send `x-api-key` in every request."],
-            full_content: null,
-          },
-        ],
-        errors: [],
-      }),
-  );
-  const focusedCard = card("fetch", { url, objective: "authentication headers" });
-  focusedCard.updateResult({ ...focusedFetched, isError: false, durationMs: 400 });
-  assert.deepEqual(lines(focusedCard), [
-    `web_fetch  ${url}  authentication headers`,
-    "Parallel auth",
-    "Parallel · excerpts · 0.4s · ctrl+g to expand",
-  ]);
-  assert.match(
-    text(focusedCard, true),
-    new RegExp(`${url}\\n2026-10-05 · Objective: authentication headers\\nSend x-api-key`, "u"),
-  );
-
-  const exaSearched = await searchExa(
-    {
-      query: "release notes",
-      mode: "deep-lite",
-      include_domains: ["nodejs.org", "github.com", "exa.ai"],
-      exclude_domains: ["nodejs.org/dist"],
-      after_date: "2025-01-01",
-    },
-    exaAuth,
-    {},
-    undefined,
-    async () =>
-      Response.json({
-        results: [
-          {
-            url: "https://example.test/exa-1",
-            title: "Exa result",
-            publishedDate: "2026-10-01T00:00:00.000Z",
-            highlights: ["Key highlight snippet."],
-          },
-        ],
-      }),
-  );
-  const searchCard = card("search", {
-    query: "release notes",
-    include_domains: ["nodejs.org", "github.com", "exa.ai"],
-    exclude_domains: ["nodejs.org/dist"],
-    after_date: "2025-01-01",
   });
-  searchCard.updateResult({ ...exaSearched, isError: false, durationMs: 1400 });
-  assert.deepEqual(lines(searchCard), [
-    "web_search  release notes  nodejs.org, github.com +1 · -nodejs.org/dist · ≥2025-01-01",
-    "Exa · deep-lite · 1 result · 1.4s · ctrl+g to expand",
-  ]);
-  assert.match(
-    text(searchCard, true),
-    /1\. Exa result\nhttps:\/\/example\.test\/exa-1\n2026-10-01\nHighlights\nKey highlight snippet\./u,
-  );
 
-  const parallelSearched = await searchParallel(
-    { query: "release notes" },
-    parallelAuth,
-    {},
-    undefined,
-    async () =>
-      Response.json({
-        results: [
-          {
-            url: "https://example.test/p-1",
-            title: "Parallel result",
-            publish_date: "2026-10-05",
-            excerpts: ["Parallel Markdown excerpt."],
-          },
-        ],
-      }),
-  );
-  searchCard.updateResult({ ...parallelSearched, isError: false, durationMs: 700 });
-  assert.match(text(searchCard, true), /Excerpts\nParallel Markdown excerpt\./u);
-
-  const dsWithContent = await searchDeepSeek(
-    { query: "release notes", need_content: true },
-    dsAuth,
-    undefined,
-    async () =>
-      Response.json({
-        results: [
-          {
-            title: "DeepSeek item",
-            url: "https://example.test/ds-1",
-            summary: "DeepSeek summary.",
-            snippet: "",
-            content: "## DeepSeek body",
-            site_name: "Example",
-            date: "2026-11-09",
-          },
-        ],
-      }),
-  );
-  const legacySectionsDetails = {
-    ...dsWithContent.details,
-    display: {
-      ...dsWithContent.details.display,
-      sections: dsWithContent.details.display.sections.map(
-        ({ bodyLabels: _omitted, ...rest }) => rest,
-      ),
-    },
-  };
-  searchCard.updateResult({
-    content: dsWithContent.content,
-    details: legacySectionsDetails,
-    isError: false,
-    durationMs: 500,
-  });
-  assert.match(
-    text(searchCard, true),
-    /Summary\nDeepSeek summary\.[\s\S]*Page content\nDeepSeek body/u,
-  );
-
-  // 3. Zero-result searches (empty or all-invalid URLs) omit misleading to expand / to collapse hints!
-  for (const invalidOnly of [false, true]) {
-    const emptySearch = await searchDeepSeek({ query: "nothing" }, dsAuth, undefined, async () =>
-      Response.json({
-        results: invalidOnly
-          ? [
+  await t.test(
+    "excerpts and search filters expand to full links, dates and labeled sections",
+    async () => {
+      const focusedFetched = await fetchParallel(
+        url,
+        parallelAuth,
+        { objective: "authentication headers" },
+        undefined,
+        async () =>
+          Response.json({
+            results: [
               {
-                title: "Bad",
-                url: "ftp://example.test",
-                summary: "",
-                snippet: "",
-                content: "",
-                site_name: null,
-                date: null,
+                url,
+                title: "Parallel auth",
+                publish_date: "2026-10-05T00:00:00.000Z",
+                excerpts: ["Send `x-api-key` in every request."],
+                full_content: null,
               },
-            ]
-          : [],
-      }),
-    );
-    const emptyCard = card("search", { query: "nothing" });
-    emptyCard.updateResult({ ...emptySearch, isError: false, durationMs: 300 });
-    for (const expanded of [false, true]) {
-      const rendered = text(emptyCard, expanded);
-      assert.match(rendered, invalidOnly ? /No usable results remain\./u : /No results found\./u);
-      assert.doesNotMatch(rendered, /to expand|to collapse/u);
-    }
-  }
-
-  // 4. Truncated preview never re-reads deleted fullOutputPath; invalid/legacy details delegate to Pi's native raw-text fallback.
-  const truncatedFetch = await fetchDeepSeek(url, dsAuth, undefined, async () =>
-    Response.json({ title: "Long", content: `${"Line\n".repeat(2200)}OutsidePreview` }),
-  );
-  const savedPath = truncatedFetch.details.fullOutputPath;
-  assert.ok(savedPath);
-  await rm(dirname(savedPath), { recursive: true, force: true });
-  fetchCard.updateResult({ ...truncatedFetch, isError: false });
-  assert.match(text(fetchCard, true), /Output truncated; use read to continue/u);
-  assert.doesNotMatch(text(fetchCard, true), /OutsidePreview/u);
-
-  const { fullOutputPath: _omittedPath, ...unsavedDetails } = truncatedFetch.details;
-  fetchCard.updateResult({
-    content: [
-      {
-        type: "text",
-        text: (truncatedFetch.content[0]?.text ?? "").slice(
-          0,
-          truncatedFetch.details.display.previewLength,
+            ],
+            errors: [],
+          }),
+      );
+      const focusedCard = card("fetch", { url, objective: "authentication headers" });
+      focusedCard.updateResult({ ...focusedFetched, isError: false, durationMs: 400 });
+      assert.match(collapsed(focusedCard), / · excerpts · Parallel auth · Parallel · 0\.4s$/u);
+      assert.ok(
+        expanded(focusedCard).includes(
+          `${url}\n2026-10-05 · Objective: authentication headers\nSend x-api-key`,
         ),
-      },
-    ],
-    details: unsavedDetails,
-    isError: false,
-  });
-  for (const expanded of [false, true]) {
-    const unsavedRendered = text(fetchCard, expanded);
-    assert.match(unsavedRendered, /Output truncated; full output could not be saved\./u);
-    assert.doesNotMatch(unsavedRendered, /use read to continue|Full output:/u);
-  }
+      );
 
-  const legacyCard = card("fetch");
-  legacyCard.updateResult({
-    content: [{ type: "text", text: `${"Legacy\n".repeat(12)}Last line` }],
-    isError: false,
+      const exaSearched = await searchExa(
+        {
+          query: "release notes",
+          mode: "deep-lite",
+          include_domains: ["nodejs.org", "github.com", "exa.ai"],
+          exclude_domains: ["nodejs.org/dist"],
+          after_date: "2025-01-01",
+        },
+        exaAuth,
+        {},
+        undefined,
+        async () =>
+          Response.json({
+            results: [
+              {
+                url: "https://example.test/exa-1",
+                title: "Exa result",
+                publishedDate: "2026-10-01T00:00:00.000Z",
+                highlights: ["Key highlight snippet."],
+              },
+            ],
+          }),
+      );
+      const searchCard = card("search", {
+        query: "release notes",
+        include_domains: ["nodejs.org", "github.com", "exa.ai"],
+        exclude_domains: ["nodejs.org/dist"],
+        after_date: "2025-01-01",
+      });
+      searchCard.updateResult({ ...exaSearched, isError: false, durationMs: 1400 });
+      assert.match(
+        collapsed(searchCard, 80),
+        /^✓ web_search release notes.* · 1 result · Exa · deep-lite · 1\.4s$/u,
+      );
+      assert.match(
+        expanded(searchCard, 160),
+        /nodejs.org, github.com, exa.ai · -nodejs.org\/dist · ≥2025-01-01/u,
+      );
+      assert.match(
+        expanded(searchCard),
+        /1\. Exa result\nhttps:\/\/example\.test\/exa-1\n2026-10-01\nHighlights\nKey highlight snippet\./u,
+      );
+
+      const parallelSearched = await searchParallel(
+        { query: "release notes" },
+        parallelAuth,
+        {},
+        undefined,
+        async () =>
+          Response.json({
+            results: [
+              {
+                url: "https://example.test/p-1",
+                title: "Parallel result",
+                publish_date: "2026-10-05",
+                excerpts: ["Parallel Markdown excerpt."],
+              },
+            ],
+          }),
+      );
+      searchCard.updateResult({ ...parallelSearched, isError: false, durationMs: 700 });
+      assert.match(expanded(searchCard), /Excerpts\nParallel Markdown excerpt\./u);
+
+      const dsWithContent = await searchDeepSeek(
+        { query: "release notes", need_content: true },
+        dsAuth,
+        undefined,
+        async () =>
+          Response.json({
+            results: [
+              {
+                title: "DeepSeek item",
+                url: "https://example.test/ds-1",
+                summary: "DeepSeek summary.",
+                snippet: "",
+                content: "## DeepSeek body",
+                site_name: "Example",
+                date: "2026-11-09",
+              },
+            ],
+          }),
+      );
+      const legacySectionsDetails = {
+        ...dsWithContent.details,
+        display: {
+          ...dsWithContent.details.display,
+          sections: dsWithContent.details.display.sections.map(
+            ({ bodyLabels: _omitted, ...rest }) => rest,
+          ),
+        },
+      };
+      searchCard.updateResult({
+        content: dsWithContent.content,
+        details: legacySectionsDetails,
+        isError: false,
+        durationMs: 500,
+      });
+      assert.match(
+        expanded(searchCard),
+        /Summary\nDeepSeek summary\.[\s\S]*Page content\nDeepSeek body/u,
+      );
+    },
+  );
+  await t.test("empty searches distinguish rejected sources from no matches", async () => {
+    for (const invalidOnly of [false, true]) {
+      const emptySearch = await searchDeepSeek({ query: "nothing" }, dsAuth, undefined, async () =>
+        Response.json({
+          results: invalidOnly
+            ? [
+                {
+                  title: "Bad",
+                  url: "ftp://example.test",
+                  summary: "",
+                  snippet: "",
+                  content: "",
+                  site_name: null,
+                  date: null,
+                },
+              ]
+            : [],
+        }),
+      );
+      const emptyCard = card("search", { query: "nothing" });
+      emptyCard.updateResult({ ...emptySearch, isError: false, durationMs: 300 });
+      const row = collapsed(emptyCard);
+      if (invalidOnly) {
+        assert.match(row, /^! web_search nothing · no usable results · 1 URL omitted · DeepSeek/u);
+        assert.match(expanded(emptyCard), /no usable results · 1 URL omitted/u);
+      } else {
+        assert.match(row, /^✓ web_search nothing · 0 results · DeepSeek/u);
+      }
+      assert.doesNotMatch(row, /to expand|to collapse/u);
+    }
   });
-  assert.match(text(legacyCard, false), /ctrl\+g to expand/u);
-  assert.doesNotMatch(text(legacyCard, false), /Last line/u);
-  assert.match(text(legacyCard, true), /Last line/u);
+
+  await t.test("truncation and save failures precede titles without re-reading files", async () => {
+    const fetchCard = card("fetch", { url: url.repeat(10) });
+    const truncatedFetch = await fetchDeepSeek(url, dsAuth, undefined, async () =>
+      Response.json({ title: "Long", content: `${"Line\n".repeat(2200)}OutsidePreview` }),
+    );
+    const savedPath = truncatedFetch.details.fullOutputPath;
+    assert.ok(savedPath);
+    await rm(dirname(savedPath), { recursive: true, force: true });
+    fetchCard.updateResult({ ...truncatedFetch, isError: false });
+    assert.match(collapsed(fetchCard, 44), /^! web_fetch .* · truncated · Long/u);
+    const saved = expanded(fetchCard, 200);
+    assert.match(saved, /Output truncated; use read to continue/u);
+    assert.ok(saved.includes(savedPath));
+    assert.doesNotMatch(saved, /OutsidePreview/u);
+
+    const { fullOutputPath: _omittedPath, ...unsavedDetails } = truncatedFetch.details;
+    fetchCard.updateResult({
+      content: [
+        {
+          type: "text",
+          text: (truncatedFetch.content[0]?.text ?? "").slice(
+            0,
+            truncatedFetch.details.display.previewLength,
+          ),
+        },
+      ],
+      details: unsavedDetails,
+      isError: false,
+    });
+    assert.match(collapsed(fetchCard, 44), /^! web_fetch .* · truncated, unsaved/u);
+    const unsaved = expanded(fetchCard);
+    assert.match(unsaved, /Output truncated; full output could not be saved\./u);
+    assert.doesNotMatch(unsaved, /use read to continue|Full output:/u);
+  });
+
+  await t.test("older text-only results expand without requiring display metadata", () => {
+    const legacy = card("fetch");
+    legacy.updateResult({
+      content: [{ type: "text", text: `${"Legacy\n".repeat(12)}Last line` }],
+      isError: false,
+    });
+    assert.equal(collapsed(legacy, 64), `✓ web_fetch ${url} · Legacy`);
+    assert.match(expanded(legacy), /Legacy\nLast line/u);
+  });
+
+  await t.test(
+    "result-only and HTML render order retain warnings and full expanded search details",
+    async () => {
+      const args = { query: `送信e\u0301\n${"query ".repeat(30)}end` };
+      const result = await searchExa(args, exaAuth, {}, undefined, async () =>
+        Response.json({
+          results: [
+            { url: "ftp://example.test", title: "Invalid" },
+            { url, title: "First", highlights: ["First excerpt."] },
+            { url: `${url}/next`, title: "Second", highlights: ["Second excerpt."] },
+          ],
+        }),
+      );
+      const renderer = webRenderer("search");
+      const plain = {
+        fg: (_token: string, text: string) => text,
+        bold: (text: string) => text,
+      } as Theme;
+      for (const theme of [ansiTheme, plain]) {
+        const context = {
+          args,
+          state: {},
+          expanded: false,
+          isPartial: false,
+          isError: false,
+          outputPad: 1,
+          keyHint: (_id: string, label: string) => `alt+e ${label}`,
+          durationMs: undefined,
+        } as Parameters<typeof renderer.renderCall>[2];
+        const summary = () => {
+          const output = renderer.renderResult(result, context, theme, context);
+          assert.match(
+            assertCompactRow(output.render(80), 80),
+            /^ ! 1 URL omitted · 2 results · Exa/u,
+          );
+        };
+        summary();
+        const call = renderer.renderCall(args, theme, context);
+        assert.match(
+          assertCompactRow(call.render(48), 48),
+          /^ • web_search 送信e\u0301 query.*…$/u,
+        );
+        summary();
+        const open = { ...context, expanded: true };
+        const full = renderer.renderResult(result, open, theme, open);
+        const lines = full.render(80);
+        assertCardLines(lines, 80);
+        const output = stripVTControlCharacters(lines.join("\n"));
+        assert.match(
+          output,
+          /web_search[\s\S]*end[\s\S]*1 URL omitted · 2 results · Exa[\s\S]*alt\+e to collapse/u,
+        );
+        assert.match(
+          output,
+          /1\. First[\s\S]*First excerpt\.[\s\S]*2\. Second[\s\S]*article\/next[\s\S]*Second excerpt\./u,
+        );
+        assert.doesNotMatch(output, /ftp:/u);
+      }
+    },
+  );
 });

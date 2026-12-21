@@ -2,7 +2,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { loadConfig, resolveFetchTarget, resolveSearchTarget } from "./src/config.ts";
 import { executeFetch, fetchDescription, fetchParameters } from "./src/fetch.ts";
 import { FetchOutputSchema, SearchOutputSchema } from "./src/output.ts";
-import { renderWebCall, renderWebResult } from "./src/render.ts";
+import { webRenderer } from "./src/render.ts";
 import { executeSearch, searchDescription, searchParameters } from "./src/search.ts";
 
 export const WEB_ACCESS_GUIDELINE =
@@ -24,9 +24,7 @@ export default async function webAccess(pi: ExtensionAPI) {
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
     parameters: searchParameters(searchTarget),
     outputSchema: SearchOutputSchema,
-    renderCall: (args, theme) => renderWebCall("search", args, theme),
-    renderResult: (result, options, theme, context) =>
-      renderWebResult("search", result, options, theme, context),
+    ...webRenderer("search"),
     async execute(_toolCallId, args, signal) {
       signal?.throwIfAborted();
       const { search } = await loadConfig();
@@ -44,9 +42,7 @@ export default async function webAccess(pi: ExtensionAPI) {
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
     parameters: fetchParameters(fetchTarget),
     outputSchema: FetchOutputSchema,
-    renderCall: (args, theme) => renderWebCall("fetch", args, theme),
-    renderResult: (result, options, theme, context) =>
-      renderWebResult("fetch", result, options, theme, context),
+    ...webRenderer("fetch"),
     async execute(_toolCallId, args, signal) {
       signal?.throwIfAborted();
       const { fetch } = await loadConfig();

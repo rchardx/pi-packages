@@ -1,19 +1,6 @@
-import {
-  type AgentToolResult,
-  getMarkdownTheme,
-  type Theme,
-  type ToolDefinition,
-  type ToolRenderResultOptions,
-} from "@earendil-works/pi-coding-agent";
-import {
-  type Component,
-  Container,
-  Markdown,
-  Spacer,
-  sliceByColumn,
-  Text,
-  visibleWidth,
-} from "@earendil-works/pi-tui";
+import { getMarkdownTheme, type Theme } from "@earendil-works/pi-coding-agent";
+import { Container, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
+import { compactTool } from "@rchardx/pi-ui/compact";
 import { type Static, Type } from "typebox";
 import { Check } from "typebox/value";
 import { WEB_PROVIDERS, type WebProviderId } from "./config.ts";
@@ -33,7 +20,6 @@ const Details = Type.Object({
   omittedInvalidUrls: Type.Optional(Type.Integer()),
 });
 type Kind = "fetch" | "search";
-type RenderContext = Parameters<NonNullable<ToolDefinition["renderResult"]>>[3];
 
 const PROVIDER_LABELS: Readonly<Record<WebProviderId, string>> = {
   deepseek: "DeepSeek",
@@ -150,6 +136,20 @@ export function displayText(value: string): string {
   return out;
 }
 
+function inline(value: unknown): string {
+  return typeof value === "string" ? singleLine(displayText(value)) : "";
+}
+
+function domains(value: unknown, prefix = ""): string {
+  return Array.isArray(value)
+    ? value
+        .map(inline)
+        .filter(Boolean)
+        .map((entry) => prefix + entry)
+        .join(", ")
+    : "";
+}
+
 function compactMetadataItem(value: string): string {
   const match = /^(\d{4}-\d{2}-\d{2})T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/u.exec(
     value,
@@ -157,118 +157,13 @@ function compactMetadataItem(value: string): string {
   return match?.[1] ?? value;
 }
 
-function formatDomainCallHint(value: unknown, prefix = ""): string | undefined {
-  if (!Array.isArray(value)) return undefined;
-  const items = value
-    .flatMap((entry) => (typeof entry === "string" ? [singleLine(displayText(entry))] : []))
-    .filter(Boolean);
-  if (items.length === 0) return undefined;
-  const head = items
-    .slice(0, 2)
-    .map((entry) => `${prefix}${entry}`)
-    .join(", ");
-  return items.length > 2 ? `${head} +${items.length - 2}` : head;
-}
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
-}
-
-const INLINE_SGR_RESET = "\u001b[22;23;24;25;27;28;29;39m";
-
-function oneLineText(text: string, theme: Pick<Theme, "fg">): Component {
-  const line = (text.split("\n", 1)[0] ?? "").replaceAll("\t", "   ");
-  const ellipsis = theme.fg("dim", "…");
-  return {
-    invalidate() {},
-    render(width: number): string[] {
-      if (width <= 0) return [""];
-      if (visibleWidth(line) <= width) return [line];
-      const ellipsisWidth = visibleWidth(ellipsis);
-      if (width <= ellipsisWidth) return [ellipsis];
-      return [
-        `${sliceByColumn(line, 0, width - ellipsisWidth, true)}${INLINE_SGR_RESET}${ellipsis}`,
-      ];
-    },
-  };
-}
-
-export function renderWebCall(kind: Kind, args: unknown, theme: Theme) {
-  const record = isPlainObject(args) ? args : undefined;
-  const rawPrimary = kind === "search" ? record?.query : record?.url;
-  const argument = typeof rawPrimary === "string" ? singleLine(displayText(rawPrimary)) : "";
-  const hints: string[] = [];
-  if (kind === "fetch") {
-    const rawObjective = record?.objective;
-    const objective = typeof rawObjective === "string" ? singleLine(displayText(rawObjective)) : "";
-    if (objective) hints.push(objective);
-  } else {
-    const included = formatDomainCallHint(record?.include_domains);
-    if (included) hints.push(included);
-    const excluded = formatDomainCallHint(record?.exclude_domains, "-");
-    if (excluded) hints.push(excluded);
-    const rawAfter = record?.after_date;
-    const afterDate = typeof rawAfter === "string" ? singleLine(displayText(rawAfter)) : "";
-    if (afterDate) hints.push(`≥${afterDate}`);
-  }
-  return oneLineText(
-    theme.fg("toolTitle", theme.bold(`web_${kind}`)) +
-      (argument ? `  ${theme.fg("muted", argument)}` : "") +
-      (hints.length ? `  ${theme.fg("dim", hints.join(" · "))}` : ""),
-    theme,
-  );
-}
-
-export function renderWebResult(
+function expandedBody(
   kind: Kind,
-  result: AgentToolResult<unknown>,
-  { expanded }: ToolRenderResultOptions,
+  details: Static<typeof Details>,
+  read: (range: { start: number; end: number }) => string,
   theme: Theme,
-  context: RenderContext,
 ) {
-  const text = result.content
-    .flatMap((item) => (item.type === "text" ? [item.text] : []))
-    .join("\n");
-  if (context.isError) return new Text(theme.fg("error", displayText(text)), 0, 0);
-  const details = result.details;
-  if (!Check(Details, details)) {
-    throw new Error("Invalid web tool result details");
-  }
-  const { display } = details;
-  const read = (range: { start: number; end: number }) =>
-    displayText(text.slice(range.start, Math.min(range.end, display.previewLength)));
-  const sections = display.sections.filter(
-    (section) => section.heading.start < display.previewLength,
-  );
   const view = new Container();
-  const heading = (section: Static<typeof Display>["sections"][number], wrap: boolean) => {
-    const styled = theme.fg("toolTitle", theme.bold(singleLine(read(section.heading))));
-    return wrap ? new Text(styled, 0, 0) : oneLineText(styled, theme);
-  };
-  if (kind === "fetch" && sections[0]) view.addChild(heading(sections[0], expanded));
-  const dimItems = [PROVIDER_LABELS[details.provider]];
-  if (kind === "fetch" && (details.excerpts || Boolean(details.objective))) {
-    dimItems.push("excerpts");
-  }
-  if (kind === "search" && details.mode) dimItems.push(singleLine(displayText(details.mode)));
-  if (kind === "search" && details.resultCount !== undefined) {
-    dimItems.push(`${details.resultCount} ${details.resultCount === 1 ? "result" : "results"}`);
-  }
-  if (context.durationMs !== undefined) dimItems.push(`${(context.durationMs / 1000).toFixed(1)}s`);
-  const metadata = dimItems.filter(Boolean).map((item) => theme.fg("dim", item));
-  if (sections.length > 0) {
-    metadata.push(context.keyHint("app.tools.expand", expanded ? "to collapse" : "to expand"));
-  }
-  view.addChild(new Text(metadata.join(theme.fg("dim", " · ")), 0, 0));
-  if (details.omittedInvalidUrls) {
-    view.addChild(
-      new Text(
-        theme.fg("warning", `Omitted ${details.omittedInvalidUrls} unusable source URL(s).`),
-        0,
-        0,
-      ),
-    );
-  }
   if (details.truncated) {
     const notice = details.fullOutputPath
       ? "Output truncated; use read to continue."
@@ -280,45 +175,95 @@ export function renderWebResult(
       new Text(theme.fg("muted", `Full output: ${displayText(details.fullOutputPath)}`), 0, 0),
     );
   }
-  if (kind === "search" && details.resultCount === 0) {
-    view.addChild(
-      new Text(
-        theme.fg(
-          "muted",
-          details.omittedInvalidUrls ? "No usable results remain." : "No results found.",
-        ),
-        0,
-        0,
-      ),
-    );
-  }
-  if (expanded) {
-    for (const section of sections) {
-      view.addChild(new Spacer(1));
-      if (kind === "search") view.addChild(heading(section, true));
-      if (section.url) view.addChild(new Text(theme.fg("muted", read(section.url)), 0, 0));
-      const sectionMetadata = section.metadata
-        .map((range) => compactMetadataItem(read(range)))
-        .filter(Boolean)
-        .join(" · ");
-      if (sectionMetadata) {
-        view.addChild(new Text(theme.fg("dim", sectionMetadata), 0, 0));
-      }
-      if (kind === "fetch" && (section.url || sectionMetadata)) {
+  for (const section of details.display.sections) {
+    if (section.heading.start >= details.display.previewLength) break;
+    if (view.children.length) view.addChild(new Spacer(1));
+    if (kind === "search") {
+      const heading = theme.fg("toolTitle", theme.bold(singleLine(read(section.heading))));
+      view.addChild(new Text(heading, 0, 0));
+    }
+    if (section.url) view.addChild(new Text(theme.fg("muted", read(section.url)), 0, 0));
+    const metadata = section.metadata
+      .map(read)
+      .map(compactMetadataItem)
+      .filter(Boolean)
+      .join(" · ");
+    if (metadata) view.addChild(new Text(theme.fg("dim", metadata), 0, 0));
+    if (kind === "fetch" && (section.url || metadata)) view.addChild(new Spacer(1));
+    for (const [index, range] of section.body.entries()) {
+      const body = read(range);
+      if (!body) continue;
+      if (kind === "search") {
+        const label = section.bodyLabels?.[index] ?? (index > 0 ? "Page content" : "Summary");
         view.addChild(new Spacer(1));
+        view.addChild(new Text(theme.fg("dim", label), 0, 0));
       }
-      for (const [index, range] of section.body.entries()) {
-        const body = read(range);
-        if (body) {
-          if (kind === "search") {
-            const label = section.bodyLabels?.[index] ?? (index > 0 ? "Page content" : "Summary");
-            view.addChild(new Spacer(1));
-            view.addChild(new Text(theme.fg("dim", label), 0, 0));
-          }
-          view.addChild(new Markdown(body, 0, 0, getMarkdownTheme()));
-        }
-      }
+      view.addChild(new Markdown(body, 0, 0, getMarkdownTheme()));
     }
   }
-  return view;
+  return view.children.length ? { body: view } : {};
+}
+
+export function webRenderer(kind: Kind) {
+  return compactTool({
+    call(args, theme) {
+      const label = `web_${kind}`;
+      if (!args || typeof args !== "object") return { label };
+      const input = args as Record<string, unknown>;
+      const after = inline(input.after_date);
+      const hints =
+        kind === "fetch"
+          ? [inline(input.objective)]
+          : [
+              domains(input.include_domains),
+              domains(input.exclude_domains, "-"),
+              after && `≥${after}`,
+            ];
+      const target = inline(kind === "search" ? input.query : input.url);
+      const preview = hints.filter(Boolean).join(" · ");
+      return {
+        label,
+        target: target && theme.fg("muted", target),
+        preview: preview && theme.fg("dim", preview),
+      };
+    },
+    result({ content, details }, { isError, expanded, isPartial }, theme) {
+      const text = content.flatMap((item) => (item.type === "text" ? [item.text] : [])).join("\n");
+      if (isError || !Check(Details, details)) {
+        // Errors, streaming updates and older sessions can lack display ranges.
+        const output =
+          displayText(text).trim() || (isError ? "Error" : isPartial ? "Working" : "No output");
+        const summary = expanded ? output : (output.split("\n", 1)[0] ?? "");
+        return { summary: theme.fg(isError ? "error" : "toolOutput", summary) };
+      }
+      const { display, resultCount, omittedInvalidUrls, truncated, fullOutputPath } = details;
+      const read = (range: { start: number; end: number }) =>
+        displayText(text.slice(range.start, Math.min(range.end, display.previewLength)));
+      const warnings: string[] = [];
+      if (truncated) warnings.push(fullOutputPath ? "truncated" : "truncated, unsaved");
+      if (omittedInvalidUrls) {
+        if (resultCount === 0) warnings.push("no usable results");
+        warnings.push(`${omittedInvalidUrls} URL${omittedInvalidUrls === 1 ? "" : "s"} omitted`);
+      }
+      const summary = warnings.map((warning) => theme.fg("warning", warning));
+      const provider = PROVIDER_LABELS[details.provider];
+      if (kind === "search") {
+        if (resultCount !== undefined && (resultCount || !omittedInvalidUrls)) {
+          summary.push(`${resultCount} ${resultCount === 1 ? "result" : "results"}`);
+        }
+        summary.push(theme.fg("dim", provider));
+      } else {
+        if (details.excerpts || details.objective) summary.push("excerpts");
+        const title = display.sections[0] && singleLine(read(display.sections[0].heading));
+        if (title) summary.push(theme.fg("toolTitle", theme.bold(title)));
+      }
+      const meta = kind === "search" ? inline(details.mode) : provider;
+      return {
+        summary: summary.join(theme.fg("dim", " · ")),
+        ...(warnings.length ? { status: "warning" } : {}),
+        ...(meta ? { meta: theme.fg("dim", meta) } : {}),
+        ...(expanded ? expandedBody(kind, details, read, theme) : {}),
+      };
+    },
+  });
 }
