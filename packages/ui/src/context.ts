@@ -12,19 +12,34 @@ import {
   SettingsManager,
   type Theme,
 } from "@earendil-works/pi-coding-agent";
-import { Container, matchesKey, ScrollView, Text } from "@earendil-works/pi-tui";
+import { Container, matchesKey, ScrollView, Text, truncateToWidth } from "@earendil-works/pi-tui";
 import { formatTokens } from "./footer.ts";
 import { renderPanel, showPanel } from "./panel.ts";
+
+interface TokenRow {
+  label: string;
+  tokens: number;
+  count?: number;
+}
+
+function bySize(a: { tokens: number }, b: { tokens: number }) {
+  return b.tokens - a.tokens;
+}
+
+function tokenTotal(rows: TokenRow[]) {
+  return rows.reduce((sum, row) => sum + row.tokens, 0);
+}
 
 /** Estimate retained content, not the sum of billed tokens or historical prompt patches. */
 export function estimateComposition(messages: SessionProjection["messages"]) {
   const system = getCurrentSystemMessage(messages);
   const totals = {
-    "Tool results": 0,
     Conversation: 0,
-    "System & tools": system ? estimateTokens(system) : undefined,
+    "System & tools": system ? estimateTokens(system) : 0,
     Other: 0,
   };
+  // Keep model-visible ! commands separate even from a tool named "shell".
+  const groups = new Map<string | null, { count: number; tokens: number }>();
   let calls: ToolCall[] = [];
   const largest: { tokens: number; message: Result; calls: ToolCall[] }[] = [];
   for (const message of messages) {
@@ -34,11 +49,16 @@ export function estimateComposition(messages: SessionProjection["messages"]) {
       case "bashExecution":
       case "toolResult": {
         const tokens = estimateTokens(message);
-        totals["Tool results"] += tokens;
-        if (!tokens || (message.role === "bashExecution" && !message.output)) break;
+        if (!tokens) break;
+        const name = message.role === "bashExecution" ? null : message.toolName;
+        const group = groups.get(name) ?? { count: 0, tokens: 0 };
+        group.tokens += tokens;
+        group.count++;
+        groups.set(name, group);
+        if (message.role === "bashExecution" && !message.output) break;
         largest.push({ tokens, message, calls });
         // Stable sort keeps projection order for ties, including at the cutoff.
-        largest.sort((a, b) => b.tokens - a.tokens);
+        largest.sort(bySize);
         if (largest.length > 5) largest.pop();
         break;
       }
@@ -54,8 +74,25 @@ export function estimateComposition(messages: SessionProjection["messages"]) {
         totals.Other += estimateTokens(message);
     }
   }
+  const tools = Array.from(groups, ([name, group]) => ({
+    label: name === null ? "! shell" : toolLabel(name),
+    ...group,
+  })).sort(bySize);
+  if (tools.length > 4) {
+    const other = { label: "Other tools", count: 0, tokens: 0 };
+    for (const group of tools.splice(4)) {
+      other.count += group.count;
+      other.tokens += group.tokens;
+    }
+    tools.push(other);
+  }
+  const categories = Object.entries({ "Tool results": tokenTotal(tools), ...totals })
+    .filter(([, tokens]) => tokens > 0)
+    .map(([label, tokens]) => ({ label, tokens }))
+    .sort(bySize);
   return {
-    totals,
+    categories,
+    tools,
     largest: largest.map(({ tokens, message, calls }) => ({
       tokens,
       label: resultLabel(message, calls),
@@ -109,23 +146,66 @@ function resultTarget(message: ToolResultMessage, calls: ToolCall[]) {
   }
 }
 
+function toolLabel(name: string) {
+  if (!/^[\w.:-]+$/u.test(name)) return "tool";
+  return name.length > 32 ? `${name.slice(0, 31)}…` : name;
+}
+
 function resultLabel(message: Result, calls: ToolCall[]) {
   if (message.role === "bashExecution") {
     if (message.cancelled) return "shell (cancelled)";
     return message.exitCode ? "shell (error)" : "shell";
   }
-  const name = /^[\w.:-]+$/u.test(message.toolName) ? message.toolName : "tool";
-  return [
-    name.length > 32 ? `${name.slice(0, 31)}…` : name,
-    resultTarget(message, calls),
-    message.isError && "(error)",
-  ]
+  return [toolLabel(message.toolName), resultTarget(message, calls), message.isError && "(error)"]
     .filter(Boolean)
     .join(" ");
 }
 
 function estimate(tokens: number | null | undefined) {
   return tokens == null ? "unknown" : `~${formatTokens(tokens)}`;
+}
+
+// Only bar lengths and styling depend on the current terminal.
+function chart(title: string, rows: TokenRow[]) {
+  const total = tokenTotal(rows);
+  const heading = `${title} · ${estimate(total)}`;
+  const data = rows.map(({ label, tokens, count }) => {
+    const share = tokens / total;
+    return {
+      label,
+      count: count ? ` ×${count}` : "",
+      size: estimate(tokens),
+      share,
+      percent: share < 0.01 ? "<1%" : `${Math.round(share * 100)}%`,
+    };
+  });
+  const labels = Math.max(0, ...data.map((row) => row.label.length));
+  const counts = Math.max(0, ...data.map((row) => row.count.length));
+  const sizes = Math.max(0, ...data.map((row) => row.size.length));
+
+  return (theme: Theme, width: number) => {
+    const room = width - counts - sizes - 6; // Two gaps and a four-column percentage.
+    // Reserve bar space after a full category name. On smaller screens keep
+    // estimates, counts and percentages together before spending space on bars.
+    const labelWidth = Math.min(labels, room >= 20 ? room - 6 : Math.max(8, room));
+    const barWidth = Math.min(32, room - labelWidth - 1);
+    return [
+      theme.fg("accent", heading),
+      ...data.map(({ label, count, size, share, percent }) => {
+        const name = truncateToWidth(label, labelWidth, "…", true);
+        const values = `${size.padStart(sizes)} ${percent.padStart(4)}`;
+        let bar = "";
+        if (barWidth >= 4) {
+          const filled = Math.round(share * barWidth);
+          bar =
+            theme.fg("accent", "█".repeat(filled)) +
+            theme.fg("dim", "░".repeat(barWidth - filled)) +
+            " ";
+        }
+        return `${name}${count.padStart(counts)} ${bar}${values}`;
+      }),
+    ];
+  };
 }
 
 export function renderCapacity(
@@ -165,33 +245,35 @@ export async function inspectContext(pi: ExtensionAPI, ctx: ExtensionContext) {
   const compactions = sessionManager
     .getBranch()
     .filter((entry) => entry.type === "compaction").length;
-  const { totals, largest } = estimateComposition(sessionManager.buildSessionProjection().messages);
+  const { categories, tools, largest } = estimateComposition(
+    sessionManager.buildSessionProjection().messages,
+  );
+  const overview = chart("Estimated composition", categories);
+  const breakdown = chart("Tool results by type", tools);
+  const results = largest.map(({ tokens, label }) => `  ${estimate(tokens).padEnd(8)}${label}`);
+  const used = `Used ${estimate(usage?.tokens)} / ${size ? formatTokens(size) : "?"} · ${percent} · ${compactions} compaction${compactions === 1 ? "" : "s"}`;
 
   await showPanel(
     ctx,
     // Freeze the snapshot data on open; theme changes restyle the frozen snapshot and resizing reflows it.
     (tui, theme, keys, close) => {
-      const row = (label: string, value: string) => `${label.padEnd(16)}${value}`;
+      let showTools = false;
       const formatSnapshot = (width: number) => {
-        const lines = [
-          theme.fg(
-            "accent",
-            `Used ${estimate(usage?.tokens)} / ${size ? formatTokens(size) : "?"} · ${percent} · ${compactions} compaction${compactions === 1 ? "" : "s"}`,
-          ),
-          ...renderCapacity(theme, width, usage, enabled ? reserveTokens : undefined),
-          "",
-          theme.fg("accent", "Estimated composition"),
-          ...Object.entries(totals).map(([label, tokens]) => row(label, estimate(tokens))),
-          "",
-        ];
-        if (largest.length) {
+        const lines = showTools
+          ? breakdown(theme, width)
+          : [
+              theme.fg("accent", used),
+              ...renderCapacity(theme, width, usage, enabled ? reserveTokens : undefined),
+              ...overview(theme, width),
+            ];
+        if (results.length) {
           lines.push(
             theme.fg("accent", "Largest retained tool results"),
-            ...largest.map(({ tokens, label }) => `  ${estimate(tokens).padEnd(8)}${label}`),
-            "",
+            ...(showTools ? results : results.slice(0, 3)),
           );
+        } else if (showTools && !tools.length) {
+          lines.push(theme.fg("muted", "No retained tool results."));
         }
-        lines.push(theme.fg("muted", "Local estimates, not window totals or billed tokens."));
         return lines.join("\n");
       };
       const text = new Text("", 0, 0);
@@ -199,6 +281,7 @@ export async function inspectContext(pi: ExtensionAPI, ctx: ExtensionContext) {
       container.addChild(text);
       const view = new ScrollView(container, { scrollbar: "hidden" });
       const cancel = keys.getKeys("tui.select.cancel")[0];
+      const tab = keys.getKeys("tui.input.tab")[0];
       return {
         invalidate() {
           view.invalidate();
@@ -206,7 +289,10 @@ export async function inspectContext(pi: ExtensionAPI, ctx: ExtensionContext) {
         handleInput(data) {
           if (keys.matches(data, "tui.select.cancel") || (!cancel && matchesKey(data, "escape")))
             close();
-          else if (keys.matches(data, "tui.select.up")) view.scrollBy(-1);
+          else if (keys.matches(data, "tui.input.tab")) {
+            showTools = !showTools;
+            view.scrollToStart();
+          } else if (keys.matches(data, "tui.select.up")) view.scrollBy(-1);
           else if (keys.matches(data, "tui.select.down")) view.scrollBy(1);
           else if (keys.matches(data, "tui.select.pageUp")) view.scrollBy(-view.viewportHeight);
           else if (keys.matches(data, "tui.select.pageDown")) view.scrollBy(view.viewportHeight);
@@ -219,7 +305,9 @@ export async function inspectContext(pi: ExtensionAPI, ctx: ExtensionContext) {
             const body = view.render(inner);
             view.updateLayout(body.length, height, () => tui.requestRender());
             const end = Math.min(body.length, view.scrollTop + height);
-            const hints = [`${cancel ?? "escape"} close`];
+            const hints = [];
+            if (tab) hints.push(`${tab} ${showTools ? "back" : "tools"}`);
+            hints.push(`${cancel ?? "escape"} close`);
             if (body.length > height) hints.push(`${view.scrollTop + 1}–${end}/${body.length}`);
             return {
               title: "Context",

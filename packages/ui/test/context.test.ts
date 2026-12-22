@@ -117,27 +117,43 @@ test("composition and largest results share the edited, compacted branch project
   const hidden = sm.appendCustomMessageEntry("obsolete", obsolete, true);
   sm.appendContextEdit(hidden, null);
   const leaf = sm.appendCustomMessageEntry("subagent:result", "report", false, { extra: obsolete });
-  const active = {
-    "Tool results": 1 + estimateTokens(bash) + estimateTokens(silent),
-    Conversation: estimateTokens(assistant) + estimateTokens(edited),
-    "System & tools": system,
-    Other: 2,
-  };
+  const shell = estimateTokens(bash) + estimateTokens(silent);
+  const categories = [
+    { label: "Conversation", tokens: estimateTokens(assistant) + estimateTokens(edited) },
+    { label: "System & tools", tokens: system },
+    { label: "Tool results", tokens: shell + 1 },
+  ];
+  const tools = [
+    { label: "! shell", count: 2, tokens: shell },
+    { label: "read", count: 1, tokens: 1 },
+  ];
   const largest = [
     { tokens: estimateTokens(bash), label: "shell" },
     { tokens: 1, label: "read …/README.md" },
   ];
-  assert.deepEqual(snapshot(), { totals: active, largest });
+  assert.deepEqual(snapshot(), {
+    categories: [...categories, { label: "Other", tokens: 2 }],
+    tools,
+    largest,
+  });
   sm.appendCompaction("summary", null, 40000);
   assert.deepEqual(snapshot(), {
-    totals: { "Tool results": 0, Conversation: 0, "System & tools": system, Other: 2 },
+    categories: [
+      { label: "System & tools", tokens: system },
+      { label: "Other", tokens: 2 },
+    ],
+    tools: [],
     largest: [],
   });
   sm.branchWithSummary(leaf, "back");
-  assert.deepEqual(snapshot(), { totals: { ...active, Other: 3 }, largest });
+  assert.deepEqual(snapshot(), {
+    categories: [...categories, { label: "Other", tokens: 3 }],
+    tools,
+    largest,
+  });
 });
 
-test("rank five results by their actual estimates, retaining projection order on ties", () => {
+test("rank results and tool types separately with stable ties, counting Codemode only once", () => {
   const assistant = fauxAssistantMessage([
     fauxToolCall("read", { path: "package.json" }, { id: "file" }),
     fauxToolCall("bash", { command: "npm test" }, { id: "test" }),
@@ -161,12 +177,21 @@ test("rank five results by their actual estimates, retaining projection order on
     testRun,
     result("third", "b", "same"),
     image,
+    result("third", "c", "same"),
+    result("empty", "d", ""),
   ];
-  const { totals, largest } = estimateComposition([assistant, ...results]);
-  assert.equal(
-    totals["Tool results"],
-    results.reduce((n, item) => n + estimateTokens(item), 0),
-  );
+  const { categories, tools, largest } = estimateComposition([assistant, ...results]);
+  assert.deepEqual(categories, [
+    { label: "Tool results", tokens: results.reduce((n, item) => n + estimateTokens(item), 0) },
+    { label: "Conversation", tokens: estimateTokens(assistant) },
+  ]);
+  assert.deepEqual(tools, [
+    { label: "read", count: 1, tokens: estimateTokens(image) },
+    { label: "codemode", count: 1, tokens: estimateTokens(script) },
+    { label: "bash", count: 1, tokens: estimateTokens(testRun) },
+    { label: "third", count: 2, tokens: 2 },
+    { label: "Other tools", count: 2, tokens: 2 },
+  ]);
   assert.deepEqual(largest, [
     { tokens: estimateTokens(image), label: "read package.json" },
     { tokens: estimateTokens(script), label: "codemode 2 nested calls" },
@@ -211,7 +236,7 @@ test("omit unsafe targets, raw arguments, controls, and incomplete nested counts
     complete: false,
     calls: [{ id: "script/1", name: "read", status: "unfinished" }],
   };
-  const { largest } = estimateComposition([
+  const { largest, tools } = estimateComposition([
     assistant,
     result("read", "path", "private"),
     result("read", "control", "private"),
@@ -222,5 +247,9 @@ test("omit unsafe targets, raw arguments, controls, and incomplete nested counts
   assert.deepEqual(
     largest.map((item) => item.label),
     ["read", "read", "bash", "codemode", "tool"],
+  );
+  assert.deepEqual(
+    tools.map(({ label }) => label),
+    ["read", "bash", "codemode", "tool"],
   );
 });

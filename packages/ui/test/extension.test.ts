@@ -17,7 +17,7 @@ import {
   SessionManager,
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
-import type { Terminal } from "@earendil-works/pi-tui";
+import { getKeybindings, type Terminal } from "@earendil-works/pi-tui";
 import { notificationFormatter } from "../src/notifications.ts";
 
 const uiRoot = fileURLToPath(new URL("../", import.meta.url));
@@ -237,14 +237,24 @@ test("/context snapshots the active window without sending a prompt or consuming
   sm.branch(before);
   sm.appendCompaction("retained", null, 800);
   sm.appendCompaction("latest", null, 500);
-  sm.appendMessage({
-    role: "toolResult",
-    toolName: "read",
-    toolCallId: "no-retained-call",
-    content: [{ type: "text", text: "result body".repeat(40) }],
-    isError: false,
-    timestamp: 1,
-  });
+  sm.appendMessage({ role: "user", content: "user".repeat(50), timestamp: 0 });
+  for (const [toolName, tokens] of [
+    ["read", 110],
+    ["bash", 40],
+    ["grep", 20],
+    ["read", 10],
+    ["edit", 10],
+    ["write", 8],
+  ] as const) {
+    sm.appendMessage({
+      role: "toolResult",
+      toolName,
+      toolCallId: `${toolName}-${tokens}`,
+      content: [{ type: "text", text: "body".repeat(tokens) }],
+      isError: false,
+      timestamp: 1,
+    });
+  }
   const leaf = sm.getLeafId();
 
   let usage: ReturnType<typeof session.getContextUsage> = {
@@ -275,16 +285,37 @@ test("/context snapshots the active window without sending a prompt or consuming
   const view = session.prompt("/context");
   await t.waitFor(() => assert.match(output(), /Estimated composition/u));
   assert.match(output(), /^── Context ─{69}$/mu);
-  assert.match(output(), /Used unknown \/ 200k · \? · 2 compactions\n\nEstimated composition/u);
-  assert.match(output(), /── escape close .*──\s+─+\s+preserve me/u);
+  assert.match(
+    output(),
+    /Used unknown \/ 200k · \? · 2 compactions\nEstimated composition · ~250/u,
+  );
+  assert.match(
+    output(),
+    /Tool results\s+█{25}░{7}\s+~198\s+79%\nConversation\s+█{6}░{26}\s+~50\s+20%\nOther\s+░{32}\s+~2\s+<1%/u,
+  );
+  assert.match(output(), /── tab tools · escape close .*──\s+─+\s+preserve me/u);
   assert.doesNotMatch(output(), /inactive|latest/u);
   const reads = projection.mock.callCount();
   usage = { tokens: 84_000, contextWindow: 200_000, percent: 42 };
   clear();
+  input("\t");
+  await t.waitFor(() => assert.match(output(), /Tool results by type · ~198/u));
+  assert.match(output(), /read\s+×2 █{19}░{13}\s+~120\s+61%/u);
+  assert.match(output(), /Other tools ×1 █░{31}\s+~8\s+4%/u);
+  assert.match(output(), /~110\s+read\s+~40\s+bash\s+~20\s+grep\s+~10\s+read\s+~10\s+edit/u);
+  assert.match(output(), /tab back · escape close/u);
+  assert.doesNotMatch(output(), /~8\s+write/u);
+  clear();
   setColumns(30);
-  input("\u001b[F");
-  await t.waitFor(() => assert.match(output(), /unknown/u));
+  input("\t");
+  await t.waitFor(() => assert.match(output(), /Used unknown/u));
+  assert.match(output(), /Tool results █{6}░ ~198\s+79%/u);
   assert.doesNotMatch(output(), /~84k/u);
+  clear();
+  setColumns(22);
+  input("\t");
+  await t.waitFor(() => assert.match(output(), /tab back/u));
+  assert.match(output(), /Other to… ×1\s+~8\s+4%/u);
   setColumns(80);
   input("\u001b");
   await view;
@@ -295,7 +326,8 @@ test("/context snapshots the active window without sending a prompt or consuming
   await t.waitFor(() => assert.match(output(), /Used ~84k \/ 200k · 42\.0% · 2 compactions/u));
   assert.match(output(), /^█{34}░{38}▒{8}$/mu);
   assert.match(output(), /~96k available before auto-compaction · 20k reserved/u);
-  assert.match(output(), /Largest retained tool results[\s\S]*~110\s+read/u);
+  assert.match(output(), /Largest retained tool results\s+~110\s+read\s+~40\s+bash\s+~20\s+grep/u);
+  assert.doesNotMatch(output(), /~10\s+(read|edit)/u);
 
   const bar = () =>
     rawOutput()
@@ -331,6 +363,15 @@ for (const tuiMode of ["regular", "fullscreen"] as const) {
     const mode = new InteractiveMode(runtime, { terminal, tuiMode, verbose: false });
     await mode.init();
     t.after(() => mode.stop());
+    const keys = getKeybindings();
+    const bindings = keys.getUserBindings();
+    keys.setUserBindings({
+      ...bindings,
+      "tui.input.tab": "t",
+      "tui.select.pageDown": "j",
+      "tui.select.cancel": "q",
+    });
+    t.after(() => keys.setUserBindings(bindings));
     const ui = session.extensionRunner.getUIContext();
     ui.setEditorText("draft");
     const view = session.prompt("/context");
@@ -349,9 +390,17 @@ for (const tuiMode of ["regular", "fullscreen"] as const) {
     assert.equal(await question, "preview");
     await t.waitFor(() => assert.match(output(), /── Context ─/u));
     clear();
-    input("\u001b[6~");
-    await t.waitFor(() => assert.match(output(), /System & tools/u));
-    input("\u001b");
+    input("j");
+    await t.waitFor(() => assert.match(output(), /Largest retained tool results/u));
+    assert.match(output(), /t tools · q close/u);
+    clear();
+    input("t");
+    await t.waitFor(() => assert.match(output(), /Tool results by type/u));
+    assert.match(output(), /edit ×1 █{32}\s+~\d+\s+100%/u);
+    clear();
+    input("t");
+    await t.waitFor(() => assert.match(output(), /Used /u));
+    input("q");
     await view;
     input("x");
     assert.equal(ui.getEditorText(), "draftx");
