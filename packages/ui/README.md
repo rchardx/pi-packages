@@ -57,7 +57,7 @@ before styling other fields or building unpadded expanded components.
 
 ### Inspector panels
 
-The `/background`, `/subagents` and `/context` inspectors open above the
+The `/background`, `/subagents`, `/context` and `/trace` inspectors open above the
 editor. They span the terminal width without covering the conversation or
 replacing the draft. The panel takes at most 40% of the rows (minimum one).
 The title and shortcuts sit in horizontal rules when space allows. A `›`
@@ -70,6 +70,24 @@ Closing the panel returns keyboard input to the unchanged draft.
 The `@rchardx/pi-ui/panel` subpath provides `showPanel` for mounting and
 focus, `renderPanel` for layout and `panelItem` for selectable rows.
 Callers own selection, scrolling and updates.
+
+### Request trace
+
+Run `/trace` in the TUI for the last 12 assistant responses recorded on the
+current branch, newest selected. This is a snapshot of history, including
+failed and aborted attempts, not a log of HTTP retries. It does not start a
+request or include separate usage records. Compactions and changes of the
+responding model separate rows. Times are local. Bars share the longest
+duration in the snapshot as their scale.
+
+Use Up/Down, Page Up/Down or Home/End to navigate. Enter opens details; Esc
+returns or closes. Details include the responding provider and model,
+requested thinking level, stop reason, token counts and tool names, never
+arguments, response bodies or reasoning text. Prompt includes cache reads
+and writes. Reasoning tokens, when reported, are part of output. The tok/s
+column divides reported output by the full response duration, **including**
+initial wait time. Missing timing, failed or cancelled responses and
+unavailable rates show a dash rather than an inferred speed.
 
 ### Two-line inline statusline footer
 

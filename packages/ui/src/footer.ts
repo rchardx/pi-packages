@@ -99,6 +99,15 @@ export function orderExtensionStatuses(statuses: ReadonlyMap<string, string>): s
   });
 }
 
+export function promptStats({
+  input,
+  cacheRead,
+  cacheWrite,
+}: Pick<UsageTotals, "input" | "cacheRead" | "cacheWrite">) {
+  const tokens = input + cacheRead + cacheWrite;
+  return { tokens, hitRate: tokens > 0 ? (cacheRead / tokens) * 100 : undefined };
+}
+
 export function accumulateSessionStats(entries: readonly SessionEntry[]): {
   usageTotals: UsageTotals;
   latestCacheHitRate?: number;
@@ -123,12 +132,7 @@ export function accumulateSessionStats(entries: readonly SessionEntry[]): {
       add(entry.usage);
     } else if (entry.type === "message" && entry.message.role === "assistant") {
       add(entry.message.usage);
-      const latestPromptTokens =
-        entry.message.usage.input + entry.message.usage.cacheRead + entry.message.usage.cacheWrite;
-      latestCacheHitRate =
-        latestPromptTokens > 0
-          ? (entry.message.usage.cacheRead / latestPromptTokens) * 100
-          : undefined;
+      latestCacheHitRate = promptStats(entry.message.usage).hitRate;
     } else if (
       entry.type === "message" &&
       entry.message.role === "toolResult" &&
