@@ -14,13 +14,13 @@ import {
   singleLine,
   validateMessage,
 } from "./protocol.ts";
-import { type Execution, type RunnerOptions, startChild } from "./runner.ts";
+import { type Execution, type ExecutionBudget, type RunnerOptions, startChild } from "./runner.ts";
 
-export interface Task {
+export interface Task extends ExecutionBudget {
   id: string;
   role?: string;
   task: string;
-  startedAt: number;
+  finishedAt?: number;
   cancelRequested: boolean;
   execution?: Execution;
   result?: Result;
@@ -198,7 +198,6 @@ export class Tasks {
 
   launch(launch: Launch, signal?: AbortSignal, maxConcurrent = MAX_CONCURRENT): Promise<string> {
     const id = randomUUID();
-    const startedAt = Date.now();
     return this.start(
       launch,
       {
@@ -211,7 +210,7 @@ export class Tasks {
       (execution) => {
         const task: Task = {
           id,
-          startedAt,
+          ...execution.budget,
           execution,
           task: launch.task,
           cancelRequested: false,
@@ -220,6 +219,7 @@ export class Tasks {
         this.records.set(id, task);
         void execution.done.then((result) => {
           if (this.closed) return;
+          task.finishedAt = Date.now();
           task.result = result;
           delete task.execution;
           if (!task.cancelRequested) this.options.onChange?.();

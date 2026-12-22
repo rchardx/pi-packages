@@ -14,23 +14,38 @@ function statusOf(task: Task) {
 function describe(task: Task) {
   const progress = task.execution?.progress;
   const { requests = 0, tokens = 0 } = task.result ?? progress ?? {};
+  const elapsedMs = Math.max(0, (task.finishedAt ?? Date.now()) - task.startedAt);
   return {
-    label: task.role
-      ? `${activitySummary(task.role)} · ${task.id.slice(0, 8)}`
-      : task.id.slice(0, 8),
-    elapsed: formatDuration(Date.now() - task.startedAt),
-    usage: `${requests} request${requests === 1 ? "" : "s"} · ${tokens} tokens`,
+    requests,
+    tokens,
+    turns: `${requests}/${task.maxRequests}`,
+    elapsedMs,
+    elapsed: formatDuration(elapsedMs),
     task: activitySummary(task.task),
     activity: progress?.activity,
     status: statusOf(task),
   };
 }
 
-function detailLines(task: Task, theme: Theme) {
+function detailLines(task: Task, theme: Theme, width: number) {
   const info = describe(task);
+  const remaining = task.deadlineMs - info.elapsedMs;
+  const time =
+    `${info.elapsed}/${formatDuration(task.deadlineMs)}` +
+    (task.result ? "" : ` · ${formatDuration(remaining)} left`);
+  // Both bars share the space left after labels, gaps and exact counts.
+  const size = Math.min(16, width - 9 - Math.max(info.turns.length, time.length));
+  function bar(used: number, limit: number) {
+    if (size < 6) return "";
+    const filled = used === 0 ? 0 : Math.min(size, Math.max(1, Math.floor((size * used) / limit)));
+    const blocks = theme.fg("accent", "█".repeat(filled));
+    return `${blocks}${theme.fg("dim", "░".repeat(size - filled))}  `;
+  }
   const lines = [
+    `Turns  ${bar(info.requests, task.maxRequests)}${info.turns}`,
+    `Time   ${bar(info.elapsedMs, task.deadlineMs)}${time}`,
+    theme.fg("muted", `${info.tokens} tokens`),
     task.role ? `${activitySummary(task.role)} · ${task.id}` : task.id,
-    theme.fg("muted", info.usage),
     `${theme.fg("accent", "Task")}  ${info.task}`,
   ];
   if (info.status) return lines;
@@ -60,7 +75,7 @@ export async function inspectSubagents(ctx: ExtensionContext, tasks: Tasks, firs
       const view = new ScrollView(
         {
           render: (width) =>
-            detailLines(selected, theme).flatMap((line) => wrapTextWithAnsi(line, width)),
+            detailLines(selected, theme, width).flatMap((line) => wrapTextWithAnsi(line, width)),
           invalidate() {},
         },
         { scrollbar: "hidden" },
@@ -90,8 +105,7 @@ export async function inspectSubagents(ctx: ExtensionContext, tasks: Tasks, firs
         }
         return {
           title: `Subagent · ${selected.id.slice(0, 8)}`,
-          status:
-            statusOf(selected) ?? `running · ${formatDuration(Date.now() - selected.startedAt)}`,
+          status: statusOf(selected) ?? "running",
           lines: body.slice(view.scrollTop, end),
           hints,
         };
@@ -104,9 +118,18 @@ export async function inspectSubagents(ctx: ExtensionContext, tasks: Tasks, firs
         const lines = [];
         for (const task of rows.slice(start, start + size)) {
           const info = describe(task);
-          const metadata = info.status ? info.usage : `${info.usage} · ${info.elapsed}`;
+          const id = task.id.slice(0, 8);
+          const label = task.role ? `${activitySummary(task.role)} · ${id}` : id;
+          const metadata = `${info.turns} turns · ${info.elapsed}`;
+          const compact = width < metadata.length + 20;
           lines.push(
-            panelItem(theme, width, task.id === selected.id, info.label, metadata),
+            panelItem(
+              theme,
+              width,
+              task.id === selected.id,
+              compact ? `${info.turns} · ${info.elapsed}  ${id}` : label,
+              compact ? "" : metadata,
+            ),
             `  ${info.task}`,
             theme.fg("muted", `  ${info.status ?? formatActivity(info.activity)}`),
           );

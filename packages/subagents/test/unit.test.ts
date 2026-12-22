@@ -889,6 +889,7 @@ test("Tasks unifies ordinary and managed concurrency while isolating ordinary su
     const received: MessageEnvelope[] = [];
     let stopping = false;
     const execution: Execution = {
+      budget: { startedAt: Date.now(), maxRequests: MAX_REQUESTS, deadlineMs: DEADLINE_MS },
       progress: undefined,
       ready: ready.promise,
       done: done.promise,

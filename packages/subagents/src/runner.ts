@@ -47,7 +47,14 @@ function resolvePiCliPath(): string {
 export type CancelClaim =
   { accepted: true; done: Promise<Result> } | { accepted: false; reason: "stopping" | "finished" };
 
+export interface ExecutionBudget {
+  readonly startedAt: number;
+  readonly maxRequests: number;
+  readonly deadlineMs: number;
+}
+
 export interface Execution {
+  readonly budget: ExecutionBudget;
   readonly progress: Progress | undefined;
   ready: Promise<void>;
   done: Promise<Result>;
@@ -189,7 +196,11 @@ export function startChild(launch: Launch, options: RunnerOptions = {}): Executi
     () => stop("timed_out", "Child startup timed out."),
     options.startupMs ?? STARTUP_MS,
   );
-  const deadlineDurationMs = options.deadlineMs ?? launch.deadlineMs ?? DEADLINE_MS;
+  const budget = {
+    startedAt: Date.now(),
+    maxRequests: childConfig.maxRequests,
+    deadlineMs: options.deadlineMs ?? launch.deadlineMs ?? DEADLINE_MS,
+  };
   let deadline: NodeJS.Timeout | undefined;
   const clearDeadline = () => {
     if (!deadline) return;
@@ -200,7 +211,7 @@ export function startChild(launch: Launch, options: RunnerOptions = {}): Executi
     clearDeadline();
     deadline = setTimeout(
       () => stop("timed_out", "Child execution deadline exceeded."),
-      deadlineDurationMs,
+      budget.deadlineMs,
     );
   };
   if (!launch.keepAlive) armDeadline();
@@ -414,8 +425,13 @@ export function startChild(launch: Launch, options: RunnerOptions = {}): Executi
   return {
     ready,
     done,
+    budget,
     get progress() {
-      return reason || result || exited || settled ? undefined : progress;
+      if (!reason && !result && !exited && !settled) return progress;
+      // While teardown drains, keep ordinary inspector counts but not stale tool activity.
+      if (launch.managed) return undefined;
+      const usage = result ?? progress;
+      return usage && { requests: usage.requests, tokens: usage.tokens };
     },
     run() {
       if (!started && !settled && !exited && !reason) {

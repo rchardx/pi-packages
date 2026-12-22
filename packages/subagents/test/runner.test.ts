@@ -55,6 +55,7 @@ test("startChild handles IPC handshake, stdout draining, timeouts, crashes, and 
     },
   );
   await ok.ready;
+  assert.equal(ok.budget.maxRequests, 12);
   ok.run();
   assert.deepEqual(await ok.done, success);
 
@@ -102,6 +103,7 @@ test("startChild handles IPC handshake, stdout draining, timeouts, crashes, and 
     graceMs: 2_000,
   });
   await timedOut.ready;
+  assert.equal(timedOut.budget.deadlineMs, 600);
   timedOut.run();
   await waitForFile(sigtermFlag);
   assert.deepEqual(timedOut.tryCancel(), { accepted: false, reason: "stopping" });
@@ -148,7 +150,7 @@ test("startChild handles IPC handshake, stdout draining, timeouts, crashes, and 
     entries: [{ summary: "bash", state: "running" }],
   });
   const stopping = stubborn.cancel();
-  assert.equal(stubborn.progress, undefined);
+  assert.deepEqual(stubborn.progress, { requests: 2, tokens: 45 });
   const cancelled = await stopping;
   assert.equal(cancelled.status, "cancelled");
   assert.equal(cancelled.requests, 2);
@@ -170,7 +172,7 @@ test("startChild handles IPC handshake, stdout draining, timeouts, crashes, and 
   await crashed.ready;
   crashed.run();
   assert.match((await crashed.done).report, /exit 2[\s\S]*boom[\s\S]*write out\.txt \(error\)/u);
-  assert.equal(crashed.progress, undefined);
+  assert.deepEqual(crashed.progress, { requests: 1, tokens: 12 });
 });
 
 if (process.platform !== "win32") {

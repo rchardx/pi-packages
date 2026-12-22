@@ -56,21 +56,36 @@ without covering the conversation:
 
 ```text
 ── Subagents ───────────────────────────────────── 2 running ──
-› 550e8400                    8 requests · 124000 tokens · 1m12s
+› 550e8400                                 8/64 turns · 1m12s
   Implement config validation and run tests.
   … bash npm test (+1 more)
-  explorer · 6ba7b810             2 requests · 2300 tokens · 18s
+  explorer · 6ba7b810                        2/16 turns · 18s
   Review documentation changes.
   ✓ read README.md
 ── escape close · enter view · up/down select ──────────────────
 ```
 
-Use Up/Down to select a child and Enter to see its full UUID, task preview,
-request and token counts, and up to eight recent tool calls. Scroll long details
-with Up/Down, Page Up/Down, or Home/End. Esc returns to the list or closes it
-without stopping a child. The inspector respects Pi's `tui.select.*` bindings.
-If the selected child finishes, its status remains visible until you change
-selection or close the list.
+Each row shows admitted model turns against the child's `maxRequests` and
+elapsed time, including startup. Use Up/Down to select a child and Enter to see
+its budgets, token count, full UUID, task preview, and up to eight recent tool
+calls. The bars show how much of each budget has been used (`█`) or remains
+(`░`), with role overrides applied at launch:
+
+```text
+Turns  ████████░░░░░░░░  8/16
+Time   ████░░░░░░░░░░░░  1m15s/5m0s · 3m45s left
+124000 tokens
+```
+
+Time left is the remaining execution deadline, not an estimate of when the
+child will finish. It updates on redraw, without polling. Narrow terminals
+prioritize the counts over the bars. If the selected child finishes, its status
+and final usage stay visible with elapsed time frozen until you change selection
+or close the list.
+
+Scroll long details with Up/Down, Page Up/Down, or Home/End. Esc returns to the
+list or closes it without stopping a child. The inspector respects Pi's
+`tui.select.*` bindings.
 
 The list updates as children report progress. It shows a running tool and the
 number of other concurrent calls, or the most recently finished tool (`✓` success,
