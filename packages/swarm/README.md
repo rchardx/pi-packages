@@ -39,20 +39,25 @@ follow-up turns without repeating `/swarm`. Enter `/swarm` with no arguments to
 inspect the swarm without starting a model turn or consuming board posts. RPC
 returns a text summary.
 
-In the TUI, `/swarm` opens the live **Workers** panel above the editor. Each
-worker shows its state, role (if set), elapsed time since the current cycle
-started, and a brief preview. Time in `waiting` counts toward that cycle.
+In the TUI, `/swarm` opens a live panel above the editor. Use Tab to switch
+between **Workers** and **Board**.
+
+- **Workers** shows each worker's state, role (if set), cycle time (including
+  time in `waiting`), and brief preview. Press Enter for the full brief and
+  previews of recent posts sent or received during this assignment. A selected
+  worker that exits stays marked `left` with its original brief until you move
+  the selection, even if another worker joins under the same name.
+- **Board** shows the latest 16 posts, including assignments, with the newest
+  selected initially. Each preview shows the sender, recipients, and message.
+  Press Enter to read the full post as Markdown. New posts don't move your
+  selection. If the selected post leaves the list, its ID stays marked until
+  you move to another post.
+- Use Up/Down, Page Up/Down, Home or End to select or scroll. Esc returns to
+  the list, then closes the panel and restores focus to the unchanged editor
+  draft. The panel uses Pi's `tui.input.tab` and `tui.select.*` bindings.
+
 If automatic peer wakeups pause, the footer shows `peers paused`. The panel
 explains how to resume them: the coordinator must use `post` or `add`.
-
-- Use Up/Down to select a worker and Enter to read its full brief. A selected
-  worker that exits stays marked `left` until you move the selection, even if
-  another worker joins under the same name.
-- Select **Recent board posts** and press Enter for the latest 16 previews.
-- Use Up/Down, Page Up/Down, Home or End to navigate. Esc returns to the list,
-  then closes the panel and restores focus to the unchanged editor draft.
-  Movement, paging, confirmation and cancellation use Pi's `tui.select.*`
-  bindings.
 
 In the TUI, each coordinator operation and each `swarm:board` update occupies
 one collapsed row. Board updates show the latest addressed post and mark
