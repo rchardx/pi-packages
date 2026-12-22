@@ -60,8 +60,8 @@ test("branch changes discard abandoned slots and compaction separates retained a
   assert.equal(view.tool("lost"), undefined);
   assert.ok(view.tool("a"));
   history.appendCompaction("summary", kept, 2000);
-  calls(history, "c");
   assert.equal(view.tool("a"), undefined);
+  calls(history, "c");
   const read = (id: string) => {
     const s = view.tool(id);
     assert.ok(s);

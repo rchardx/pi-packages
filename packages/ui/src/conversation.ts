@@ -120,6 +120,7 @@ export class Conversation {
         if (summary && entry.parentId === summary.id) this.segment = new Segment();
         this.append(entry);
       }
+      if (summary && leaf?.id === summary.id) this.segment = new Segment();
     }
     this.leaf = leaf?.id;
   }
@@ -134,7 +135,13 @@ function summarize(name: string, status: Activity["status"]): Activity[] {
   return [{ name, status }];
 }
 
-function grouped(conversation: Conversation, name: string, original: ToolRenderers): ToolRenderers {
+// Pi can mount replay components before session_start on reload or rebind.
+interface Binding {
+  current: Conversation | undefined;
+  pending: Set<() => void>;
+}
+
+function grouped(binding: Binding, name: string, original: ToolRenderers): ToolRenderers {
   const { renderCall, renderResult } = original;
   if (!renderCall || !renderResult) return original;
   return {
@@ -142,12 +149,16 @@ function grouped(conversation: Conversation, name: string, original: ToolRendere
     renderCall(args, theme, ctx) {
       // A TUI row is mounted before execution, including during history replay.
       // Standalone renderers (HTML export) receive an already started call.
-      if (!ctx.executionStarted) ctx.state.conversation = true;
-      if (!ctx.state.conversation) return renderCall(args, theme, ctx);
-      if (!ctx.executionStarted && ctx.isPartial) {
-        return ctx.expanded ? renderCall(args, theme, ctx) : empty;
+      if (!ctx.executionStarted && !ctx.state.conversation) {
+        ctx.state.conversation = true;
+        if (!binding.current) binding.pending.add(ctx.invalidate);
       }
-      const slot = conversation.tool(ctx.toolCallId);
+      if (!ctx.state.conversation) return renderCall(args, theme, ctx);
+      const slot = binding.current?.tool(ctx.toolCallId);
+      if (!ctx.executionStarted && ctx.isPartial) {
+        // Keep the pending renderer for a retained call with no recorded result.
+        return slot || ctx.expanded ? renderCall(args, theme, ctx) : empty;
+      }
       if (!slot) return renderCall(args, theme, ctx);
       if (ctx.expanded) {
         slot.update([]);
@@ -157,7 +168,8 @@ function grouped(conversation: Conversation, name: string, original: ToolRendere
       return slot.view(theme, ctx.outputPad);
     },
     renderResult(result, options, theme, ctx) {
-      if (!ctx.expanded && ctx.state.conversation) {
+      const conversation = binding.current;
+      if (conversation && !ctx.expanded && ctx.state.conversation) {
         const slot = conversation.tool(ctx.toolCallId);
         if (slot) {
           slot.update(summarize(name, ctx.isError ? "error" : ctx.isPartial ? "running" : "ok"));
@@ -170,15 +182,18 @@ function grouped(conversation: Conversation, name: string, original: ToolRendere
 }
 
 export function registerConversation(pi: ExtensionAPI) {
-  let view: Conversation | undefined;
+  const binding: Binding = { current: undefined, pending: new Set() };
   pi.on("session_start", (_event, ctx) => {
-    view = ctx.mode === "tui" ? new Conversation(ctx.sessionManager) : undefined;
+    binding.current = ctx.mode === "tui" ? new Conversation(ctx.sessionManager) : undefined;
+    if (binding.current) for (const refresh of binding.pending) refresh();
+    binding.pending.clear();
   });
   pi.on("session_shutdown", () => {
-    view = undefined;
+    binding.current = undefined;
+    binding.pending.clear();
   });
   pi.registerToolRenderer((name, next) => {
     const original = resolveCompactToolRenderer(name, next);
-    return view && original && isCompactTool(name) ? grouped(view, name, original) : original;
+    return original && isCompactTool(name) ? grouped(binding, name, original) : original;
   });
 }
