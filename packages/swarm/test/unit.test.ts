@@ -482,11 +482,16 @@ test("turn start and status consume one shared cursor, but read-only inspection 
     /Peer detail/u,
   );
   await b.post(["a"], "Peer report\nDetails");
+  initTheme("dark");
   const view = inspect(t);
   assert.match(view.render(), /› @a/u);
-  view.key("\u001b[F");
+  view.key("\t");
+  assert.match(
+    view.render(),
+    /\[Board\][\s\S]*Peer detail\n› #4 \[b → @a\]\s+Peer report Details/u,
+  );
   view.key("\r");
-  assert.match(view.render(), /Recent board posts[\s\S]*Peer detail[\s\S]*Peer report Details/u);
+  assert.match(view.render(), /#4 \[b → @a\]\nPeer report[\s\S]*Details/u);
   assert.equal(board.hasPendingCoordinatorUpdate({ requireQuiescence: false }), true);
   const status = board.consumeStatus();
   assert.deepEqual(status.posts, board.recentPosts());
@@ -498,11 +503,21 @@ test("turn start and status consume one shared cursor, but read-only inspection 
   assert.equal(board.hasPendingCoordinatorUpdate({ requireQuiescence: false }), false);
 
   const updates = Array.from({ length: MAX_STATUS_POSTS + 1 }, (_, i) => `Update ${i}`);
-  for (const message of updates) await b.post(["coordinator"], message);
+  for (const [i, message] of updates.entries()) {
+    await b.post(["coordinator"], message);
+    if (!i) assert.match(view.render(), /#4 \[b → @a\]\nPeer report/u);
+  }
+  assert.match(view.render(), /#4 no longer in recent posts/u);
+  view.key("\u001b");
+  assert.match(view.render(), /› #4 no longer in recent posts/u);
+  view.key("\t");
+  assert.match(view.render(), /› @a/u);
+  view.key("\t");
+  assert.match(view.render(), /› #4 no longer in recent posts/u);
+  view.key("\u001b[B");
+  assert.match(view.render(), /› #6 \[b → @coordinator\]\s+Update 1\n/u);
   view.key("\u001b[F");
   assert.ok(view.render().includes(`Update ${MAX_STATUS_POSTS}`));
-  view.key("\u001b");
-  assert.match(view.render(), /› Recent board posts/u);
   view.key("\u001b");
   await view.done;
   const backlog = board.consumeStatus();
@@ -579,6 +594,102 @@ const hostile = `${unsafe.join("")}\u001b_Gf=100;image-payload\u001b\\`;
 const unsafeId = `3${hostile}` as unknown as number;
 const body = `Inspect${hostile} 结果e\u0301\tcarefully\n${"Long ".repeat(40)}END_MARKER`;
 
+test("Board tracks post IDs through late startup, remapped navigation and live updates", async (t) => {
+  initTheme("dark");
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const { board, add, inspect } = fixture();
+  await add("first");
+  const startup = gate();
+  const pending = add("second", { startup: startup.ready });
+  board.postFromCoordinator(["all"], `**Ready** ${body}`);
+  const view = inspect(
+    t,
+    new KeybindingsManager(TUI_KEYBINDINGS, {
+      "tui.input.tab": "b",
+      "tui.select.up": "k",
+      "tui.select.down": "j",
+      "tui.select.pageUp": "u",
+      "tui.select.pageDown": "d",
+      "tui.select.confirm": "v",
+      "tui.select.cancel": "q",
+    }),
+  );
+  assert.match(view.render(), /\[Workers\].*Board[\s\S]*b Board/u);
+  view.key("j");
+  view.key("b");
+  view.terminal.rows = 15;
+  assert.match(view.render(18), /Board[\s\S]*› #3/u);
+  assert.match(
+    view.render(),
+    /› #3 \[coordinator → @first, @second\]\s+\*\*Ready\*\* Inspect 结果/u,
+  );
+  const renders = view.renders();
+  t.mock.timers.tick(2000);
+  assert.equal(view.renders(), renders);
+  startup.release();
+  await pending;
+  assert.ok(view.renders() > renders);
+  assert.match(view.render(), /#2 .*\n.*Task second\n› #3/u);
+  view.key("\r");
+  assert.match(view.render(), /› #3/u);
+  view.key("v");
+  for (const width of [1, 18, 80]) view.render(width);
+  const raw = view.panel()?.render(80).join("") ?? "";
+  for (const seq of unsafe) assert.ok(!raw.includes(seq));
+  assert.doesNotMatch(raw, /image-payload|\*\*Ready\*\*/u);
+  assert.match(view.render(), /Ready Inspect 结果[\s\S]*q back · k\/j scroll/u);
+  view.key("d");
+  assert.match(view.render(), /END_MARKER/u);
+  board.postFromCoordinator(["second"], "Another post");
+  assert.match(view.render(), /END_MARKER/u);
+  view.key("u");
+  assert.match(view.render(), /Ready Inspect/u);
+  view.key("q");
+  assert.match(view.render(), /› #3/u);
+  view.key("d");
+  assert.match(view.render(), /› #4/u);
+  view.key("u");
+  assert.match(view.render(), /› #2/u);
+  view.key("\u001b[H");
+  assert.match(view.render(), /› #1/u);
+  view.key("j");
+  view.key("k");
+  assert.match(view.render(), /› #1/u);
+  view.key("b");
+  assert.match(view.render(), /› @second/u);
+  view.key("q");
+  await view.done;
+});
+
+test("worker messages follow sender and recipients only for the selected assignment", async (t) => {
+  const { board, add, inspect } = fixture();
+  const first = await add("one");
+  const peer = await add("two");
+  await first.post(["two"], "Previous outgoing");
+  await peer.post(["one"], "Previous incoming");
+  const view = inspect(t);
+  assert.match(view.render(), /› @one/u);
+  await board.kill("one");
+  const current = await add("one", { brief: "Unique assignment" });
+  await peer.post(["all"], "Group incoming");
+  await current.post(["coordinator"], "Outgoing");
+  await peer.post(["coordinator"], "Unrelated @one");
+  view.key("\r");
+  assert.doesNotMatch(view.render(), /Group incoming|Unique assignment/u);
+  view.key("\u001b");
+  view.key("\u001b[F");
+  view.key("\r");
+  const detail = view.render();
+  assert.deepEqual(detail.match(/Unique assignment/gu), ["Unique assignment"]);
+  assert.match(
+    detail,
+    /Recent messages\n#6 \[two → @coordinator, @one\] Group incoming\n#7 \[one → @coordinator\] Outgoing/u,
+  );
+  assert.doesNotMatch(detail, /Previous|Unrelated/u);
+  board.postFromCoordinator(["one"], "Live incoming");
+  assert.match(view.render(), /Live incoming/u);
+});
+
 test("Workers follows the selected assignment across roster changes, eviction and name reuse", async (t) => {
   t.mock.timers.enable({ apis: ["Date", "setInterval"] });
   const { board, add, inspect } = fixture();
@@ -596,7 +707,7 @@ test("Workers follows the selected assignment across roster changes, eviction an
   const startup = gate();
   const pending = add("second", { role: "explorer", brief: body, startup: startup.ready });
   assert.ok(view.renders() > 0);
-  assert.match(view.render(), /q close · v view · k\/j select/u);
+  assert.match(view.render(), /q close · tab Board · v view · k\/j select/u);
   view.key("j");
   assert.match(view.render(), /› @second · starting · explorer/u);
   startup.release();

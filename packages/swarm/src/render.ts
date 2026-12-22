@@ -37,8 +37,12 @@ function addresses(names: string[]): string {
   return names.map((name) => `@${normalizeTargetName(sanitizeDisplayText(name))}`).join(", ");
 }
 
-function postHeading(post: BoardPost): string {
+export function postHeading(post: BoardPost): string {
   return sanitizeDisplayText(`#${post.id} [${post.from} → ${addresses(post.to)}]`);
+}
+
+export function postMarkdown(post: BoardPost) {
+  return new Markdown(sanitizeDisplayText(post.message), 0, 0, getMarkdownTheme());
 }
 
 function boardBody(
@@ -60,7 +64,7 @@ function boardBody(
       post.kind === "notice" ? theme.fg("warning", `! ${header}`) : theme.fg("accent", header);
     body.addChild(new Text(title, 0, 0));
     // Each post owns its Markdown scope, even if a worker left a fence open.
-    body.addChild(new Markdown(sanitizeDisplayText(post.message), 0, 0, getMarkdownTheme()));
+    body.addChild(postMarkdown(post));
   }
   return body;
 }

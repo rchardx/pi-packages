@@ -167,6 +167,9 @@ test("TUI /swarm stays read-only and releases the panel on stop and shutdown", a
   const active = session.prompt("/swarm");
   await waitFor(() => !!view.panel(), "active swarm inspector");
   assert.match(view.render(), /idle/u);
+  view.key("\t");
+  view.key("\r");
+  assert.match(view.render(), /\[Board\][\s\S]*No recent posts/u);
   await session.prompt("/swarm stop");
   await active;
   assert.equal(statuses.get("swarm"), undefined);
