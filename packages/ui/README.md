@@ -17,19 +17,17 @@ and the assistant's prose, rather than one row for every tool call:
 - The line updates in place. Counts include failed attempts; streaming updates
   do not count as new calls. A failed tool does not mean the task failed.
 - The order follows first appearance, even for parallel calls. Narrow displays
-  favor failures, cancellations, file changes and completions. A trailing
+  favor failures, cancellations and file changes. A trailing
   `+N` counts omitted groups, not calls.
 - Assistant text starts a new segment; thinking and tool-only replies do not.
   Aborted or failed replies, user shell commands and compaction break groups.
   Temporary Pi notices are not conversation boundaries. Pi still owns inline
   images, the working indicator and the original messages.
 - Built-in, MCP, Codemode and suite tools participate. Ask has its own
-  summary and keeps its live form. Background and agent completions are
-  separate from calls; `agent ×2 done` means two finished successfully.
-  Incoming messages and board posts also count. Pi may still insert spacing
-  for custom messages. Other tools keep their registered renderers.
-  The summary does not display arguments, tool output,
-  truncation notices or timings.
+  summary and keeps its live form. Other tools keep their registered renderers.
+  The summary omits arguments, output, truncation notices and timings.
+- Background completions, subagent results, incoming messages and Swarm
+  board updates each occupy one line. They do not count as tool calls.
 - Expand with `Ctrl+O` for the original calls, syntax-highlighted file
   content, edit diffs, command output and recovery paths. Collapse to resume
   the summary. Fullscreen left-click toggles the individual tool that hosts

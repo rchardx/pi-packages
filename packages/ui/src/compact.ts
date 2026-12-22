@@ -1,7 +1,5 @@
 import type {
   AgentToolResult,
-  ExtensionAPI,
-  MessageRenderer,
   MessageRenderOptions,
   Theme,
   ToolDefinition,
@@ -15,34 +13,10 @@ import {
   Text,
   visibleWidth,
 } from "@earendil-works/pi-tui";
-import type { Activity } from "./activity.ts";
-import type { Conversation } from "./conversation.ts";
 import { INLINE_SGR_RESET, sanitizeToolText } from "./inline.ts";
 import { pathLabel } from "./path.ts";
 
 export { sanitizeToolText };
-
-/** Resolve the active UI through Pi's session bus, independent of package load order. */
-export function conversationMessage<T extends object>(
-  pi: ExtensionAPI,
-  renderer: MessageRenderer<T>,
-  describe: (details: T) => Activity[],
-): MessageRenderer<T> {
-  return (message, options, theme) => {
-    const { details } = message;
-    if (!details) return renderer(message, options, theme);
-    let summary: Container | undefined;
-    pi.events.emit("pi-ui:conversation", (view?: Conversation) => {
-      // Reserve the component even if Pi mounts history before session_start.
-      if (!options.expanded) summary ??= new Container();
-      if (!view) return;
-      const slot = view.message(details);
-      slot.update(options.expanded ? [] : describe(details));
-      summary?.addChild(slot.view(theme, options.outputPad));
-    });
-    return summary ?? renderer(message, options, theme);
-  };
-}
 
 export type CompactContext<Args = unknown> = Omit<
   Parameters<NonNullable<ToolDefinition["renderResult"]>>[3],

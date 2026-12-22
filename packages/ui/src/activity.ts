@@ -6,12 +6,10 @@ import { formatMcpLabel } from "./tools.ts";
 export interface Activity {
   name: string;
   status: "running" | "ok" | "error" | "cancelled";
-  completion?: boolean;
 }
 
 interface Group extends Record<Activity["status"], number> {
   name: string;
-  completion: boolean;
   count: number;
 }
 
@@ -20,11 +18,11 @@ function isChange({ name }: Group): boolean {
 }
 
 function priority(group: Group): number {
-  return group.error || group.cancelled ? 0 : isChange(group) ? 1 : group.completion ? 2 : 3;
+  return group.error || group.cancelled ? 0 : isChange(group) ? 1 : 2;
 }
 
 function describe(group: Group, theme: Theme, width: number): string {
-  const { name, count, error, cancelled, completion, ok } = group;
+  const { name, count, error, cancelled, ok } = group;
   const label = formatMcpLabel(stripVtSequences(name, { collapseSpaces: true }));
   const issue = error ? "failed" : cancelled ? "cancelled" : "";
   const color = error
@@ -41,7 +39,7 @@ function describe(group: Group, theme: Theme, width: number): string {
     if (error) notes.push(theme.fg("error", `${error} failed`));
     if (cancelled) notes.push(theme.fg("warning", `${cancelled} cancelled`));
     suffix += ` (${notes.join(", ")})`;
-  } else if (completion && ok === count) suffix += " done";
+  }
 
   // A long tool name must never push the failure itself off the line.
   if (visibleWidth(suffix) >= width) suffix = issue ? ` ${issue}` : "";
@@ -59,12 +57,11 @@ export function activityLine(items: Iterable<Activity>, theme: Theme, width: num
   if (remaining <= 0) return "";
 
   const groups = new Map<string, Group>();
-  for (const { name, status, completion = false } of items) {
-    const key = `${completion}:${name}`;
-    let group = groups.get(key);
+  for (const { name, status } of items) {
+    let group = groups.get(name);
     if (!group) {
-      group = { name, completion, count: 0, ok: 0, running: 0, error: 0, cancelled: 0 };
-      groups.set(key, group);
+      group = { name, count: 0, ok: 0, running: 0, error: 0, cancelled: 0 };
+      groups.set(name, group);
     }
     group.count++;
     group[status]++;

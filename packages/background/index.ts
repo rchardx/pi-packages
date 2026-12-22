@@ -16,7 +16,6 @@ import {
   type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import { type AutocompleteItem, Container } from "@earendil-works/pi-tui";
-import { conversationMessage } from "@rchardx/pi-ui/compact";
 import { Type } from "typebox";
 import { type JobRecord, SessionJobs } from "./src/jobs.ts";
 import {
@@ -260,16 +259,7 @@ export default function background(pi: ExtensionAPI) {
     return stopped;
   });
 
-  pi.registerMessageRenderer<NotificationDetails>(
-    NOTIFICATION_TYPE,
-    conversationMessage(pi, renderNotification, ({ outcome }) => [
-      {
-        name: "background",
-        completion: true,
-        status: outcome === "completed" ? "ok" : outcome === "aborted" ? "cancelled" : "error",
-      },
-    ]),
-  );
+  pi.registerMessageRenderer<NotificationDetails>(NOTIFICATION_TYPE, renderNotification);
 
   pi.registerCommand("background", {
     description: "Show running background jobs, tail <id> to follow output, or stop <id>",

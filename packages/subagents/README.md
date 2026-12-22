@@ -106,9 +106,9 @@ records `cancelled` status, updates the status indicator, and confirms without
 emitting `subagent:result` or waking an idle parent (an active `subagent_wait`
 resolves once no targeted children remain active).
 
-In the TUI transcript, Conversation groups tool calls, incoming messages
-(`message`) and child results (`agent`) with nearby activity. A successful
-`subagent` call means the child started, not that it finished.
+In the TUI transcript, Conversation groups subagent calls with nearby tools.
+A successful `subagent` call means the child started, not that it finished.
+Each incoming message and each child result has its own line.
 
 Press `Ctrl+O` (`app.tools.expand`) to see full UUIDs, tasks, wait targets and
 outcomes. A `subagent:message` shows both endpoints and the Markdown body.

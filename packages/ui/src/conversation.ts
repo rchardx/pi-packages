@@ -84,7 +84,6 @@ type History = Pick<
 // from assistant content, never from parallel tools' completion order.
 export class Conversation {
   private readonly calls = new Map<string, Slot>();
-  private messages = new WeakMap<object, Slot>();
   private segment = new Segment();
   private leaf: string | undefined;
 
@@ -97,13 +96,6 @@ export class Conversation {
   private append(entry: SessionEntry) {
     if (entry.type === "compaction" || entry.type === "branch_summary") {
       this.segment = new Segment();
-    } else if (
-      entry.type === "custom_message" &&
-      entry.display &&
-      entry.details &&
-      typeof entry.details === "object"
-    ) {
-      this.messageSlot(entry.details);
     } else if (entry.type === "message") {
       const { message } = entry;
       if (message.role === "user" || message.role === "bashExecution") {
@@ -138,7 +130,6 @@ export class Conversation {
       for (const entry of added.reverse()) this.append(entry);
     } else {
       this.calls.clear();
-      this.messages = new WeakMap();
       this.segment = new Segment();
       const entries = this.history.buildContextEntries();
       // Kept entries follow the summary on replay but precede it at live compaction.
@@ -150,22 +141,6 @@ export class Conversation {
       if (summary && leaf?.id === summary.id) this.segment = new Segment();
     }
     this.leaf = leaf?.id;
-  }
-
-  // Pi passes the same details object to the renderer and the retained entry.
-  // A live message_start can mount the row before message_end persists it.
-  private messageSlot(details: object) {
-    let slot = this.messages.get(details);
-    if (!slot) {
-      slot = this.segment.add();
-      this.messages.set(details, slot);
-    }
-    return slot;
-  }
-
-  message(details: object) {
-    this.sync();
-    return this.messageSlot(details);
   }
 
   tool(id: string) {
@@ -250,11 +225,6 @@ export function registerConversation(pi: ExtensionAPI) {
   pi.on("session_shutdown", () => {
     binding.current = null;
     binding.pending.clear();
-  });
-  pi.events.on("pi-ui:conversation", (connect) => {
-    if (binding.current === null || typeof connect !== "function") return;
-    connect(binding.current);
-    if (!binding.current) binding.pending.add(() => connect(binding.current));
   });
   pi.registerToolRenderer((name, next) => {
     const original = resolveCompactToolRenderer(name, next);
