@@ -361,6 +361,10 @@ test("/context snapshots the active window without sending a prompt or consuming
 
 for (const tuiMode of ["regular", "fullscreen"] as const) {
   test(`inline inspectors yield to questions and restore editor focus in ${tuiMode}`, async (t) => {
+    // InteractiveMode installs the profile's shortcuts globally, even after stop().
+    const { getKeybindings, setKeybindings } = await import("@earendil-works/pi-tui");
+    const previous = getKeybindings();
+    t.after(() => setKeybindings(previous));
     const runtime = await createUiRuntime(t, undefined, {
       "tui.input.tab": "t",
       "tui.select.pageDown": "j",
