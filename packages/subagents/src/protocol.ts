@@ -5,7 +5,7 @@ import type {
   SessionBoundaryDraft,
   UsageRecord,
 } from "@earendil-works/pi-coding-agent";
-import { stripTerminalSequences } from "@earendil-works/pi-tui";
+import { sanitizeToolText } from "@rchardx/pi-ui/compact";
 
 export const CHILD_ENV = "PI_SUBAGENTS_CHILD";
 export const MAIN_AGENT_ID = "main";
@@ -306,11 +306,7 @@ export function formatDuration(ms: number): string {
 
 /** Strip terminal escape sequences and control characters before TUI display. */
 export function sanitizeDisplayText(value: string): string {
-  return stripTerminalSequences(value)
-    .replace(/\r\n?/gu, "\n")
-    .replace(/[\p{Cc}]/gu, (character) =>
-      character === "\n" || character === "\t" ? character : "",
-    );
+  return sanitizeToolText(value);
 }
 
 /** Single-line, codepoint-safe summary for collapsed cards and listings. */

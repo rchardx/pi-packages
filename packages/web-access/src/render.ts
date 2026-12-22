@@ -1,12 +1,10 @@
 import { getMarkdownTheme, type Theme } from "@earendil-works/pi-coding-agent";
 import { Container, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
-import { compactTool } from "@rchardx/pi-ui/compact";
+import { compactTool, sanitizeToolText } from "@rchardx/pi-ui/compact";
 import { type Static, Type } from "typebox";
 import { Check } from "typebox/value";
 import { WEB_PROVIDERS, type WebProviderId } from "./config.ts";
 import { Display, singleLine } from "./output.ts";
-
-type VtState = "ground" | "esc" | "esc_int" | "csi" | "osc" | "osc_esc" | "dcs" | "dcs_esc";
 
 const Details = Type.Object({
   provider: Type.Enum([...WEB_PROVIDERS]),
@@ -29,111 +27,7 @@ const PROVIDER_LABELS: Readonly<Record<WebProviderId, string>> = {
 
 // Provider text must not introduce terminal control sequences. Model-facing content is untouched.
 export function displayText(value: string): string {
-  let state: VtState = "ground";
-  let pendingCr = false;
-  let out = "";
-  const emitWhitespace = (code: number) => {
-    if (code === 0x0a && pendingCr) {
-      pendingCr = false;
-      return;
-    }
-    pendingCr = code === 0x0d;
-    out += code === 0x09 ? "\t" : "\n";
-  };
-  const emitChar = (ch: string) => {
-    pendingCr = false;
-    out += ch;
-  };
-
-  for (let i = 0; i < value.length; ) {
-    if (state === "ground" && !pendingCr) {
-      let end = i;
-      while (end < value.length) {
-        const unit = value.charCodeAt(end);
-        if ((unit >= 0x20 && unit <= 0x7e) || unit === 0x09 || unit === 0x0a || unit >= 0xa0) {
-          end++;
-        } else {
-          break;
-        }
-      }
-      if (end > i) {
-        out += i === 0 && end === value.length ? value : value.slice(i, end);
-        i = end;
-        continue;
-      }
-    }
-    const code = value.codePointAt(i) ?? 0;
-    const step = code > 0xffff ? 2 : 1;
-    const ch = value.slice(i, i + step);
-    i += step;
-
-    if (state === "osc_esc" || state === "dcs_esc") {
-      if (code === 0x5c) {
-        state = "ground";
-        continue;
-      }
-      state = "esc";
-    }
-    if (code === 0x18 || code === 0x1a) {
-      state = "ground";
-      continue;
-    }
-    if (code === 0x1b) {
-      state = state === "osc" ? "osc_esc" : state === "dcs" ? "dcs_esc" : "esc";
-      continue;
-    }
-    if (code >= 0x80 && code <= 0x9f) {
-      if (code === 0x9b) state = "csi";
-      else if (code === 0x9d || code === 0x9f) state = "osc";
-      else if (code === 0x90 || code === 0x98 || code === 0x9e) state = "dcs";
-      else state = "ground";
-      continue;
-    }
-    if (state === "osc") {
-      if (code === 0x07) state = "ground";
-      continue;
-    }
-    if (state === "dcs") {
-      continue;
-    }
-    if (state === "esc") {
-      if (code >= 0x20 && code <= 0x2f) state = "esc_int";
-      else if (code === 0x5b) state = "csi";
-      else if (code === 0x5d || code === 0x5f) state = "osc";
-      else if (code === 0x50 || code === 0x58 || code === 0x5e) state = "dcs";
-      else if (code >= 0x30 && code <= 0x7e) state = "ground";
-      else if (code === 0x09 || code === 0x0a || code === 0x0d) emitWhitespace(code);
-      else if (code >= 0xa0) {
-        state = "ground";
-        emitChar(ch);
-      }
-      continue;
-    }
-    if (state === "esc_int") {
-      if (code >= 0x30 && code <= 0x7e) state = "ground";
-      else if (code === 0x09 || code === 0x0a || code === 0x0d) emitWhitespace(code);
-      else if (code >= 0xa0) {
-        state = "ground";
-        emitChar(ch);
-      }
-      continue;
-    }
-    if (state === "csi") {
-      if (code >= 0x40 && code <= 0x7e) state = "ground";
-      else if (code === 0x09 || code === 0x0a || code === 0x0d) emitWhitespace(code);
-      else if (code >= 0xa0) {
-        state = "ground";
-        emitChar(ch);
-      }
-      continue;
-    }
-    if (code === 0x09 || code === 0x0a || code === 0x0d) {
-      emitWhitespace(code);
-    } else if (code >= 0x20 && code !== 0x7f) {
-      emitChar(ch);
-    }
-  }
-  return out;
+  return sanitizeToolText(value);
 }
 
 function inline(value: unknown): string {

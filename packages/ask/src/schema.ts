@@ -1,4 +1,4 @@
-import { stripTerminalSequences } from "@earendil-works/pi-tui";
+import { sanitizeToolText } from "@rchardx/pi-ui/compact";
 import { type Static, Type } from "typebox";
 
 export const MIN_QUESTIONS = 1;
@@ -106,11 +106,7 @@ export interface AskDetails {
 
 /** Strip terminal escape sequences and control characters before UI display. */
 export function sanitizeDisplayText(value: string): string {
-  return stripTerminalSequences(value)
-    .replace(/\r\n?/gu, "\n")
-    .replace(/[\p{Cc}]/gu, (character) =>
-      character === "\n" || character === "\t" ? character : "",
-    );
+  return sanitizeToolText(value);
 }
 
 /** Collapse whitespace into a single trimmed display line. */

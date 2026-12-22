@@ -350,7 +350,12 @@ test("command completion exposes running IDs only in persistent modes", () => {
 });
 
 test("display helpers bound UTF-8 and strip terminal escapes", () => {
-  assert.equal(sanitizeDisplayText(`${ESC}[31mred${ESC}[0m\r\nnext\u0007`), "red\nnext");
+  assert.equal(
+    sanitizeDisplayText(
+      `${ESC}[31mred${ESC}[0m\r\n${ESC}[1Anext\u0007${ESC}_Gf=100;graphics${ESC}\\ok`,
+    ),
+    "red\nnextok",
+  );
   const emojiSummary = singleLine(`Task ${"🚀".repeat(20)}`, 10);
   assert.equal([...emojiSummary].length, 10);
   assert.equal(/\p{Cs}/u.test(emojiSummary), false);
