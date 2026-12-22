@@ -6,6 +6,7 @@ import {
 import { Container, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
 import { formatDuration, sanitizeDisplayText } from "@rchardx/pi-subagents/protocol";
 import { compactMessage, compactTool } from "@rchardx/pi-ui/compact";
+import type { SwarmBoard } from "./board.ts";
 import {
   type BoardPost,
   type BoardUpdateDetails,
@@ -16,17 +17,16 @@ import {
 } from "./protocol.ts";
 
 export function formatStatusBarText(
-  counts: {
-    working: number;
-    waiting: number;
-  },
-  active = false,
+  board: SwarmBoard | undefined,
+  active: boolean,
 ): string | undefined {
+  const counts = board?.counts() ?? { working: 0, waiting: 0 };
   const parts: string[] = [];
   if (counts.working > 0) parts.push(`${counts.working} working`);
   if (counts.waiting > 0) parts.push(`${counts.waiting} waiting`);
-  if (parts.length > 0) return `swarm: ${parts.join(", ")}`;
-  return active ? "swarm: idle" : undefined;
+  const activity = parts.join(", ") || (active ? "idle" : "");
+  const status = [board?.isPeerWakePaused && "peers paused", activity].filter(Boolean).join(" · ");
+  return status ? `swarm: ${status}` : undefined;
 }
 
 function count(n: number, unit: string): string {

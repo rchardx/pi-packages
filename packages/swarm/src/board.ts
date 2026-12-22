@@ -32,7 +32,7 @@ import {
 interface WorkerRecord {
   name: string;
   role?: string;
-  briefSummary: string;
+  briefPost: BoardPost;
   state: WorkerState;
   cycleStartedAt: number;
   lastDeliveredPostId: number;
@@ -55,9 +55,27 @@ function isLiveWorker(worker: WorkerRecord): boolean {
   return worker.state !== "killed";
 }
 
-export function formatPostBlock(post: BoardPost): string {
+function snapshot(worker: WorkerRecord, now: number): WorkerSnapshot {
+  return {
+    name: worker.name,
+    ...(worker.role ? { role: worker.role } : {}),
+    state: worker.state,
+    elapsedMs: Math.max(0, now - worker.cycleStartedAt),
+    briefSummary: singleLine(worker.briefPost.message, 100),
+  };
+}
+
+function postHeader(post: BoardPost): string {
   const targets = post.to.map((name) => `@${name}`).join(", ");
-  return `#${post.id} [${post.from} -> ${targets}]\n${post.message}`;
+  return `#${post.id} [${post.from} -> ${targets}]`;
+}
+
+export function formatPostPreview(post: BoardPost): string {
+  return `${postHeader(post)}: ${singleLine(post.message, 120)}`;
+}
+
+export function formatPostBlock(post: BoardPost): string {
+  return `${postHeader(post)}\n${post.message}`;
 }
 
 export class SwarmBoard {
@@ -93,12 +111,18 @@ export class SwarmBoard {
   }
 
   snapshots(now = Date.now()): WorkerSnapshot[] {
+    return [...this.workers.values()].map((worker) => snapshot(worker, now));
+  }
+
+  get isPeerWakePaused(): boolean {
+    return this.peerWakePaused;
+  }
+
+  // The original brief identifies this assignment even during startup or after history eviction.
+  inspectorWorkers(now = Date.now()) {
     return [...this.workers.values()].map((worker) => ({
-      name: worker.name,
-      ...(worker.role ? { role: worker.role } : {}),
-      state: worker.state,
-      elapsedMs: Math.max(0, now - worker.cycleStartedAt),
-      briefSummary: worker.briefSummary,
+      ...snapshot(worker, now),
+      brief: worker.briefPost,
     }));
   }
 
@@ -199,7 +223,7 @@ export class SwarmBoard {
     const worker: WorkerRecord = {
       name,
       ...(roleHint ? { role: roleHint } : {}),
-      briefSummary: singleLine(brief, 100),
+      briefPost,
       state: "starting",
       cycleStartedAt: Date.now(),
       lastDeliveredPostId: briefPost.id,
@@ -690,10 +714,7 @@ export function formatStatusReport(
     sections.push(`Workers:\n${workerLines.join("\n")}`);
   }
   if (posts.length > 0) {
-    const postLines = posts.map(
-      (post) =>
-        `#${post.id} [${post.from} -> ${post.to.map((t) => `@${t}`).join(", ")}]: ${singleLine(post.message, 120)}`,
-    );
+    const postLines = posts.map(formatPostPreview);
     sections.push(`Recent board posts:\n${postLines.join("\n")}`);
   }
   return sections.join("\n\n");

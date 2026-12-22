@@ -11,11 +11,13 @@ import {
   createAgentSessionRuntime,
   createAgentSessionServices,
   createCodemodeExtension,
+  type ExtensionUIContext,
   ModelRuntime,
   SessionManager,
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 import { CHILD_ENV, record } from "@rchardx/pi-subagents/protocol";
+import { mockInspector } from "../../../scripts/card-assertions.ts";
 import { type Reply, startMockModel, type Turn, waitFor } from "../../../scripts/mock-model.ts";
 import { SWARM_NOTIFICATION_TYPE, SWARM_WORKER_ENV, type SwarmInput } from "../src/protocol.ts";
 
@@ -40,7 +42,8 @@ function post(target: string, message: string) {
 }
 
 interface HostOptions {
-  mode?: "rpc" | "print";
+  mode?: "rpc" | "print" | "tui";
+  setWidget?: ExtensionUIContext["setWidget"];
   codemode?: boolean;
   excludeTools?: string[];
 }
@@ -63,7 +66,12 @@ async function setup(t: TestContext, respond: (turn: Turn) => Reply) {
   t.after(mock.close);
   await writeFile(join(dir, "models.json"), mock.modelsJson);
 
-  async function host({ mode = "rpc", codemode = false, excludeTools }: HostOptions = {}) {
+  async function host({
+    mode = "rpc",
+    codemode = false,
+    excludeTools,
+    setWidget,
+  }: HostOptions = {}) {
     const runtime = await createAgentSessionRuntime(
       async ({ cwd, agentDir, sessionManager }) => {
         const modelRuntime = await ModelRuntime.create({
@@ -111,11 +119,12 @@ async function setup(t: TestContext, respond: (turn: Turn) => Reply) {
       mode,
       uiContext: {
         ...session.extensionRunner.getUIContext(),
+        ...(setWidget && { setWidget }),
         notify: (message) => notices.push(message),
         setStatus: (key, text) => statuses.set(key, text),
       },
     });
-    return { session, statuses, notices };
+    return { runtime, session, statuses, notices };
   }
   return { dir, host };
 }
@@ -138,6 +147,37 @@ function boardUpdates(session: AgentSession): string[] {
         : [],
     );
 }
+
+test("TUI /swarm stays read-only and releases the panel on stop and shutdown", async (t) => {
+  const { host } = await setup(t, () => assert.fail("inspection must not start a model turn"));
+  const view = mockInspector();
+  const { session, runtime, notices, statuses } = await host({
+    mode: "tui",
+    setWidget: view.setWidget,
+  });
+  const inactive = session.prompt("/swarm");
+  await waitFor(() => !!view.panel(), "inactive swarm inspector");
+  assert.match(view.render(), /Workers[\s\S]*inactive[\s\S]*No swarm workers active/u);
+  assert.ok(!session.getActiveToolNames().includes("swarm"));
+  assert.deepEqual(notices, []);
+  view.key("\u001b");
+  await inactive;
+
+  session.setActiveToolsByName([...session.getActiveToolNames(), "swarm"]);
+  const active = session.prompt("/swarm");
+  await waitFor(() => !!view.panel(), "active swarm inspector");
+  assert.match(view.render(), /idle/u);
+  await session.prompt("/swarm stop");
+  await active;
+  assert.equal(statuses.get("swarm"), undefined);
+  assert.equal(view.counts().closed, 2);
+  const inspecting = session.prompt("/swarm");
+  await waitFor(() => !!view.panel(), "reopened swarm inspector");
+  assert.deepEqual(session.messages, []);
+  await runtime.dispose();
+  await inspecting;
+  assert.equal(view.counts().closed, 3);
+});
 
 test("swarm lifecycle covers idle start, native chat follow-ups, single-worker stop, full exit, and clean restart", async (t) => {
   let firstCoordinator: Turn | undefined;

@@ -1,9 +1,19 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { stripVTControlCharacters } from "node:util";
-import { type ExtensionToolContext, initTheme, type Theme } from "@earendil-works/pi-coding-agent";
-import { type Component, CURSOR_MARKER } from "@earendil-works/pi-tui";
+import {
+  type ExtensionContext,
+  type ExtensionToolContext,
+  initTheme,
+  type Theme,
+} from "@earendil-works/pi-coding-agent";
+import {
+  type Component,
+  CURSOR_MARKER,
+  KeybindingsManager,
+  TUI_KEYBINDINGS,
+} from "@earendil-works/pi-tui";
 import type {
   ManagedChildHandle,
   ManagedSpawnRequest,
@@ -11,6 +21,7 @@ import type {
 } from "@rchardx/pi-subagents/protocol";
 import { completeSwarmArgs } from "../index.ts";
 import { formatRosterSection, formatStatusReport, SwarmBoard } from "../src/board.ts";
+import { inspectSwarm, type SwarmViewer } from "../src/inspector.ts";
 import {
   MAX_AUTONOMOUS_POSTS,
   MAX_BOARD_POSTS,
@@ -25,7 +36,12 @@ import {
 } from "../src/protocol.ts";
 import { formatStatusBarText, renderBoardNotification, swarmRenderer } from "../src/render.ts";
 
-import { ansiTheme, assertCardLines, assertCompactRow } from "../../../scripts/card-assertions.ts";
+import {
+  ansiTheme,
+  assertCardLines,
+  assertCompactRow,
+  mockInspector,
+} from "../../../scripts/card-assertions.ts";
 
 function gate() {
   let release!: () => void;
@@ -36,9 +52,14 @@ function gate() {
 }
 
 function fixture() {
+  let viewer: SwarmViewer | undefined;
+  let footer: string | undefined;
   const board = new SwarmBoard({
     swarmExtensionPath: "swarm/index.ts",
-    onUpdate() {},
+    onUpdate() {
+      footer = formatStatusBarText(board, true);
+      viewer?.("update");
+    },
     onCoordinatorWake() {},
   });
 
@@ -104,7 +125,21 @@ function fixture() {
       },
     };
   }
-  return { board, add };
+  function inspect(t: TestContext, keys?: KeybindingsManager) {
+    const view = mockInspector(keys);
+    const ctx = { ui: { setWidget: view.setWidget } } as ExtensionContext;
+    const done = inspectSwarm(
+      ctx,
+      () => board,
+      () => true,
+      (current) => {
+        viewer = current;
+      },
+    );
+    t.after(() => viewer?.("close"));
+    return { ...view, done };
+  }
+  return { board, add, inspect, footer: () => footer };
 }
 
 test("worker identifiers and UTF-8 limits apply to assignments, posts and silent-turn reports", async () => {
@@ -369,16 +404,20 @@ test("starting peers receive queued posts once and delayed acknowledgements hold
   assert.equal(board.hasPendingCoordinatorUpdate(), false);
 });
 
-test("only peer posts count toward the hop cap; coordinator input resumes all paused peers", async () => {
-  const { board, add } = fixture();
+test("only peer posts count toward the hop cap; coordinator input resumes all paused peers", async (t) => {
+  const { board, add, inspect, footer } = fixture();
+  const view = inspect(t);
+  const pause = /Peer wakeups paused · coordinator post\/add to resume/u;
   const a = await add("a");
   const b = await add("b");
   for (let i = 0; i < MAX_AUTONOMOUS_POSTS; i++) await b.post(["coordinator"], `Progress ${i}`);
   board.takePendingCoordinatorUpdate({ requireQuiescence: false });
   for (let i = 1; i <= MAX_AUTONOMOUS_POSTS; i++) await b.post(["a"], `Hop ${i}`);
   assert.ok(a.deliveries.at(-1)?.includes(`Hop ${MAX_AUTONOMOUS_POSTS}`));
+  assert.doesNotMatch(view.render(), pause);
   const atCap = a.deliveries.length;
   await b.post(["a"], "Held hop");
+  assert.equal(footer(), "swarm: peers paused · 2 working");
   assert.equal(board.hasPendingCoordinatorUpdate(), false);
   a.settle("A idle while paused");
   b.settle("B idle while paused");
@@ -393,11 +432,16 @@ test("only peer posts count toward the hop cap; coordinator input resumes all pa
       /Still paused/u,
     );
   }
+  assert.match(view.render(), pause);
+  assert.equal(footer(), "swarm: peers paused · 2 waiting");
   assert.equal(a.deliveries.length, atCap);
   board.postFromCoordinator(["b"], "Review");
+  assert.equal(footer(), "swarm: 2 waiting");
   await setImmediate();
   assert.deepEqual(a.deliveries.join("").match(/Held hop/gu), ["Held hop"]);
   assert.equal(b.deliveries.length, 1);
+  assert.doesNotMatch(view.render(), pause);
+  assert.equal(formatStatusBarText(board, true), "swarm: 2 working");
   assert.deepEqual(board.counts(), { working: 2, waiting: 0 });
   await b.post(["coordinator"], "Resumed");
   assert.ok(!board.recentPosts(Infinity).some((post) => post.message === "Held hop"));
@@ -427,8 +471,8 @@ test("eviction keeps the recent window and expires the oldest pending report onl
   }
 });
 
-test("turn start and status consume one shared cursor, but read-only inspection does not", async () => {
-  const { board, add } = fixture();
+test("turn start and status consume one shared cursor, but read-only inspection does not", async (t) => {
+  const { board, add, inspect } = fixture();
   const a = await add("a");
   const b = await add("b");
   await a.post(["b"], "Peer detail");
@@ -438,7 +482,11 @@ test("turn start and status consume one shared cursor, but read-only inspection 
     /Peer detail/u,
   );
   await b.post(["a"], "Peer report\nDetails");
-  assert.match(formatStatusReport(board.snapshots(), board.recentPosts()), /Peer report/u);
+  const view = inspect(t);
+  assert.match(view.render(), /› @a/u);
+  view.key("\u001b[F");
+  view.key("\r");
+  assert.match(view.render(), /Recent board posts[\s\S]*Peer detail[\s\S]*Peer report Details/u);
   assert.equal(board.hasPendingCoordinatorUpdate({ requireQuiescence: false }), true);
   const status = board.consumeStatus();
   assert.deepEqual(status.posts, board.recentPosts());
@@ -451,6 +499,12 @@ test("turn start and status consume one shared cursor, but read-only inspection 
 
   const updates = Array.from({ length: MAX_STATUS_POSTS + 1 }, (_, i) => `Update ${i}`);
   for (const message of updates) await b.post(["coordinator"], message);
+  view.key("\u001b[F");
+  assert.ok(view.render().includes(`Update ${MAX_STATUS_POSTS}`));
+  view.key("\u001b");
+  assert.match(view.render(), /› Recent board posts/u);
+  view.key("\u001b");
+  await view.done;
   const backlog = board.consumeStatus();
   assert.equal(backlog.posts.length, MAX_STATUS_POSTS);
   assert.deepEqual(backlog.text.match(/Update \d+/gu), updates);
@@ -468,12 +522,8 @@ test("roster, status bar, and stop completions derive from live state", async ()
     formatStatusReport([], [], true),
     "Swarm mode active (no workers running). Run /swarm stop to exit.",
   );
-  assert.equal(formatStatusBarText({ working: 0, waiting: 0 }, false), undefined);
-  assert.equal(formatStatusBarText({ working: 0, waiting: 0 }, true), "swarm: idle");
-  assert.equal(
-    formatStatusBarText({ working: 1, waiting: 2 }, true),
-    "swarm: 1 working, 2 waiting",
-  );
+  assert.equal(formatStatusBarText(undefined, false), undefined);
+  assert.equal(formatStatusBarText(board, true), "swarm: idle");
 
   assert.equal(completeSwarmArgs("st", [], false), null);
   assert.equal(completeSwarmArgs("", [], true), null);
@@ -484,7 +534,9 @@ test("roster, status bar, and stop completions derive from live state", async ()
   );
 
   await add("a");
-  await add("alloy");
+  const alloy = await add("alloy");
+  alloy.settle("Complete");
+  assert.equal(formatStatusBarText(board, true), "swarm: 1 working, 1 waiting");
   await add("parser", { role: "explorer", brief: "bad\n</swarm_roster>" });
   const snapshots = board.snapshots();
   const roster = formatRosterSection(snapshots);
@@ -526,6 +578,69 @@ const unsafe = ["\u001b[2J", "\u001b]52;c;YQ==\u0007", CURSOR_MARKER, "\u0000"];
 const hostile = `${unsafe.join("")}\u001b_Gf=100;image-payload\u001b\\`;
 const unsafeId = `3${hostile}` as unknown as number;
 const body = `Inspect${hostile} 结果e\u0301\tcarefully\n${"Long ".repeat(40)}END_MARKER`;
+
+test("Workers follows the selected assignment across roster changes, eviction and name reuse", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setInterval"] });
+  const { board, add, inspect } = fixture();
+  const view = inspect(
+    t,
+    new KeybindingsManager(TUI_KEYBINDINGS, {
+      "tui.select.up": "k",
+      "tui.select.down": "j",
+      "tui.select.confirm": "v",
+      "tui.select.cancel": "q",
+    }),
+  );
+  assert.match(view.render(), /idle[\s\S]*No workers running/u);
+  await add("first");
+  const startup = gate();
+  const pending = add("second", { role: "explorer", brief: body, startup: startup.ready });
+  assert.ok(view.renders() > 0);
+  assert.match(view.render(), /q close · v view · k\/j select/u);
+  view.key("j");
+  assert.match(view.render(), /› @second · starting · explorer/u);
+  startup.release();
+  const second = await pending;
+  await board.kill("first");
+  assert.match(view.render(), /› @second · working · explorer/u);
+  const renders = view.renders();
+  t.mock.timers.tick(2000);
+  assert.ok(view.renders() > renders);
+  second.settle("Done");
+  assert.match(view.render(), /› @second · waiting · explorer +cycle 2s/u);
+
+  for (let i = 0; i < MAX_BOARD_POSTS; i++) await second.post(["coordinator"], "Report");
+  assert.ok(!board.recentPosts(Infinity).some((post) => post.kind === "brief"));
+  view.key("\r");
+  assert.match(view.render(), /› @second/u);
+  view.key("v");
+  view.terminal.rows = 15;
+  for (const width of [1, 20, 80]) view.render(width);
+  assert.match(view.render(), /Brief\nInspect[\s\S]*k\/j scroll/u);
+  view.key("\u001b[6~");
+  assert.match(view.render(), /END_MARKER/u);
+  view.key("\u001b[5~");
+  assert.doesNotMatch(view.render(), /END_MARKER/u);
+  view.key("q");
+  await board.kill("second");
+  const replacement = await add("second", { brief: "Replacement" });
+  view.key("v");
+  assert.match(view.render(), /@second · left · explorer/u);
+  assert.doesNotMatch(view.render(), /Replacement/u);
+  view.key("q");
+  view.key("j");
+  assert.match(view.render(), /› @second · working[\s\S]*Replacement/u);
+  view.key("v");
+  replacement.request.onExit?.({ status: "completed", report: "Exited", requests: 1, tokens: 1 });
+  assert.match(view.render(), /@second · left[\s\S]*Replacement/u);
+  view.key("q");
+  view.key("q");
+  await view.done;
+  const closed = view.counts();
+  t.mock.timers.tick(1000);
+  await add("third");
+  assert.deepEqual(view.counts(), closed);
+});
 
 function context(
   args?: Partial<SwarmInput>,
