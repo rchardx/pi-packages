@@ -3,6 +3,7 @@ import { inspectContext } from "./src/context.ts";
 import { createStatuslineFooter } from "./src/footer.ts";
 import { trackSessionTitle } from "./src/title.ts";
 import { resolveCompactToolRenderer } from "./src/tools.ts";
+import { inspectTrace } from "./src/trace.ts";
 import { trackWorkingPhase } from "./src/working.ts";
 
 export { withAskForm } from "./src/title.ts";
@@ -14,6 +15,13 @@ export default function ui(pi: ExtensionAPI) {
     async handler(_args, ctx) {
       if (ctx.mode === "tui")
         await inspectContext(ctx, pi.getSettings().compaction?.enabled !== false);
+    },
+  });
+
+  pi.registerCommand("trace", {
+    description: "Inspect recent model requests, latency and output speed",
+    async handler(_args, ctx) {
+      if (ctx.mode === "tui") await inspectTrace(ctx);
     },
   });
 
