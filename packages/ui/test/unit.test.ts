@@ -1013,6 +1013,76 @@ describe("compact tool rows", () => {
     assert.doesNotMatch(fullText, /Running/u);
   });
 
+  test("search warnings distinguish result limits from clipped lines and preserve host notices", () => {
+    for (const [name, details, expected] of [
+      ["grep", { matchLimitReached: 2 }, "match limit 2"],
+      ["grep", { linesTruncated: true }, "long lines clipped"],
+      ["grep", { matchLimitReached: 2, linesTruncated: true }, "match limit 2, long lines clipped"],
+      ["find", { resultLimitReached: 3 }, "result limit 3"],
+      ["ls", { entryLimitReached: 4 }, "entry limit 4"],
+      ["ls", { truncation: { truncated: true } }, "truncated"],
+    ] as const) {
+      const tool = card(name, { limit: 10 });
+      const notice = "[Use a larger limit for more]";
+      tool.updateResult({ content: [text(`item\n\n${notice}`)], details, isError: false });
+      assert.ok(compact(tool).endsWith(` · ${expected} · 3 lines`));
+      assert.equal(expanded(tool).split(notice).length, 2);
+    }
+  });
+
+  test("unsaved shell output takes priority over counts, paths and command errors", () => {
+    for (const name of ["bash", "powershell"]) {
+      for (const isError of [false, true]) {
+        const tool = card(name, { command: `echo ${"x".repeat(50)}` });
+        const notice = "[Could not save the full output: disk full]";
+        const status = isError ? "\nCommand exited with code 1" : "";
+        tool.updateResult({
+          content: [text(`tail\n\n${notice}${status}`)],
+          details: {
+            truncation: { truncated: true },
+            fullOutputError: "disk full",
+            ...(isError ? { fullOutputPath: "/tmp/stale" } : {}),
+          },
+          isError,
+        });
+        assert.match(
+          compact(tool, 160),
+          isError
+            ? /unsaved · truncated · Error: Command exited with code 1/u
+            : /unsaved · truncated · 3 lines/u,
+        );
+        assert.match(compact(tool, 60), /unsaved/u);
+        assert.equal(expanded(tool).split(notice).length, 2);
+      }
+    }
+  });
+
+  test("output prose and a missing saved path never imply a save failure", () => {
+    const shell = card("bash", { command: "echo" });
+    shell.updateResult({
+      content: [text("Could not save the full output")],
+      details: { truncation: { truncated: true } },
+      isError: false,
+    });
+    assert.equal(compact(shell), "✓ $ echo · truncated · 1 line");
+    const script = card("codemode");
+    script.updateResult({
+      content: [text("[Could not save the full output: disk full]")],
+      details: { calls: [] },
+      isError: false,
+    });
+    assert.doesNotMatch(compact(script), /saved|truncated/u);
+    assert.match(expanded(script), /disk full/u);
+
+    script.updateResult({
+      content: [text("partial\n\n[Full output: /tmp/error.txt]")],
+      details: { calls: [], fullOutputPath: "/tmp/error.txt" },
+      isError: true,
+    });
+    assert.match(compact(script), /^✗ codemode · truncated · saved · /u);
+    assert.equal(expanded(script).split("/tmp/error.txt").length, 2);
+  });
+
   test("merges shell progress and settled output onto one line without success expand clutter", () => {
     const tool = card("bash", { command: "echo one\necho two", timeout: 10 });
     assert.equal(compact(tool), "• $ echo one ⏎ echo two (timeout 10s)");
@@ -1275,7 +1345,7 @@ describe("compact tool rows", () => {
       );
       assert.match(expanded(tool), /to continue\./u);
     }
-    for (const name of ["bash", "codemode", "mcp__docs__search"]) {
+    for (const name of ["bash", "powershell", "codemode", "mcp__docs__search"]) {
       const tool = card(name);
       const fullOutputPath = "/tmp/full.txt";
       tool.updateResult({
@@ -1283,7 +1353,12 @@ describe("compact tool rows", () => {
         details: { fullOutputPath },
         isError: false,
       });
-      assert.match(compact(tool), /· 3 (?:output )?lines · truncated$/u);
+      assert.match(
+        compact(tool),
+        name.startsWith("mcp__")
+          ? /· truncated · 3 lines$/u
+          : /· truncated · saved · 3 (?:output )?lines$/u,
+      );
       assert.equal(expanded(tool).split(fullOutputPath).length, 2);
     }
   });

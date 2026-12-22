@@ -34,6 +34,13 @@ rows:
   `subagents/…/render.ts` for `packages/subagents/src/render.ts`. If the
   filename alone is too wide, its ending stays visible. Expand for the full
   path. This shortening does not apply to shell commands, URLs, or other text.
+  When Pi reports incomplete output, the row shows the match limit or clipped
+  long lines for `grep`, the result limit for `find`, or the entry limit for
+  `ls`. For `bash`, `powershell`, and `codemode`, a saved path confirms that
+  the full output was saved. Shell save failures take priority even on failed
+  commands. A missing path alone never means a save failed. Other truncation
+  shows as `truncated`, with line counts for `read`. Expand for Pi's original
+  notices and recovery paths.
 - **Expanded (`Ctrl+O` globally, or left-click on an individual row in
   fullscreen TUI mode):** renders full syntax-highlighted file content
   (`write`/`read`), full intra-line diffs via Pi's `renderDiff` (`edit`),

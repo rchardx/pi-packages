@@ -76,6 +76,39 @@ function lineLabel(count: number, qualifier = ""): string {
   return `${count} ${qualifier}${count === 1 ? "line" : "lines"}`;
 }
 
+function outputWarning(toolName: string, details: Record<string, unknown>): string {
+  const { fullOutputError, fullOutputPath, truncation } = details;
+  const shell = toolName === "bash" || toolName === "powershell";
+  // Codemode reports a saved path, but a failed save only appears in the output text.
+  if (shell && typeof fullOutputError === "string" && fullOutputError.trim()) {
+    return "unsaved · truncated";
+  }
+  if (
+    (shell || toolName === "codemode") &&
+    typeof fullOutputPath === "string" &&
+    fullOutputPath.trim()
+  ) {
+    return "truncated · saved";
+  }
+
+  const reasons: string[] = [];
+  function limit(kind: string, value: unknown) {
+    if (typeof value === "number" && value > 0 && Number.isSafeInteger(value)) {
+      reasons.push(`${kind} limit ${value}`);
+    }
+  }
+  if (toolName === "grep") {
+    limit("match", details.matchLimitReached);
+    if (details.linesTruncated === true) reasons.push("long lines clipped");
+  }
+  if (toolName === "find") limit("result", details.resultLimitReached);
+  if (toolName === "ls") limit("entry", details.entryLimitReached);
+  if ((isRecord(truncation) && truncation.truncated) || fullOutputPath || fullOutputError) {
+    reasons.push("truncated");
+  }
+  return reasons.join(", ");
+}
+
 function countDiffLines(diff: string): { added: number; removed: number } | undefined {
   if (!diff.trim()) return undefined;
   let added = 0;
@@ -378,7 +411,10 @@ function summarizeResult(
   const separator = dim(" · ");
 
   function pack(summary: string, body = "", meta = ""): CompactResult {
-    if (!expanded) return { summary, meta };
+    if (!expanded) {
+      const notice = !isPartial && toolName !== "read" && outputWarning(toolName, details);
+      return { summary: notice ? warning(notice) + separator + summary : summary, meta };
+    }
     const calls = formatCodemodeCalls(rawCalls, theme).join("\n");
     const content = [calls, body].filter(Boolean).join("\n\n");
     return content ? { summary, body: new Text(content, 0, 0) } : { summary };
@@ -484,17 +520,6 @@ function summarizeResult(
   }
   if (count) parts.push(dim(lineLabel(count, script ? "output " : "")));
   else if (!rawCalls.length) parts.push(dim(shell ? "No output" : script ? "Completed" : "Done"));
-  if (
-    truncation ||
-    details.fullOutputPath ||
-    details.fullOutputError ||
-    details.matchLimitReached ||
-    details.resultLimitReached ||
-    details.entryLimitReached ||
-    details.linesTruncated
-  ) {
-    parts.push(warning("truncated"));
-  }
   return pack(parts.join(separator), body);
 }
 
