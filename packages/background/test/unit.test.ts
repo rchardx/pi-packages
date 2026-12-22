@@ -235,7 +235,7 @@ test("bash_cancel merges the stop request with its own outcome and expands the c
     for (const width of [100, 1, 18, 40, 100]) {
       const lines = collapsed(width);
       const row = assertCompactRow(lines, width);
-      assert.ok(!lines.join("").includes(ESC + "]"));
+      assert.ok(!lines.join("").includes(`${ESC}]`));
       if (width === 100) assert.equal(row, wide);
       if (width === 40) assert.ok(row.includes(`${jobId} · cancelled`));
     }
@@ -297,7 +297,7 @@ test("standalone completion rows retain the job lifetime, actual outcome and exp
     for (const width of [120, 2, 16, 36, 40, 60, 80, 120]) {
       const lines = collapsed.render(width);
       const row = assertCompactRow(lines, width);
-      assert.ok(!lines.join("").includes(ESC + "]"));
+      assert.ok(!lines.join("").includes(`${ESC}]`));
       if (width === 120) assert.equal(row, expected);
       if (width === 40 || width === 60)
         assert.ok(row.includes(`${jobId} · ${details.outcome === "error" ? "error" : status}`));

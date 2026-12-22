@@ -27,9 +27,7 @@ export interface Task {
 }
 
 export type StopOutcome =
-  | { status: "stopped"; task: Task }
-  | { status: "stopping" }
-  | { status: "not_found" };
+  { status: "stopped"; task: Task } | { status: "stopping" } | { status: "not_found" };
 
 function unknownSubagent(id: string): Error {
   return new Error(

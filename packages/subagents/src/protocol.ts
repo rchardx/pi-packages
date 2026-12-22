@@ -155,8 +155,7 @@ export type RunningAgent = {
 };
 
 export type DeliveryAck =
-  | { accepted: true }
-  | { accepted: false; reason: "finished" | "queue_full" };
+  { accepted: true } | { accepted: false; reason: "finished" | "queue_full" };
 
 export function record(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
