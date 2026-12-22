@@ -1235,27 +1235,113 @@ describe("compact tool rows", () => {
     expanded(tool, 20);
   });
 
-  test("codemode separates nested calls and their costs from script output", () => {
-    const tool = card("codemode", { code: "return 1;" });
-    const calls = [
-      { name: "lookup", status: "error", error: `not available${controls}` },
-      { name: "fetch", status: "cancelled" },
-      { name: "models.classify", status: "ok", cost: 0.0025 },
-      { name: "models.generate", status: "ok", cost: 0.0175 },
-    ];
-    tool.updateResult({
-      content: [text("Script completed\nWall time 0.2 seconds\nOutput:\n"), text("first\nlast")],
-      details: { calls },
-      isError: false,
+  describe("codemode calls", () => {
+    const call = (name: string, status = "ok") => ({ name, status });
+
+    test("replaces the preview with first-seen names, not script or output guesses", () => {
+      const tool = card("codemode", { code: "return tools.write({});" });
+      const content = [text("Script failed\nedit ok")];
+      tool.updateResult({ content, details: { calls: [] }, isError: false });
+      assert.match(compact(tool), /return tools\.write\(\{\}\); \(1 line\) · 2 output lines/u);
+      const calls = "read mcp__docs__grep read bash mcp__docs__grep read read read ls find ls"
+        .split(" ")
+        .map((name) => call(name));
+      tool.updateResult({ content, details: { calls }, isError: false, durationMs: 1200 });
+      const row = "✓ codemode · read ×5 · docs/grep ×2 · bash · +2 tools";
+      assert.equal(compact(tool), `${row} · 2 output lines · 1.2s`);
+      assert.equal(compact(tool, visibleWidth(row)), row);
+      assert.match(
+        expanded(tool),
+        /return tools\.write\(\{\}\);[\s\S]*11 calls[\s\S]*Script failed/u,
+      );
     });
-    assert.equal(
-      compact(tool),
-      "✓ codemode  return 1; (1 line) · 4 calls (1 failed) · 2 output lines",
-    );
-    const full = expanded(tool);
-    assert.doesNotMatch(full, /Wall time/u);
-    assert.match(full, /✗ lookup[\s\S]*not available[\s\S]*- cancelled fetch/u);
-    assert.match(full, /models\.classify.*\$0\.0025[\s\S]*\$0\.02[\s\S]*first\nlast/u);
+
+    test("counts settled calls against those seen so far as the script streams", () => {
+      const tool = card("codemode", { code: "return 1;" });
+      const calls = [call("bash"), call("edit", "running")];
+      const update = () =>
+        tool.updateResult({ content: [], details: { calls }, isError: false }, true);
+      update();
+      assert.equal(compact(tool), "… codemode · bash · edit · 1/2 done/seen");
+      calls.splice(1, 1, call("edit"), call("bash", "cancelled"), call("read", "running"));
+      update();
+      assert.equal(
+        compact(tool),
+        "… codemode · bash ×2 (1 cancelled) · ✓ edit · read · 3/4 done/seen",
+      );
+    });
+
+    test("distinguishes a failed script from call failures and retains confirmed changes", () => {
+      const tool = card("codemode", { code: "throw Error();" });
+      const calls = [
+        call("bash"),
+        call("write"),
+        call("edit"),
+        call("read", "error"),
+        call("grep", "error"),
+        call("find", "cancelled"),
+      ];
+      tool.updateResult({
+        content: [text("boom")],
+        details: { calls },
+        isError: true,
+        durationMs: 500,
+      });
+      const primary = "✗ codemode · Script failed · ✗ read · ✓ write · ✓ edit";
+      assert.equal(compact(tool, visibleWidth(primary) + 1), `${primary}…`);
+      assert.equal(
+        compact(tool, 160),
+        `${primary} · +3 tools (1 failed, 1 cancelled) · 0.5s · ctrl+g to expand`,
+      );
+      assert.match(expanded(tool), /throw Error\(\);[\s\S]*✓ bash[\s\S]*✗ grep[\s\S]*boom/u);
+
+      tool.updateResult({
+        content: [],
+        details: {
+          calls: [call("write", "error"), call("write"), call("edit", "cancelled"), call("bash")],
+        },
+        isError: true,
+      });
+      assert.equal(
+        compact(tool),
+        "✗ codemode · Script failed · write ×2 (1 failed, 1 ok) · cancelled edit · bash · ctrl+g to expand",
+      );
+    });
+
+    test("keeps a single sanitized row across widths without splitting graphemes", () => {
+      const tool = card("codemode", { code: "return 1;" }, undefined, 1);
+      const calls = [call(`大${controls}\n\te\u0301查`), call("grep"), call("read")];
+      tool.updateResult({ content: [], details: { calls }, isError: false, durationMs: 400 });
+      const row = " ✓ codemode · 大 e\u0301查 · grep · read";
+      for (let width = 1; width < 60; width++) {
+        assert.doesNotMatch(compact(tool, width), /大 e…/u);
+      }
+      assert.equal(compact(tool, visibleWidth(row) + 1), row);
+      assert.equal(compact(tool), `${row} · 0.4s`);
+    });
+
+    test("separates nested calls and their costs from script output", () => {
+      const tool = card("codemode", { code: "return 1;" });
+      const calls = [
+        { name: "lookup", status: "error", error: `not available${controls}` },
+        { name: "fetch", status: "cancelled" },
+        { name: "models.classify", status: "ok", cost: 0.0025 },
+        { name: "models.generate", status: "ok", cost: 0.0175 },
+      ];
+      tool.updateResult({
+        content: [text("Script completed\nWall time 0.2 seconds\nOutput:\n"), text("first\nlast")],
+        details: { calls },
+        isError: false,
+      });
+      assert.equal(
+        compact(tool),
+        "✓ codemode · ✗ lookup · cancelled fetch · models.classify · +1 tool · 2 output lines",
+      );
+      const full = expanded(tool);
+      assert.doesNotMatch(full, /Wall time/u);
+      assert.match(full, /✗ lookup[\s\S]*not available[\s\S]*- cancelled fetch/u);
+      assert.match(full, /models\.classify.*\$0\.0025[\s\S]*\$0\.02[\s\S]*first\nlast/u);
+    });
   });
 
   test("truncation badges preserve recovery instructions exactly once", async () => {

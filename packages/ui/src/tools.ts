@@ -323,10 +323,63 @@ function renderExpandedCall(
   return new Text(formatted ? `${label}\n${theme.fg("muted", formatted)}` : label, 0, 0);
 }
 
-function formatCodemodeCalls(
-  calls: NonNullable<CodemodeToolDetails["calls"]>,
-  theme: Theme,
-): string[] {
+type CodemodeCalls = CodemodeToolDetails["calls"];
+
+function compactCodemodeCalls(calls: CodemodeCalls, theme: Theme): string {
+  type Group = { name: string; count: number; failed: number; cancelled: number; applied: number };
+  const groups = new Map<string, Group>();
+  for (const { name, status } of calls) {
+    const group = groups.get(name) ?? { name, count: 0, failed: 0, cancelled: 0, applied: 0 };
+    group.count++;
+    if (status === "error") group.failed++;
+    if (status === "cancelled") group.cancelled++;
+    if (status === "ok" && (name === "edit" || name === "write")) group.applied++;
+    groups.set(name, group);
+  }
+
+  const ordered = [...groups.values()];
+  const priority = (group: Group) =>
+    group.failed ? 0 : group.cancelled ? 1 : group.applied ? 2 : 3;
+  ordered.sort((a, b) => priority(a) - priority(b));
+  // Always reserve a slot for each confirmed change, even if several other tools failed.
+  const visible = new Set(ordered.filter((group) => group.applied));
+  for (const group of ordered) {
+    if (visible.size === 3) break;
+    visible.add(group);
+  }
+
+  function notes(failed: number, cancelled: number, applied = 0) {
+    const items = [];
+    if (failed) items.push(theme.fg("error", `${failed} failed`));
+    if (cancelled) items.push(theme.fg("warning", `${cancelled} cancelled`));
+    if (applied) items.push(theme.fg("success", `${applied} ok`));
+    return items.length ? ` (${items.join(", ")})` : "";
+  }
+  const parts = [];
+  let hiddenErrors = 0;
+  let hiddenCancelled = 0;
+  for (const group of ordered) {
+    if (!visible.has(group)) {
+      hiddenErrors += group.failed;
+      hiddenCancelled += group.cancelled;
+      continue;
+    }
+    const { name, count, failed, cancelled, applied } = group;
+    const label = singleLine(formatMcpLabel(name), 32) + (count > 1 ? ` ×${count}` : "");
+    if (failed === count) parts.push(theme.fg("error", `✗ ${label}`));
+    else if (cancelled === count) parts.push(theme.fg("warning", `cancelled ${label}`));
+    else if (applied === count) parts.push(theme.fg("success", `✓ ${label}`));
+    else parts.push(label + notes(failed, cancelled, applied));
+  }
+  const hidden = groups.size - visible.size;
+  if (hidden) {
+    const label = theme.fg("dim", `+${hidden} ${hidden === 1 ? "tool" : "tools"}`);
+    parts.push(label + notes(hiddenErrors, hiddenCancelled));
+  }
+  return parts.join(theme.fg("dim", " · "));
+}
+
+function formatCodemodeCalls(calls: CodemodeCalls, theme: Theme): string[] {
   const formatCost = (cost: number) => `$${cost >= 0.01 ? cost.toFixed(2) : cost.toPrecision(2)}`;
   const rows = calls.map((call) => {
     const icon =
@@ -364,6 +417,7 @@ function summarizeResult(
   result: AgentToolResult<unknown>,
   theme: Theme,
   context: CompactContext,
+  rawCalls: CodemodeCalls,
 ): CompactResult {
   const { isError, expanded, isPartial } = context;
   const args = isRecord(context.args) ? context.args : {};
@@ -372,7 +426,6 @@ function summarizeResult(
   const filePath = typeof path === "string" ? path : undefined;
   const script = toolName === "codemode";
   const shell = toolName === "bash" || toolName === "powershell";
-  const rawCalls = script ? ((result.details as CodemodeToolDetails | undefined)?.calls ?? []) : [];
   const dim = (text: string) => theme.fg("dim", text);
   const warning = (text: string) => theme.fg("warning", text);
   const separator = dim(" · ");
@@ -433,13 +486,12 @@ function summarizeResult(
       : "";
 
   if (isPartial) {
-    const progress =
-      script && rawCalls.length
-        ? `${rawCalls.filter((call) => call.status !== "running").length}/${rawCalls.length} calls`
-        : count
-          ? lineLabel(count)
-          : "";
-    return pack(dim(progress ? `Running (${progress})` : "Running…"), body);
+    if (rawCalls.length) {
+      const done = rawCalls.filter((call) => call.status !== "running").length;
+      const progress = `${done}/${rawCalls.length}`;
+      return pack(dim(expanded ? `Running (${progress} calls)` : `${progress} done/seen`), body);
+    }
+    return pack(dim(count ? `Running (${lineLabel(count)})` : "Running…"), body);
   }
 
   // Pi includes continuation and recovery notices in content. Use metadata
@@ -475,7 +527,7 @@ function summarizeResult(
   }
 
   const parts: string[] = [];
-  if (rawCalls.length) {
+  if (expanded && rawCalls.length) {
     const failed = rawCalls.filter((call) => call.status === "error").length;
     parts.push(
       dim(`${rawCalls.length} ${rawCalls.length === 1 ? "call" : "calls"}`) +
@@ -521,6 +573,14 @@ export const resolveCompactToolRenderer: ToolRendererResolver = (toolName, next)
     call: (args, theme) => describeCompactCall(toolName, args, theme),
     expandedCall: (args, theme, context, icon) =>
       renderExpandedCall(toolName, args, theme, context, base, icon),
-    result: (result, context, theme) => summarizeResult(toolName, result, theme, context),
+    result: (result, context, theme) => {
+      const calls =
+        toolName === "codemode"
+          ? ((result.details as CodemodeToolDetails | undefined)?.calls ?? [])
+          : [];
+      const parts = summarizeResult(toolName, result, theme, context, calls);
+      if (!context.expanded && calls.length) parts.composition = compactCodemodeCalls(calls, theme);
+      return parts;
+    },
   });
 };

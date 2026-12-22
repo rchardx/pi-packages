@@ -36,6 +36,8 @@ export interface CompactCall {
 }
 
 export interface CompactResult {
+  /** Actual nested calls replace argument previews and take priority over secondary counts. */
+  composition?: string;
   summary: string;
   /** Continuation clipped before the target and primary summary. */
   summaryDetail?: string;
@@ -176,7 +178,7 @@ function compactLine(
   const preview = call?.preview ? flat(`  ${call.preview}`) : "";
   const suffix = flat(call?.suffix ?? "");
   const summary = call ? flat(outcome.summary) : "";
-  const meta = metadata(outcome, { keyHint, expanded: false }, theme).map(flat).toReversed();
+  const meta = metadata(outcome, { keyHint, expanded: false }, theme).map(flat);
   const sep = theme.fg("dim", " · ");
   const ellipsis = theme.fg("dim", "…");
 
@@ -187,6 +189,24 @@ function compactLine(
     if (!visibleWidth(clipped)) return ellipsis;
     return clipped + (clipped.includes("\u001b[") ? INLINE_SGR_RESET : "") + ellipsis;
   }
+
+  if (outcome.composition) {
+    const failed = outcome.status === "error";
+    const result = flat(outcome.summary) + detail;
+    const primary =
+      prefix +
+      [call && label, failed && result, flat(outcome.composition)].filter(Boolean).join(sep);
+    const extras = [failed ? "" : result, ...meta].filter(Boolean);
+    return (width) => {
+      let line = primary;
+      for (const extra of extras) {
+        if (visibleWidth(line + sep + extra) > width) break;
+        line += sep + extra;
+      }
+      return clip(line, width);
+    };
+  }
+  meta.reverse();
 
   function fitTarget(columns: number): string {
     const budget = columns - pathStart;
