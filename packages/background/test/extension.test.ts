@@ -64,10 +64,12 @@ async function createTestSession(
     bindings?: TuiBindings;
     codemode?: "on" | "only";
     directory?: string;
+    extensionPaths?: string[];
     mode?: "tui" | "rpc" | "print" | "json";
     onStatus?: (key: string, text: string | undefined) => void;
     sessionManager?: SessionManager;
     settings?: { shellCommandPrefix?: string; shellPath?: string };
+    tools?: string[];
   } = {},
 ) {
   const directory =
@@ -109,7 +111,7 @@ async function createTestSession(
         settingsManager,
         modelRuntime,
         resourceLoaderOptions: {
-          additionalExtensionPaths: [packagePath],
+          additionalExtensionPaths: [...(options.extensionPaths ?? []), packagePath],
           extensionFactories: [
             ...(options.codemode ? [createCodemodeExtension({ mode: options.codemode })] : []),
             (pi) => {
@@ -128,12 +130,14 @@ async function createTestSession(
           noContextFiles: true,
         },
       });
+      const tools =
+        options.tools ?? (options.codemode ? ["bash", "bash_cancel", "codemode"] : undefined);
       const created = await createAgentSessionFromServices({
         services,
         sessionManager,
         model,
         ...(sessionStartEvent ? { sessionStartEvent } : {}),
-        ...(options.codemode ? { tools: ["bash", "bash_cancel", "codemode"] } : {}),
+        ...(tools ? { tools } : {}),
       });
       return { ...created, services, diagnostics: services.diagnostics };
     },
@@ -1005,4 +1009,16 @@ test("headless modes hide bash_cancel declarations, preserve persisted selection
     tui2.session.systemPrompt,
     /Background bash execution is unavailable in this session/u,
   );
+
+  const presetPath = join(directory, "preset.ts");
+  await writeFile(
+    presetPath,
+    'export default (pi) => { pi.on("session_start", () => pi.setActiveTools(["read"])); };\n',
+  );
+  const narrowed = await createTestSession(t, {
+    directory,
+    extensionPaths: [presetPath],
+    tools: ["read", "bash", "bash_cancel", "write"],
+  });
+  assert.deepEqual(narrowed.session.getActiveToolNames(), ["read"]);
 });
