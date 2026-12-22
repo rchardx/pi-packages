@@ -410,6 +410,15 @@ for (const tuiMode of ["regular", "fullscreen"] as const) {
     clear();
     ui.setToolsExpanded(false);
     await t.waitFor(() => assert.match(output(), folded));
+    clear();
+    await session.extensionRunner.createCommandContext().reload();
+    const reloaded = session.extensionRunner.getUIContext();
+    clear();
+    reloaded.setToolsExpanded(true);
+    await t.waitFor(() => assert.match(output(), /Details-c/u));
+    clear();
+    reloaded.setToolsExpanded(false);
+    await t.waitFor(() => assert.match(output(), folded));
     assert.equal(sm.getLeafId(), leaf);
   });
 
