@@ -64,10 +64,12 @@ ask({
   single-line `Input` with hardware cursor / CJK IME positioning for `Other…`,
   remappable TUI keybindings (`tui.select.*` and `tui.input.submit`), and
   `Tab` / `Shift+Tab` / `←` / `→` tab navigation across multi-question prompts
-  before final review on `✓ Submit`. Pressing `Escape` (or your configured
-  `tui.select.cancel` key) backs out of the `Other…` text input to the option
-  list, or cancels the entire prompt from the option list (`cancelled: true`,
-  `answers: []`).
+  before final review on `✓ Submit`. Returning to a single-select question
+  places the cursor (`>`) on the saved answer. A `✓` marks that answer even
+  when you move the cursor. Confirming `Other…` reopens the saved text for
+  editing. Press `Escape` (or your configured `tui.select.cancel` key) to
+  leave the `Other…` editor without saving, or to cancel the entire prompt
+  from the option list (`cancelled: true`, `answers: []`).
 - **RPC (`rpc`):** falls back to sequential `ctx.ui.select()` and
   `ctx.ui.input()` dialogs with numbered option rows, preserving single-select,
   multi-select toggling, `Other…` free-text entry, and `AbortSignal`

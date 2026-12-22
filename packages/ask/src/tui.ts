@@ -201,14 +201,24 @@ export function createAskComponent(
     return undefined;
   }
 
+  function switchTab(index: number): void {
+    currentTab = index;
+    const state = states[index];
+    if (!state || state.question.multiSelect) {
+      cursorIndex = 0;
+      return;
+    }
+    cursorIndex = state.useCustom
+      ? state.question.options.length
+      : (state.selectedIndices.values().next().value ?? 0);
+  }
+
   function advanceAfterAnswer(): void {
     if (!isMultiQuestion) {
       finish(false);
       return;
     }
-    const nextUnanswered = firstUnansweredIndex(currentTab);
-    currentTab = nextUnanswered ?? states.length;
-    cursorIndex = 0;
+    switchTab(firstUnansweredIndex(currentTab) ?? states.length);
   }
 
   function rowCountForQuestion(question: AskQuestion): number {
@@ -261,19 +271,13 @@ export function createAskComponent(
     syncInputFocus();
   }
 
-  function switchTabByInput(data: string): boolean {
-    if (!isMultiQuestion || isClaimedBySelect(keybindings, data)) return false;
+  function switchTabByInput(data: string): void {
+    if (!isMultiQuestion || isClaimedBySelect(keybindings, data)) return;
     if (matchesKey(data, Key.tab) || matchesKey(data, Key.right)) {
-      currentTab = (currentTab + 1) % totalTabs;
-      cursorIndex = 0;
-      return true;
+      switchTab((currentTab + 1) % totalTabs);
+    } else if (matchesKey(data, Key.shift("tab")) || matchesKey(data, Key.left)) {
+      switchTab((currentTab - 1 + totalTabs) % totalTabs);
     }
-    if (matchesKey(data, Key.shift("tab")) || matchesKey(data, Key.left)) {
-      currentTab = (currentTab - 1 + totalTabs) % totalTabs;
-      cursorIndex = 0;
-      return true;
-    }
-    return false;
   }
 
   function handleInput(data: string): void {
@@ -294,10 +298,7 @@ export function createAskComponent(
           finish(false);
         } else {
           const missingIndex = firstUnansweredIndex(-1);
-          if (missingIndex !== undefined) {
-            currentTab = missingIndex;
-            cursorIndex = 0;
-          }
+          if (missingIndex !== undefined) switchTab(missingIndex);
         }
         return;
       }
@@ -444,15 +445,18 @@ export function createAskComponent(
     lines.push("");
 
     const pointer = (focused: boolean) => (focused ? ` ${theme.fg("accent", ">")} ` : "   ");
+    const marker = (checked: boolean) => {
+      if (question.multiSelect) return checked ? "[✓] " : "[ ] ";
+      return checked ? "✓ " : "";
+    };
     for (const [index, option] of question.options.entries()) {
       const focusedRow = index === cursorIndex;
       const checked = activeState.selectedIndices.has(index);
-      const marker = question.multiSelect ? (checked ? "[✓] " : "[ ] ") : "";
       const rowColor = focusedRow ? "accent" : checked ? "success" : "text";
       pushPrefixedWrapped(
         lines,
         pointer(focusedRow),
-        theme.fg(rowColor, `${marker}${option.label}`),
+        theme.fg(rowColor, `${marker(checked)}${option.label}`),
         safeWidth,
       );
       if (option.description) {
@@ -463,7 +467,6 @@ export function createAskComponent(
 
     const otherFocused = cursorIndex === otherIndex;
     const otherChecked = activeState.useCustom && activeState.customText.length > 0;
-    const otherMarker = question.multiSelect ? (otherChecked ? "[✓] " : "[ ] ") : "";
     const otherDisplay = activeState.customText
       ? `Other: ${activeState.customText}`
       : OTHER_OPTION_LABEL;
@@ -471,7 +474,7 @@ export function createAskComponent(
     pushPrefixedWrapped(
       lines,
       pointer(otherFocused),
-      theme.fg(otherColor, `${otherMarker}${otherDisplay}`),
+      theme.fg(otherColor, `${marker(otherChecked)}${otherDisplay}`),
       safeWidth,
     );
 
