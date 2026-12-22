@@ -51,7 +51,10 @@ async function setup(t: TestContext, respond: (turn: Turn) => Reply) {
   process.env = { ...env, PI_CODING_AGENT_DIR: dir, PI_OFFLINE: "1" };
   delete process.env[SWARM_WORKER_ENV];
   delete process.env[CHILD_ENV];
+  const argv = process.argv;
+  process.argv = [process.execPath, "pi"];
   t.after(async () => {
+    process.argv = argv;
     process.env = env;
     await rm(dir, { recursive: true, force: true });
   });
@@ -202,6 +205,19 @@ test("swarm lifecycle covers idle start, native chat follow-ups, single-worker s
     return "Done.";
   });
 
+  const shutdownLog = join(dir, "worker-shutdown.log");
+  const shutdownProbeExt = join(dir, "shutdown-probe.ts");
+  await writeFile(
+    shutdownProbeExt,
+    `import { appendFileSync } from "node:fs";
+     export default function(pi) {
+       pi.on("session_shutdown", () => {
+         appendFileSync(${JSON.stringify(shutdownLog)}, process.env.${SWARM_WORKER_ENV} + "\\n");
+       });
+     }`,
+  );
+  process.argv.push("-e", shutdownProbeExt);
+
   await writeFile(
     join(dir, "subagents.json"),
     JSON.stringify({
@@ -318,6 +334,11 @@ test("swarm lifecycle covers idle start, native chat follow-ups, single-worker s
   await session.prompt("/swarm stop all");
   assert.equal(notices.at(-1), "Exited swarm mode (stopped @auditor).");
   assert.equal(statuses.get("swarm"), undefined);
+  assert.deepEqual(
+    (await readFile(shutdownLog, "utf8")).trim().split("\n").sort(),
+    ["auditor", "parser", "validator"],
+    "waiting workers stopped via SIGTERM must run graceful session_shutdown",
+  );
 
   const usage = session.sessionManager.getEntries().filter((entry) => entry.type === "usage");
   assert.ok(usage.length >= 5);
