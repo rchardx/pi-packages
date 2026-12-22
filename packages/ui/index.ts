@@ -12,8 +12,7 @@ export default function ui(pi: ExtensionAPI) {
   pi.registerCommand("context", {
     description: "Inspect context window usage and estimated composition",
     async handler(_args, ctx) {
-      if (ctx.mode === "tui")
-        await inspectContext(ctx, pi.getSettings().compaction?.enabled !== false);
+      if (ctx.mode === "tui") await inspectContext(pi, ctx);
     },
   });
 

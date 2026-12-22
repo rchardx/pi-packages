@@ -108,10 +108,13 @@ Run `/context` in the TUI to inspect the active branch without starting a
 model request. The snapshot stays fixed until you close it with Esc. On a
 small screen, use Up/Down or Page Up/Page Down to scroll.
 
-- **Window and remaining space** use the same Pi estimate as the footer.
-  Remaining space is the raw window headroom, not a guarantee of how much
-  fits before auto-compaction. Unknown usage (for example, immediately after
-  compaction) stays unknown. Compactions count only the current branch.
+- **Window capacity** uses Pi's usage estimate and counts compactions on the
+  active branch. The bar shows used tokens (`█`), space available before
+  auto-compaction (`░`) and the unused part of the active model's reserve
+  (`▒`). The label shows the full configured reserve even when available
+  space reaches zero. With auto-compaction off, the bar shows only used and
+  free space. Unknown usage (for example, immediately after compaction)
+  stays unknown, with no bar.
 - **Estimated composition** uses Pi's local character and image estimates on
   retained messages after context edits and compaction. Tool results include
   shell output sent to the model, not `!!` output. Conversation includes user

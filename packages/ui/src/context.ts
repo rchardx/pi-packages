@@ -4,9 +4,13 @@ import {
   type ToolResultMessage,
 } from "@earendil-works/pi-ai";
 import {
+  type ContextUsage,
   estimateTokens,
+  type ExtensionAPI,
   type ExtensionContext,
   type SessionProjection,
+  SettingsManager,
+  type Theme,
 } from "@earendil-works/pi-coding-agent";
 import { Container, matchesKey, ScrollView, Text } from "@earendil-works/pi-tui";
 import { formatTokens } from "./footer.ts";
@@ -124,11 +128,39 @@ function estimate(tokens: number | null | undefined) {
   return tokens == null ? "unknown" : `~${formatTokens(tokens)}`;
 }
 
-export async function inspectContext(ctx: ExtensionContext, autoCompact: boolean) {
+export function renderCapacity(
+  theme: Pick<Theme, "fg">,
+  width: number,
+  usage: ContextUsage | undefined,
+  reserveTokens: number | undefined,
+) {
+  if (usage?.tokens == null) return [];
+  const { tokens, contextWindow } = usage;
+  const free = Math.max(0, contextWindow - tokens);
+  const reserved = Math.min(free, reserveTokens ?? 0);
+  const available = free - reserved;
+
+  // Round boundaries, not segments, so the bar fills exactly one row.
+  const usedEnd = Math.round((width * (contextWindow - free)) / contextWindow);
+  const availableEnd = Math.round((width * (contextWindow - reserved)) / contextWindow);
+  return [
+    theme.fg("accent", "█".repeat(usedEnd)) +
+      theme.fg("success", "░".repeat(availableEnd - usedEnd)) +
+      theme.fg("muted", "▒".repeat(width - availableEnd)),
+    reserveTokens === undefined
+      ? theme.fg("success", `${estimate(available)} free`)
+      : theme.fg("success", `${estimate(available)} available before auto-compaction`) +
+        theme.fg("muted", ` · ${formatTokens(reserveTokens)} reserved`),
+  ];
+}
+
+export async function inspectContext(pi: ExtensionAPI, ctx: ExtensionContext) {
   const { sessionManager } = ctx;
   const usage = ctx.getContextUsage();
   const size = usage?.contextWindow ?? ctx.model?.contextWindow;
-  const remaining = usage?.tokens != null ? Math.max(0, usage.contextWindow - usage.tokens) : null;
+  const { enabled, reserveTokens } = SettingsManager.inMemory(
+    pi.getSettings(),
+  ).getCompactionSettings(ctx.model);
   const percent = usage?.percent == null ? "?" : `${usage.percent.toFixed(1)}%`;
   const compactions = sessionManager
     .getBranch()
@@ -140,18 +172,13 @@ export async function inspectContext(ctx: ExtensionContext, autoCompact: boolean
     // Freeze the snapshot data on open; theme changes restyle the frozen snapshot and resizing reflows it.
     (tui, theme, keys, close) => {
       const row = (label: string, value: string) => `${label.padEnd(16)}${value}`;
-      const formatSnapshot = () => {
+      const formatSnapshot = (width: number) => {
         const lines = [
           theme.fg(
             "accent",
-            row(
-              "Window",
-              `${estimate(usage?.tokens)} / ${size ? formatTokens(size) : "?"} · ${percent}`,
-            ),
+            `Used ${estimate(usage?.tokens)} / ${size ? formatTokens(size) : "?"} · ${percent} · ${compactions} compaction${compactions === 1 ? "" : "s"}`,
           ),
-          row("Remaining", estimate(remaining)),
-          row("Compactions", String(compactions)),
-          row("Auto compact", autoCompact ? "on" : "off"),
+          ...renderCapacity(theme, width, usage, enabled ? reserveTokens : undefined),
           "",
           theme.fg("accent", "Estimated composition"),
           ...Object.entries(totals).map(([label, tokens]) => row(label, estimate(tokens))),
@@ -167,14 +194,13 @@ export async function inspectContext(ctx: ExtensionContext, autoCompact: boolean
         lines.push(theme.fg("muted", "Local estimates, not window totals or billed tokens."));
         return lines.join("\n");
       };
-      const text = new Text(formatSnapshot(), 0, 0);
+      const text = new Text("", 0, 0);
       const container = new Container();
       container.addChild(text);
       const view = new ScrollView(container, { scrollbar: "hidden" });
       const cancel = keys.getKeys("tui.select.cancel")[0];
       return {
         invalidate() {
-          text.setText(formatSnapshot());
           view.invalidate();
         },
         handleInput(data) {
@@ -189,6 +215,7 @@ export async function inspectContext(ctx: ExtensionContext, autoCompact: boolean
         },
         render(width) {
           return renderPanel(theme, width, tui.terminal.rows, (inner, height) => {
+            text.setText(formatSnapshot(inner));
             const body = view.render(inner);
             view.updateLayout(body.length, height, () => tui.requestRender());
             const end = Math.min(body.length, view.scrollTop + height);

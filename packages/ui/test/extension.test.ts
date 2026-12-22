@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { stripVTControlCharacters } from "node:util";
+import { fauxProvider } from "@earendil-works/pi-ai";
 import {
   createAgentSessionFromServices,
   createAgentSessionRuntime,
@@ -252,6 +253,16 @@ test("/context snapshots the active window without sending a prompt or consuming
     percent: null,
   };
   t.mock.method(session, "getContextUsage", () => usage);
+  const model = fauxProvider().getModel();
+  t.mock.getter(session, "model", () => model);
+  const settings = session.settingsManager.getSettings();
+  t.mock.method(session.settingsManager, "getSettings", () => ({
+    ...settings,
+    compaction: {
+      reserveTokens: 10_000,
+      modelOverrides: { [`${model.provider}/${model.id}`]: { reserveTokens: 20_000 } },
+    },
+  }));
   initTheme("dark");
   const { terminal, setColumns, clear, rawOutput, output, input } = createCaptureTerminal(80);
   const mode = new InteractiveMode(runtime, { terminal, tuiMode: "regular", verbose: false });
@@ -263,24 +274,9 @@ test("/context snapshots the active window without sending a prompt or consuming
   const projection = t.mock.method(sm, "buildSessionProjection");
   const view = session.prompt("/context");
   await t.waitFor(() => assert.match(output(), /Estimated composition/u));
-  const extractHeadingLine = (raw: string) =>
-    raw.split("\n").find((line) => line.includes("Estimated composition"));
-  const darkHeadingLine = extractHeadingLine(rawOutput());
-  assert.ok(darkHeadingLine);
-  const uiCtx = session.extensionRunner.createContext().ui;
-  clear();
-  assert.deepEqual(uiCtx.setTheme("light"), { success: true });
-  await t.waitFor(() => {
-    const lightHeadingLine = extractHeadingLine(rawOutput());
-    assert.ok(lightHeadingLine && lightHeadingLine !== darkHeadingLine);
-  });
-  assert.deepEqual(uiCtx.setTheme("dark"), { success: true });
   assert.match(output(), /^── Context ─{69}$/mu);
-  assert.match(output(), /Window\s+unknown \/ 200k · \?/u);
+  assert.match(output(), /Used unknown \/ 200k · \? · 2 compactions\n\nEstimated composition/u);
   assert.match(output(), /── escape close .*──\s+─+\s+preserve me/u);
-  assert.match(output(), /Remaining\s+unknown/u);
-  assert.match(output(), /Compactions\s+2/u);
-  assert.match(output(), /Auto compact\s+on/u);
   assert.doesNotMatch(output(), /inactive|latest/u);
   const reads = projection.mock.callCount();
   usage = { tokens: 84_000, contextWindow: 200_000, percent: 42 };
@@ -296,9 +292,29 @@ test("/context snapshots the active window without sending a prompt or consuming
   assert.equal(ui.getEditorText(), "preserve me");
   clear();
   const next = session.prompt("/context");
-  await t.waitFor(() => assert.match(output(), /~84k \/ 200k · 42\.0%/u));
-  assert.match(output(), /Remaining\s+~116k/u);
+  await t.waitFor(() => assert.match(output(), /Used ~84k \/ 200k · 42\.0% · 2 compactions/u));
+  assert.match(output(), /^█{34}░{38}▒{8}$/mu);
+  assert.match(output(), /~96k available before auto-compaction · 20k reserved/u);
   assert.match(output(), /Largest retained tool results[\s\S]*~110\s+read/u);
+
+  const bar = () =>
+    rawOutput()
+      .split("\n")
+      .find((line) => line.includes("░"));
+  const darkBar = bar();
+  assert.ok(darkBar);
+  const uiCtx = session.extensionRunner.createContext().ui;
+  clear();
+  assert.deepEqual(uiCtx.setTheme("light"), { success: true });
+  await t.waitFor(() => {
+    const lightBar = bar();
+    assert.ok(lightBar && lightBar !== darkBar);
+  });
+  assert.deepEqual(uiCtx.setTheme("dark"), { success: true });
+  clear();
+  setColumns(30);
+  input("\u001b[H");
+  await t.waitFor(() => assert.match(output(), /^█{13}░{14}▒{3}$/mu));
   input("\u001b");
   await next;
   assert.equal(sm.getLeafId(), leaf);
