@@ -371,7 +371,8 @@ for (const tuiMode of ["regular", "fullscreen"] as const) {
       "tui.select.cancel": "q",
     });
     const { session } = runtime;
-    const { terminal, input, clear, output } = createCaptureTerminal(72, 24);
+    // A four-line viewport must scroll even without a model's capacity rows.
+    const { terminal, input, clear, output } = createCaptureTerminal(72, 15);
     initTheme("dark");
     const mode = new InteractiveMode(runtime, { terminal, tuiMode, verbose: false });
     await mode.init();
