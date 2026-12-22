@@ -45,8 +45,7 @@ function resolvePiCliPath(): string {
 }
 
 export type CancelClaim =
-  | { accepted: true; done: Promise<Result> }
-  | { accepted: false; reason: "stopping" | "finished" };
+  { accepted: true; done: Promise<Result> } | { accepted: false; reason: "stopping" | "finished" };
 
 export interface Execution {
   readonly progress: Progress | undefined;

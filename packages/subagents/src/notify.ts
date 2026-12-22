@@ -112,7 +112,7 @@ export const renderMessageNotification: MessageRenderer<MessageEnvelope> = (
         ? {
             target: theme.fg(
               "accent",
-              `${main ? "" : from + " "}→ ${sanitizeDisplayText(details.to)}`,
+              `${main ? "" : `${from} `}→ ${sanitizeDisplayText(details.to)}`,
             ),
             ...markdown(details.message),
           }
