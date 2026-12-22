@@ -21,7 +21,7 @@ function describe(message: AssistantMessage) {
   }
   return {
     time: new Date(message.timestamp).toTimeString().slice(0, 8),
-    model: sanitizeIdentifier(`${message.provider}/${message.model}`),
+    model: sanitizeIdentifier(`${message.provider}/${message.responseModel ?? message.model}`),
     thinking: message.thinkingLevel,
     stopReason,
     failed,

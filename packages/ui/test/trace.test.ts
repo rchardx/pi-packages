@@ -48,7 +48,11 @@ test("trace uses recorded responses on the current branch, not the retained wind
   sm.branch(first);
   sm.appendUsage("subagent", "remote", "delegated", response().usage);
   sm.appendCompaction("secret summary", null, 10000);
-  sm.appendMessage({ ...response(), model: "model-b\u001b]0;secret\u0007", durationMs: 4200 });
+  sm.appendMessage({
+    ...response(),
+    responseModel: "model-b\u001b]0;secret\u0007",
+    durationMs: 4200,
+  });
   const leaf = sm.getLeafId();
   const view = open(sm);
   const snapshot = view.render();
