@@ -69,7 +69,7 @@ function horizontalMarginCols(width: number, outputPad: number, minContent = 1):
   return Math.min(Math.max(0, outputPad), Math.max(0, Math.floor((width - minContent) / 2)));
 }
 
-function padComponent(inner: Component, outputPad: number): Component {
+export function padComponent(inner: Component, outputPad: number): Component {
   let cache: { width: number; source: readonly string[]; lines: string[] } | undefined;
   return {
     invalidate() {

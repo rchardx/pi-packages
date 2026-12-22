@@ -1,15 +1,15 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { inspectContext } from "./src/context.ts";
+import { registerConversation } from "./src/conversation.ts";
 import { createStatuslineFooter } from "./src/footer.ts";
 import { trackSessionTitle } from "./src/title.ts";
-import { resolveCompactToolRenderer } from "./src/tools.ts";
 import { inspectTrace, type StreamTiming, trackTimings } from "./src/trace.ts";
 import { trackWorkingPhase } from "./src/working.ts";
 
 export { withAskForm } from "./src/title.ts";
 
 export default function ui(pi: ExtensionAPI) {
-  pi.registerToolRenderer(resolveCompactToolRenderer);
+  registerConversation(pi);
   pi.registerCommand("context", {
     description: "Inspect context window usage and estimated composition",
     async handler(_args, ctx) {
