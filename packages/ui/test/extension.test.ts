@@ -97,6 +97,7 @@ async function createUiRuntime(
   t: TestContext,
   eventBus = createEventBus(),
   bindings?: Record<string, string>,
+  siblings: string[] = [],
 ) {
   const root = await mkdtemp(join(tmpdir(), "pi-ui-"));
   const cwd = join(root, "projects", "pi-packages");
@@ -117,7 +118,10 @@ async function createUiRuntime(
 
   await writeFile(
     join(root, "settings.json"),
-    JSON.stringify({ packages: [uiRoot], hideThinkingBlock: true }),
+    JSON.stringify({
+      packages: [...siblings.map((name) => join(uiRoot, "..", name)), uiRoot],
+      hideThinkingBlock: true,
+    }),
   );
 
   if (bindings) await writeFile(join(root, "keybindings.json"), JSON.stringify(bindings));
@@ -190,7 +194,7 @@ async function createUiRuntime(
       const created = await createAgentSessionFromServices({
         services,
         sessionManager,
-        tools: [],
+        ...(!siblings.length ? { tools: [] } : {}),
         ...(sessionStartEvent ? { sessionStartEvent } : {}),
       });
       return { ...created, services, diagnostics: services.diagnostics };
@@ -203,6 +207,114 @@ async function createUiRuntime(
 
   return runtime;
 }
+
+test("suite activity shares the transcript line but not execution or delivery", async (t) => {
+  const runtime = await createUiRuntime(t, createEventBus(), undefined, [
+    "background",
+    "ask",
+    "subagents",
+    "swarm",
+    "web-access",
+  ]);
+  const { session } = runtime;
+  const sm = session.sessionManager;
+  const background = {
+    jobId: "unit-123",
+    command: "echo command",
+    outcome: "completed",
+    durationMs: 13,
+    tail: "job-detail",
+  };
+  sm.appendCustomMessageEntry("bash-job:notification", "background", true, background);
+  sm.appendCustomMessageEntry("subagent:result", "report", true, {
+    id: "child-123",
+    task: "run",
+    status: "completed",
+    durationMs: 123,
+    requests: 2,
+    tokens: 7,
+    report: "agent-detail",
+  });
+  sm.appendCustomMessageEntry("subagent:message", "message", true, {
+    from: "child",
+    to: "main",
+    message: "message-detail",
+  });
+  sm.appendCustomMessageEntry("swarm:board", "board", true, {
+    posts: [1, 2].map((id) => ({ id, from: "peer", to: ["all"], message: `board-detail-${id}` })),
+  });
+  for (const [name, args, details] of [
+    ["subagent_list", {}, { agents: [] }],
+    ["web_search", { query: "fixture" }, null],
+    ["ask", { questions: [{ question: "question-detail" }] }, { cancelled: true }],
+  ] as const) {
+    sm.appendMessage(
+      fauxAssistantMessage(fauxToolCall(name, args, { id: name }), { stopReason: "toolUse" }),
+    );
+    sm.appendMessage({
+      role: "toolResult",
+      toolName: name,
+      toolCallId: name,
+      timestamp: 1,
+      isError: name === "web_search",
+      content: [{ type: "text", text: "web-detail" }],
+      details,
+    });
+  }
+  const { terminal, output, clear } = createCaptureTerminal(144, 60);
+  initTheme("dark");
+  const mode = new InteractiveMode(runtime, { terminal, tuiMode: "regular", verbose: false });
+  await mode.init();
+  t.after(() => mode.stop());
+  const ui = session.extensionRunner.getUIContext();
+  await t.waitFor(() =>
+    assert.match(
+      output(),
+      /└ edit · background done · agent done · message · post ×2 · subagent_list · web_search failed\s+└ ask cancelled/u,
+    ),
+  );
+  assert.doesNotMatch(output(), /-detail/u);
+  clear();
+  await session.sendCustomMessage(
+    {
+      customType: "bash-job:notification",
+      content: "failed",
+      display: true,
+      details: { ...background, outcome: "failed", exitCode: 1, tail: "second-detail" },
+    },
+    { triggerTurn: false },
+  );
+  const leaf = sm.getLeafId();
+  const updated =
+    /└ edit · background ×2 \(1 failed\) · agent done · message · post ×2 · subagent_list · web_search failed/u;
+  await t.waitFor(() => assert.match(output(), updated));
+  clear();
+  ui.setToolsExpanded(true);
+  await t.waitFor(() => assert.match(output(), /second-detail/u));
+  for (const detail of [
+    "job-detail",
+    "agent-detail",
+    "message-detail",
+    "board-detail-1",
+    "board-detail-2",
+    "question-detail",
+    "web-detail",
+    "no subagents running",
+  ])
+    assert.ok(output().includes(detail), detail);
+  clear();
+  ui.setToolsExpanded(false);
+  await t.waitFor(() => assert.match(output(), updated));
+  await session.extensionRunner.createCommandContext().reload();
+  clear();
+  const rebound = session.extensionRunner.getUIContext();
+  rebound.setToolsExpanded(true);
+  await t.waitFor(() => assert.match(output(), /second-detail/u));
+  clear();
+  rebound.setToolsExpanded(false);
+  await t.waitFor(() => assert.match(output(), updated));
+  assert.equal(sm.getLeafId(), leaf);
+});
 
 test("session UI stays TUI-only even with an available UI", async (t) => {
   useRecordingTTY(t);

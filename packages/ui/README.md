@@ -23,8 +23,12 @@ and the assistant's prose, rather than one row for every tool call:
   Aborted or failed replies, user shell commands and compaction break groups.
   Temporary Pi notices are not conversation boundaries. Pi still owns inline
   images, the working indicator and the original messages.
-- Built-in, MCP and Codemode calls participate. Other tools keep their
-  registered renderers. The summary does not display arguments, tool output,
+- Built-in, MCP, Codemode and suite tools participate. Ask has its own
+  summary and keeps its live form. Background and agent completions are
+  separate from calls; `agent ×2 done` means two finished successfully.
+  Incoming messages and board posts also count. Pi may still insert spacing
+  for custom messages. Other tools keep their registered renderers.
+  The summary does not display arguments, tool output,
   truncation notices or timings.
 - Expand with `Ctrl+O` for the original calls, syntax-highlighted file
   content, edit diffs, command output and recovery paths. Collapse to resume

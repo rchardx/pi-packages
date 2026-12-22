@@ -30,11 +30,11 @@ editor. Each row disappears when Pi takes the notification into the transcript.
 The model receives the results at the next turn boundary, without interrupting
 the current request.
 
-In the TUI, each `bash_cancel` call and each completion notification occupies
-one borderless row when collapsed. The time on a cancellation measures the
-stop request; the time on a completion measures the job's lifetime. Expand
-with `Ctrl+O` (or the configured `app.tools.expand` shortcut) to see the saved
-command summary, any error and the captured tail.
+In the TUI transcript, Conversation groups `bash_cancel` calls and `background`
+completions with nearby activity. Press `Ctrl+O` (`app.tools.expand`) to see
+the saved command summary, any error and the captured tail. The time on a
+cancellation measures the stop request; on a completion it measures the job's
+lifetime.
 
 Each background job retains the last **64KiB** of sanitized UTF-8 output in a
 fixed circular buffer (no automatic background log files are written to disk);

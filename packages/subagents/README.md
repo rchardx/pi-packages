@@ -106,21 +106,14 @@ records `cancelled` status, updates the status indicator, and confirms without
 emitting `subagent:result` or waking an idle parent (an active `subagent_wait`
 resolves once no targeted children remain active).
 
-Each root tool call and its result share one collapsed row in the TUI. A launch
-shows the role, task preview, and short ID; **started** confirms dispatch, not
-completion. Sends show the recipient and queue status. Waits show the scope,
-outcome, and time spent waiting. Lists show the running count or an empty
-state. Cancellation shows the actual outcome, even if the child finished first.
+In the TUI transcript, Conversation groups tool calls, incoming messages
+(`message`) and child results (`agent`) with nearby activity. A successful
+`subagent` call means the child started, not that it finished.
 
-Expand a row with Pi's tool shortcut (default `Ctrl+O`) to see full UUIDs,
-tasks, messages, wait targets, and available usage counts and reports.
-
-Each incoming message or result gets its own borderless row. A
-`subagent:message` shows the sender and a preview; expand it to see both
-endpoints and the Markdown body. A `subagent:result` shows the short ID, role,
-outcome, elapsed time and as much of the task summary as fits. Expand it to
-see the full UUID, request and token counts, and the available report, including
-partial progress if the run was interrupted.
+Press `Ctrl+O` (`app.tools.expand`) to see full UUIDs, tasks, wait targets and
+outcomes. A `subagent:message` shows both endpoints and the Markdown body.
+A `subagent:result` includes elapsed time, request and token counts, and the
+available report, including partial progress if the run was interrupted.
 
 ### Live session communication
 

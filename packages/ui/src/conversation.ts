@@ -13,6 +13,22 @@ import { isCompactTool, resolveCompactToolRenderer } from "./tools.ts";
 
 const empty = new Container();
 const hidden: string[] = [];
+const suiteTools = new Set([
+  "ask",
+  "bash_cancel",
+  "subagent",
+  "subagent_cancel",
+  "subagent_list",
+  "subagent_send",
+  "subagent_wait",
+  "swarm",
+  "web_fetch",
+  "web_search",
+]);
+
+function participates(name: string) {
+  return isCompactTool(name) || suiteTools.has(name);
+}
 
 // A slot belongs to the original call, not to a render pass. Only the first
 // contributing slot paints the line. Expanding it leaves its siblings visible.
@@ -68,6 +84,7 @@ type History = Pick<
 // from assistant content, never from parallel tools' completion order.
 export class Conversation {
   private readonly calls = new Map<string, Slot>();
+  private messages = new WeakMap<object, Slot>();
   private segment = new Segment();
   private leaf: string | undefined;
 
@@ -80,6 +97,13 @@ export class Conversation {
   private append(entry: SessionEntry) {
     if (entry.type === "compaction" || entry.type === "branch_summary") {
       this.segment = new Segment();
+    } else if (
+      entry.type === "custom_message" &&
+      entry.display &&
+      entry.details &&
+      typeof entry.details === "object"
+    ) {
+      this.messageSlot(entry.details);
     } else if (entry.type === "message") {
       const { message } = entry;
       if (message.role === "user" || message.role === "bashExecution") {
@@ -93,7 +117,8 @@ export class Conversation {
           this.segment = new Segment();
         for (const call of message.content) {
           if (call.type !== "toolCall") continue;
-          if (isCompactTool(call.name)) this.calls.set(call.id, this.segment.add());
+          if (call.name === "ask") this.calls.set(call.id, new Segment().add());
+          else if (participates(call.name)) this.calls.set(call.id, this.segment.add());
           else this.segment = new Segment();
         }
       }
@@ -113,6 +138,7 @@ export class Conversation {
       for (const entry of added.reverse()) this.append(entry);
     } else {
       this.calls.clear();
+      this.messages = new WeakMap();
       this.segment = new Segment();
       const entries = this.history.buildContextEntries();
       // Kept entries follow the summary on replay but precede it at live compaction.
@@ -124,6 +150,22 @@ export class Conversation {
       if (summary && leaf?.id === summary.id) this.segment = new Segment();
     }
     this.leaf = leaf?.id;
+  }
+
+  // Pi passes the same details object to the renderer and the retained entry.
+  // A live message_start can mount the row before message_end persists it.
+  private messageSlot(details: object) {
+    let slot = this.messages.get(details);
+    if (!slot) {
+      slot = this.segment.add();
+      this.messages.set(details, slot);
+    }
+    return slot;
+  }
+
+  message(details: object) {
+    this.sync();
+    return this.messageSlot(details);
   }
 
   tool(id: string) {
@@ -138,7 +180,7 @@ function summarize(name: string, status: Activity["status"], details?: unknown):
 
 // Pi can mount replay components before session_start on reload or rebind.
 interface Binding {
-  current: Conversation | undefined;
+  current: Conversation | null | undefined;
   pending: Set<() => void>;
 }
 
@@ -152,7 +194,7 @@ function grouped(binding: Binding, name: string, original: ToolRenderers): ToolR
       // Standalone renderers (HTML export) receive an already started call.
       if (!ctx.executionStarted && !ctx.state.conversation) {
         ctx.state.conversation = true;
-        if (!binding.current) binding.pending.add(ctx.invalidate);
+        if (binding.current === undefined) binding.pending.add(ctx.invalidate);
       }
       if (!ctx.state.conversation) return renderCall(args, theme, ctx);
       const slot = binding.current?.tool(ctx.toolCallId);
@@ -172,6 +214,16 @@ function grouped(binding: Binding, name: string, original: ToolRenderers): ToolR
       const conversation = binding.current;
       if (conversation && !ctx.expanded && ctx.state.conversation) {
         const slot = conversation.tool(ctx.toolCallId);
+        if (
+          slot &&
+          name === "ask" &&
+          !ctx.isError &&
+          !ctx.isPartial &&
+          (result.details as { cancelled?: boolean } | undefined)?.cancelled
+        ) {
+          slot.update([{ name, status: "cancelled" }]);
+          return empty;
+        }
         if (slot) {
           slot.update(
             summarize(
@@ -191,16 +243,21 @@ function grouped(binding: Binding, name: string, original: ToolRenderers): ToolR
 export function registerConversation(pi: ExtensionAPI) {
   const binding: Binding = { current: undefined, pending: new Set() };
   pi.on("session_start", (_event, ctx) => {
-    binding.current = ctx.mode === "tui" ? new Conversation(ctx.sessionManager) : undefined;
+    binding.current = ctx.mode === "tui" ? new Conversation(ctx.sessionManager) : null;
     if (binding.current) for (const refresh of binding.pending) refresh();
     binding.pending.clear();
   });
   pi.on("session_shutdown", () => {
-    binding.current = undefined;
+    binding.current = null;
     binding.pending.clear();
+  });
+  pi.events.on("pi-ui:conversation", (connect) => {
+    if (binding.current === null || typeof connect !== "function") return;
+    connect(binding.current);
+    if (!binding.current) binding.pending.add(() => connect(binding.current));
   });
   pi.registerToolRenderer((name, next) => {
     const original = resolveCompactToolRenderer(name, next);
-    return original && isCompactTool(name) ? grouped(binding, name, original) : original;
+    return original && participates(name) ? grouped(binding, name, original) : original;
   });
 }
