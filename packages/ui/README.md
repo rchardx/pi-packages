@@ -31,6 +31,16 @@ and the assistant's prose, rather than one row for every tool call:
   the summary. Fullscreen left-click toggles the individual tool that hosts
   the line; other collapsed calls remain summarized.
 
+### Codemode activity
+
+A script contributes its actual nested calls, not an extra `codemode` count.
+A direct read and two reads in a script show as `read ×3`. Each update replaces
+that script's snapshot. Successful scripts with no reported calls (including
+pure store operations) add no row. Nested failures and cancellations count even
+when handled. An outer failure adds `script failed` only if no nested failure
+already accounts for it; Pi does not identify the cause. Expanding restores
+the individual scripts, arguments, results and diagnostics.
+
 ### Rendering helpers
 
 The `@rchardx/pi-ui/compact` subpath exports these presentation helpers without
