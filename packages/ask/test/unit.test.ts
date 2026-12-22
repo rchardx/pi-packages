@@ -420,7 +420,15 @@ test("TUI component handles single/multi flows, focus-tracked IME cursor, and si
   comp2.handleInput(KEY.shiftTab); // Review tab while unanswered
   assert.match(plainText(comp2.render(80)), /Review answers[\s\S]*Runtime: \(unanswered\)/u);
   comp2.handleInput(KEY.enter); // Jumps to first unanswered question
-  comp2.handleInput(KEY.enter); // Selects "Node 22" -> advances to Q2
+  comp2.handleInput(KEY.down);
+  comp2.handleInput(KEY.enter); // Selects "Node 26" -> advances to Q2
+  comp2.handleInput(KEY.shiftTab);
+  assert.match(plainText(comp2.render(80)), /> ✓ Node 26/u);
+  comp2.handleInput(KEY.down);
+  assert.match(plainText(comp2.render(80)), /\n +✓ Node 26\n +> Other…/u);
+  comp2.handleInput(KEY.right);
+  comp2.handleInput(KEY.shiftTab);
+  comp2.handleInput(KEY.enter); // Confirms the saved choice, not the last cursor position
   comp2.handleInput(KEY.space); // Toggles "read"
   comp2.handleInput(KEY.down);
   comp2.handleInput(KEY.down);
@@ -434,7 +442,7 @@ test("TUI component handles single/multi flows, focus-tracked IME cursor, and si
   assert.deepEqual(outcome2, {
     cancelled: false,
     answers: [
-      { id: "runtime", header: "Runtime", question: "Target runtime?", selected: ["Node 22"] },
+      { id: "runtime", header: "Runtime", question: "Target runtime?", selected: ["Node 26"] },
       {
         id: "scopes",
         header: "Scopes",
@@ -527,6 +535,12 @@ test("TUI component honors width bounds and remapped, conflicting, or disabled k
   checkWidths();
   comp.handleInput(KEY.enter); // Remapped deleteCharBackward
   comp.handleInput("\u0013"); // ctrl+s saves custom answer -> advances to Q2
+  comp.handleInput(KEY.shiftTab);
+  assert.match(plainText(comp.render(80)), /> ✓ Other: custom-中文e\u0301a/u);
+  checkWidths();
+  comp.handleInput(KEY.right); // Reopens Other… with the saved text
+  assert.ok(comp.render(80).join("\n").includes(CURSOR_MARKER));
+  comp.handleInput("\u0013"); // Save without edits
   comp.handleInput("j");
   comp.handleInput(KEY.right); // Selects Y -> advances to Review
   checkWidths();
