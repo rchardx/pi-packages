@@ -189,6 +189,13 @@ test("AskParameters, normalizeQuestions, and formatAskOutput enforce schema and 
   }
 
   assert.equal(sanitizeDisplayText(`a${ESC}[2Jb\u0000\u0007c`), "abc");
+  assert.equal(
+    sanitizeDisplayText(
+      `${ESC}[1Aerror: missing\r\n${ESC}_Gf=100;graphics${ESC}\\visible${CURSOR_MARKER}`,
+    ),
+    "error: missing\nvisible",
+  );
+  assert.equal(singleLine(`${ESC}[1Ateam`), "team");
   assert.equal(singleLine("hello\n  world\t!"), "hello world !");
   assert.equal(formatAnswerChoice({ selected: ["A", "B"], customText: "C" }), "A, B, Other: C");
   assert.equal(

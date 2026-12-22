@@ -134,6 +134,12 @@ test("formatTokens, formatCwd, sanitizers, and orderExtensionStatuses enforce di
     "feat/red next part",
   );
   assert.equal(sanitizePlainText(`${ESC}[1Aerror: missing`), "error: missing");
+  assert.equal(
+    sanitizeToolText(
+      `a${ESC}[1Aerror: missing\r\n${ESC}_Gf=100;graphics${ESC}\\visible${CURSOR_MARKER}`,
+    ),
+    "aerror: missing\nvisible",
+  );
   assert.equal(sanitizeIdentifier(`/tmp/Project  A${CURSOR_MARKER}`), "/tmp/Project  A");
 
   assert.equal(sanitizeStatusText(`build: ${CURSOR_MARKER}passed`), "build: passed");
