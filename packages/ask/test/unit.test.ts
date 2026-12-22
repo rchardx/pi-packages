@@ -349,9 +349,8 @@ test("TUI component handles single/multi flows, focus-tracked IME cursor, and si
   ];
 
   // 1. Custom Other… input tracks focus changes without stale CURSOR_MARKER, backs out on Escape, then submits
-  const tui1 = createStubTui();
   let outcome1: AskDetails | undefined;
-  const comp1 = createAskComponent(singleQuestion, tui1, ansiTheme, defaultBindings, (res) => {
+  const comp1 = createAskComponent(singleQuestion, ansiTheme, defaultBindings, (res) => {
     outcome1 = res;
   });
   comp1.focused = true;
@@ -388,7 +387,6 @@ test("TUI component handles single/multi flows, focus-tracked IME cursor, and si
       },
     ],
   });
-  tui1.stop();
 
   // 2. Multi-question + multi-select navigation, review jump, and final submit
   const multiQuestions: AskQuestion[] = [
@@ -407,9 +405,8 @@ test("TUI component handles single/multi flows, focus-tracked IME cursor, and si
       multiSelect: true,
     },
   ];
-  const tui2 = createStubTui();
   let outcome2: AskDetails | undefined;
-  const comp2 = createAskComponent(multiQuestions, tui2, ansiTheme, defaultBindings, (res) => {
+  const comp2 = createAskComponent(multiQuestions, ansiTheme, defaultBindings, (res) => {
     outcome2 = res;
   });
   comp2.focused = true;
@@ -440,15 +437,12 @@ test("TUI component handles single/multi flows, focus-tracked IME cursor, and si
       },
     ],
   });
-  tui2.stop();
 
   // 3. Single settlement across concurrent input and AbortSignal
-  const tui3 = createStubTui();
   const controller = new AbortController();
   const outcomes: AskDetails[] = [];
   const comp3 = createAskComponent(
     singleQuestion,
-    tui3,
     ansiTheme,
     defaultBindings,
     (res) => outcomes.push(res),
@@ -460,7 +454,6 @@ test("TUI component handles single/multi flows, focus-tracked IME cursor, and si
   assert.equal(outcomes.length, 1);
   assert.equal(outcomes[0]?.cancelled, false);
   comp3.dispose();
-  tui3.stop();
 });
 
 test("TUI component honors width bounds and remapped, conflicting, or disabled keybindings", (t) => {
@@ -498,9 +491,8 @@ test("TUI component honors width bounds and remapped, conflicting, or disabled k
     "tui.select.cancel": "ctrl+q",
   });
   setKeybindings(customBindings);
-  const tui = createStubTui();
   let outcome: AskDetails | undefined;
-  const comp = createAskComponent(questions, tui, ansiTheme, customBindings, (res) => {
+  const comp = createAskComponent(questions, ansiTheme, customBindings, (res) => {
     outcome = res;
   });
   comp.focused = true;
@@ -541,14 +533,13 @@ test("TUI component honors width bounds and remapped, conflicting, or disabled k
   );
   comp.dispose();
 
-  const cancel = createAskComponent(questions, tui, ansiTheme, customBindings, (res) => {
+  const cancel = createAskComponent(questions, ansiTheme, customBindings, (res) => {
     outcome = res;
   });
   cancel.handleInput(KEY.right); // Answer Q1, then discard the batch from Q2
   cancel.handleInput("\u0011"); // ctrl+q
   assert.deepEqual(outcome, { cancelled: true, answers: [] });
   cancel.dispose();
-  tui.stop();
 
   const disabledBindings = new KeybindingsManager(TUI_KEYBINDINGS, {
     "tui.select.confirm": [],
@@ -556,10 +547,8 @@ test("TUI component honors width bounds and remapped, conflicting, or disabled k
     "tui.input.submit": [],
   });
   setKeybindings(disabledBindings);
-  const tuiDisabled = createStubTui();
   const compDisabled = createAskComponent(
     questions.slice(0, 1),
-    tuiDisabled,
     ansiTheme,
     disabledBindings,
     () => {},
@@ -568,7 +557,6 @@ test("TUI component honors width bounds and remapped, conflicting, or disabled k
   assert.match(disabledHint, /↑↓ move/u);
   assert.doesNotMatch(disabledHint, /select|cancel/u);
   compDisabled.dispose();
-  tuiDisabled.stop();
 });
 
 function assertSanitized(lines: readonly string[]) {

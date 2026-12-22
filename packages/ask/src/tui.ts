@@ -1,4 +1,4 @@
-import type { ExtensionToolContext, Theme } from "@earendil-works/pi-coding-agent";
+import { type ExtensionToolContext, keyText, type Theme } from "@earendil-works/pi-coding-agent";
 import {
   type Component,
   type Focusable,
@@ -6,7 +6,6 @@ import {
   Key,
   type KeybindingsManager,
   matchesKey,
-  type TUI,
   truncateToWidth,
   visibleWidth,
   wrapTextWithAnsi,
@@ -64,12 +63,7 @@ function isClaimedBySelect(keybindings: KeybindingsManager, data: string): boole
   return SELECT_ACTIONS.some((action) => keybindings.matches(data, action));
 }
 
-function formatKeyPart(part: string): string {
-  return process.platform === "darwin" && part.toLowerCase() === "alt" ? "option" : part;
-}
-
 function bindingLabel(
-  keybindings: KeybindingsManager,
   action:
     | "tui.input.submit"
     | "tui.select.confirm"
@@ -77,9 +71,7 @@ function bindingLabel(
     | "tui.select.up"
     | "tui.select.down",
 ): string | undefined {
-  const keys = keybindings.getKeys(action);
-  if (keys.length === 0) return undefined;
-  return keys.map((key) => key.split("+").map(formatKeyPart).join("+")).join("/");
+  return keyText(action) || undefined;
 }
 
 function moveKeysLabel(keybindings: KeybindingsManager): string | undefined {
@@ -88,8 +80,8 @@ function moveKeysLabel(keybindings: KeybindingsManager): string | undefined {
   if (up.length === 1 && up[0] === "up" && down.length === 1 && down[0] === "down") {
     return "↑↓ move";
   }
-  const upLabel = bindingLabel(keybindings, "tui.select.up");
-  const downLabel = bindingLabel(keybindings, "tui.select.down");
+  const upLabel = bindingLabel("tui.select.up");
+  const downLabel = bindingLabel("tui.select.down");
   if (upLabel && downLabel) return `${upLabel}/${downLabel} move`;
   if (upLabel) return `${upLabel} up`;
   if (downLabel) return `${downLabel} down`;
@@ -145,7 +137,6 @@ function pushChipRows(lines: string[], chips: readonly string[], width: number):
 
 export function createAskComponent(
   questions: readonly AskQuestion[],
-  tui: TUI,
   theme: Theme,
   keybindings: KeybindingsManager,
   done: (result: AskDetails) => void,
@@ -178,11 +169,6 @@ export function createAskComponent(
 
   function invalidate(): void {
     input.invalidate();
-  }
-
-  function refresh(): void {
-    invalidate();
-    tui.requestRender();
   }
 
   function onSignalAbort(): void {
@@ -223,7 +209,6 @@ export function createAskComponent(
     const nextUnanswered = firstUnansweredIndex(currentTab);
     currentTab = nextUnanswered ?? states.length;
     cursorIndex = 0;
-    refresh();
   }
 
   function rowCountForQuestion(question: AskQuestion): number {
@@ -236,7 +221,6 @@ export function createAskComponent(
     } else {
       state.selectedIndices.add(index);
     }
-    refresh();
   }
 
   input.onSubmit = (rawValue) => {
@@ -248,7 +232,6 @@ export function createAskComponent(
     syncInputFocus();
     if (!question.multiSelect) {
       if (!trimmed) {
-        refresh();
         return;
       }
       state.selectedIndices.clear();
@@ -265,20 +248,17 @@ export function createAskComponent(
       state.customText = "";
       state.useCustom = false;
     }
-    refresh();
   };
 
   input.onEscape = () => {
     editingCustom = false;
     syncInputFocus();
-    refresh();
   };
 
   function enterCustomEditor(state: QuestionState): void {
     editingCustom = true;
     input.setValue(state.customText);
     syncInputFocus();
-    refresh();
   }
 
   function switchTabByInput(data: string): boolean {
@@ -286,13 +266,11 @@ export function createAskComponent(
     if (matchesKey(data, Key.tab) || matchesKey(data, Key.right)) {
       currentTab = (currentTab + 1) % totalTabs;
       cursorIndex = 0;
-      refresh();
       return true;
     }
     if (matchesKey(data, Key.shift("tab")) || matchesKey(data, Key.left)) {
       currentTab = (currentTab - 1 + totalTabs) % totalTabs;
       cursorIndex = 0;
-      refresh();
       return true;
     }
     return false;
@@ -302,7 +280,6 @@ export function createAskComponent(
     if (finished) return;
     if (editingCustom) {
       input.handleInput(data);
-      if (!finished) refresh();
       return;
     }
 
@@ -320,7 +297,6 @@ export function createAskComponent(
           if (missingIndex !== undefined) {
             currentTab = missingIndex;
             cursorIndex = 0;
-            refresh();
           }
         }
         return;
@@ -338,12 +314,10 @@ export function createAskComponent(
 
     if (keybindings.matches(data, "tui.select.up")) {
       cursorIndex = (cursorIndex - 1 + itemCount) % itemCount;
-      refresh();
       return;
     }
     if (keybindings.matches(data, "tui.select.down")) {
       cursorIndex = (cursorIndex + 1) % itemCount;
-      refresh();
       return;
     }
 
@@ -380,7 +354,6 @@ export function createAskComponent(
       } else if (cursorIndex === otherIndex) {
         if (state.customText) {
           state.useCustom = !state.useCustom;
-          refresh();
         } else {
           enterCustomEditor(state);
         }
@@ -396,8 +369,8 @@ export function createAskComponent(
   function render(width: number): string[] {
     const safeWidth = Math.max(1, width);
 
-    const confirmKey = bindingLabel(keybindings, "tui.select.confirm");
-    const cancelKey = bindingLabel(keybindings, "tui.select.cancel");
+    const confirmKey = bindingLabel("tui.select.confirm");
+    const cancelKey = bindingLabel("tui.select.cancel");
     const tabKey = isMultiQuestion ? tabSwitchLabel(keybindings) : undefined;
     const lines: string[] = [];
     lines.push(theme.fg("border", "─".repeat(safeWidth)));
@@ -518,7 +491,7 @@ export function createAskComponent(
     }
 
     if (editingCustom) {
-      const submitKey = bindingLabel(keybindings, "tui.input.submit");
+      const submitKey = bindingLabel("tui.input.submit");
       const editParts = [
         ...(submitKey ? [`${submitKey} save`] : []),
         ...(cancelKey ? [`${cancelKey} back`] : []),
@@ -593,8 +566,8 @@ export async function runTuiAsk(
       ? singleLine(onlyQuestion.question.split("\n", 1)[0] ?? "")
       : `${questions.length} clarification questions`;
   const details = await ctx.ui.custom<AskDetails>(
-    (tui, theme, keybindings, done) =>
-      createAskComponent(questions, tui, theme, keybindings, done, signal),
+    (_tui, theme, keybindings, done) =>
+      createAskComponent(questions, theme, keybindings, done, signal),
     {
       blocked: {
         kind: "question",
