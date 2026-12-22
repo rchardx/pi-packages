@@ -136,10 +136,6 @@ export default function background(pi: ExtensionAPI) {
   // Pi creates a new extension instance for each replacement session.
   const session = new SessionJobs();
   let currentCtx: ExtensionContext | undefined;
-  function updateStatus() {
-    const count = session.runningJobs().length;
-    currentCtx?.ui.setStatus("background", count > 0 ? `background: ${count} running` : undefined);
-  }
   const builtin = createBashToolDefinition(process.cwd(), {});
   type BashRenderState =
     typeof builtin extends ToolDefinition<infer _P, infer _D, infer S> ? S : unknown;
@@ -171,35 +167,36 @@ export default function background(pi: ExtensionAPI) {
   const pending: NotificationDraft[] = [];
   let wakeRequested = false;
 
-  function updatePreview() {
-    if (currentCtx?.mode !== "tui") return;
-    if (!pending.length) return currentCtx.ui.setWidget(NOTIFICATION_TYPE, undefined);
-    currentCtx.ui.setWidget(NOTIFICATION_TYPE, (_tui, theme) => {
-      const rows = new Container();
-      // The preview isn't expandable. Only the transcript message owns the output tail.
-      const options = {
-        expanded: false,
-        outputPad: pi.getSettings().outputPad ?? 1,
-        keyHint: () => "",
-        keyText: () => "",
-      };
-      for (const draft of pending) {
-        const row = renderNotification(draft, options, theme);
-        if (row) rows.addChild(row);
+  function updateStatus() {
+    if (!currentCtx) return;
+    const counts = { running: session.runningJobs().length, done: 0, failed: 0, cancelled: 0 };
+    if (currentCtx.mode === "tui") {
+      for (const { details } of pending) {
+        if (details.outcome === "completed") counts.done++;
+        else if (details.outcome === "aborted") counts.cancelled++;
+        else counts.failed++;
       }
-      return rows;
-    });
+    }
+    const summary = Object.entries(counts)
+      .filter(([, count]) => count > 0)
+      .map(([label, count]) => `${count} ${label}`)
+      .join(" · ");
+    currentCtx.ui.setStatus("background", summary ? `background: ${summary}` : undefined);
+  }
+
+  function updatePendingStatus() {
+    if (currentCtx?.mode === "tui") updateStatus();
   }
 
   function takePending(count = pending.length) {
     const notes = pending.splice(0, count);
-    if (notes.length) updatePreview();
+    if (notes.length) updatePendingStatus();
     return notes;
   }
 
   const wakeIdleSession = () => {
     if (!pending.length) return;
-    if (wakeRequested || !currentCtx?.isIdle()) return updatePreview();
+    if (wakeRequested || !currentCtx?.isIdle()) return updatePendingStatus();
     const [next] = takePending(1);
     if (!next) return;
     wakeRequested = true;
@@ -228,7 +225,6 @@ export default function background(pi: ExtensionAPI) {
     pi.registerTool(bashTool);
     pi.setActiveTools(active);
     updateStatus();
-    if (pending.length) updatePreview();
   });
 
   pi.on("before_agent_start", () => {
@@ -253,7 +249,7 @@ export default function background(pi: ExtensionAPI) {
   });
 
   pi.on("session_shutdown", () => {
-    takePending();
+    pending.length = 0;
     const stopped = session.shutdown();
     updateStatus();
     currentCtx = undefined;
@@ -372,7 +368,8 @@ export default function background(pi: ExtensionAPI) {
         timeout,
         backgroundRunner(toolCallId, command, local, bashOptions, ctx),
         (finished, outcome, durationMs) => {
-          updateStatus();
+          // In the TUI, refresh once we know which results are still pending after wake-up.
+          if (currentCtx?.mode !== "tui") updateStatus();
           pending.push({
             type: "custom_message",
             customType: NOTIFICATION_TYPE,
