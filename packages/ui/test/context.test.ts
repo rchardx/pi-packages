@@ -2,7 +2,36 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { fauxAssistantMessage, fauxToolCall, type ToolResultMessage } from "@earendil-works/pi-ai";
 import { estimateTokens, SessionManager } from "@earendil-works/pi-coding-agent";
-import { estimateComposition } from "../src/context.ts";
+import { estimateComposition, renderCapacity } from "../src/context.ts";
+
+test("capacity partitions the window at the auto-compaction threshold without negative space", () => {
+  const theme = { fg: (_color: string, value: string) => value };
+  const chart = (tokens: number, reserve?: number) =>
+    renderCapacity(theme, 10, { tokens, contextWindow: 100, percent: tokens }, reserve);
+
+  assert.deepEqual(chart(30), ["███░░░░░░░", "~70 free"]);
+  assert.deepEqual(chart(30, 0), [
+    "███░░░░░░░",
+    "~70 available before auto-compaction · 0 reserved",
+  ]);
+  assert.deepEqual(chart(0, 20), [
+    "░░░░░░░░▒▒",
+    "~80 available before auto-compaction · 20 reserved",
+  ]);
+  assert.deepEqual(chart(80, 20), [
+    "████████▒▒",
+    "~0 available before auto-compaction · 20 reserved",
+  ]);
+  assert.deepEqual(chart(90, 20), [
+    "█████████▒",
+    "~0 available before auto-compaction · 20 reserved",
+  ]);
+  assert.deepEqual(chart(120, 20), [
+    "██████████",
+    "~0 available before auto-compaction · 20 reserved",
+  ]);
+  assert.deepEqual(renderCapacity(theme, 10, undefined, 20), []);
+});
 
 function result(toolName: string, toolCallId: string, text: string): ToolResultMessage {
   return {
