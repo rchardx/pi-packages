@@ -25,10 +25,11 @@ stopping running background jobs in interactive (`tui`) and RPC sessions:
 When a background job finishes on its own (or hits an explicit `timeout`), Pi
 receives a `bash-job:notification` message with the exit status, duration and
 sanitized output tail. An idle session resumes automatically. If Pi is busy,
-the TUI immediately shows one compact result row per finished job above the
-editor. Each row disappears when Pi takes the notification into the transcript.
-The model receives the results at the next turn boundary, without interrupting
-the current request.
+the TUI footer counts undelivered results alongside running jobs, for example
+`background: 2 running · 3 done · 1 failed`. Timeouts and errors count as failed;
+aborted results count as cancelled. Each result leaves the count when Pi takes
+its notification. The model receives the results at the next turn boundary,
+without interrupting the current request.
 
 In the TUI transcript, Conversation groups `bash` and `bash_cancel` calls
 with nearby tools. Each completion has its own line with the job ID, outcome,
