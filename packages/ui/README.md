@@ -89,6 +89,20 @@ column divides reported output by the full response duration, **including**
 initial wait time. Missing timing, failed or cancelled responses and
 unavailable rates show a dash rather than an inferred speed.
 
+For requests observed in this TUI, **TTFT** estimates the wait from Pi's
+request timestamp to the first nonblank text, thinking or tool argument
+delta. The bar separates this wait (`▒`) from the rest of the response
+(`█`). Unsampled durations stay unsegmented (`─`). Only timing observations
+for the latest 12 sampled responses are kept in memory, keyed to the
+assistant entries. Reloading or switching sessions clears them.
+
+Details estimate **TPOT** as remaining milliseconds divided by output tokens
+after the first, and generation speed as its reciprocal in tokens per second.
+These are client observations, not server decoding measurements: buffering,
+hidden processing and stream finalization can affect them. No generation
+estimate is made for one chunk, fewer than two tokens, inconsistent timing,
+image or reasoning output, or unreported reasoning when thinking may be on.
+
 ### Two-line inline statusline footer
 
 Pi's built-in footer renders extension statuses from `ctx.ui.setStatus()` on a

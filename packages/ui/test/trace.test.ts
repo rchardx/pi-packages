@@ -4,9 +4,9 @@ import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { type ExtensionContext, SessionManager } from "@earendil-works/pi-coding-agent";
 import { KeybindingsManager, TUI_KEYBINDINGS } from "@earendil-works/pi-tui";
 import { mockInspector } from "../../../scripts/card-assertions.ts";
-import { inspectTrace } from "../src/trace.ts";
+import { inspectTrace, type StreamTiming } from "../src/trace.ts";
 
-function open(sessionManager: SessionManager) {
+function open(sessionManager: SessionManager, timings = new Map<string, StreamTiming>()) {
   const panel = mockInspector(
     new KeybindingsManager(TUI_KEYBINDINGS, {
       "tui.select.up": "k",
@@ -16,7 +16,10 @@ function open(sessionManager: SessionManager) {
     }),
     48,
   );
-  const closed = inspectTrace({ sessionManager, ui: panel } as unknown as ExtensionContext);
+  const closed = inspectTrace(
+    { sessionManager, ui: panel } as unknown as ExtensionContext,
+    timings,
+  );
   return { ...panel, closed };
 }
 
@@ -53,7 +56,7 @@ test("trace uses recorded responses on the current branch, not the retained wind
   const view = open(sm);
   const snapshot = view.render();
   assert.match(snapshot, /2\/2 recent/u);
-  assert.match(snapshot, /2\.1s +10k +70\.0% +420 +200\.0/u);
+  assert.match(snapshot, /2\.1s +— +10k +70\.0% +420 +200\.0/u);
   assert.match(snapshot, /Compaction · 10k before[\s\S]*model-b\n›.*4\.2s .*100\.0/u);
   assert.doesNotMatch(snapshot, /secret|discarded|delegated/u);
   view.key("k");
@@ -79,6 +82,37 @@ test("trace uses recorded responses on the current branch, not the retained wind
   view.key("q");
   await view.closed;
   assert.equal(sm.getLeafId(), leaf);
+});
+
+test("generation estimates require multiple observable chunks and consistent output counts", async () => {
+  const sm = SessionManager.inMemory();
+  const timings = new Map<string, StreamTiming>();
+  const base = response();
+  for (const [reasoning, output, streamed] of [
+    [45, 420, true],
+    [0, 1, true],
+    [0, 420, false],
+    [0, 420, true],
+  ] as const) {
+    const id = sm.appendMessage({ ...base, usage: { ...base.usage, reasoning, output } });
+    timings.set(id, { firstMs: 500, streamed });
+  }
+  const view = open(sm, timings);
+  assert.match(view.render(), /› +\d+:\d+:\d+ +▒+█+ +2\.1s +~500ms/u);
+  view.key("v");
+  assert.match(
+    view.render(),
+    /TPOT +~3\.82 ms\/token\nGeneration +~261\.9 tok\/s\nEnd-to-end +200\.0 tok\/s/u,
+  );
+  for (let i = 0; i < 3; i++) {
+    view.key("q");
+    view.key("k");
+    view.key("v");
+    assert.match(view.render(), /TTFT +~500ms\nTPOT +—\nGeneration +—/u);
+  }
+  view.key("q");
+  view.key("q");
+  await view.closed;
 });
 
 test("trace keeps a bounded snapshot and never invents speed for failed or untimed responses", async () => {
