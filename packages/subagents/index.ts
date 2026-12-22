@@ -155,7 +155,7 @@ export function environment(
     provider = ctx.model.provider;
     model = ctx.model.id;
     modelConfig = { api: ctx.model.api, baseUrl: ctx.model.baseUrl };
-    thinking = role?.config.thinking ?? ctx.thinkingLevel ?? pi.getThinkingLevel();
+    thinking = role?.config.thinking ?? pi.getThinkingLevel();
   }
   if (!task.trim() || Buffer.byteLength(task) > MAX_TASK_BYTES)
     throw new Error(`Task must be nonempty and at most ${MAX_TASK_BYTES} bytes.`);
