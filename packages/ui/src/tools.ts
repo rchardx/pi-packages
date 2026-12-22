@@ -137,7 +137,7 @@ function isBackgroundStartDetails(details: unknown): details is { jobId: string 
   );
 }
 
-function formatMcpLabel(toolName: string): string {
+export function formatMcpLabel(toolName: string): string {
   const match = /^mcp__(.+?)__(.+)$/u.exec(toolName);
   return match ? `${match[1]}/${match[2]}` : toolName;
 }
@@ -591,9 +591,13 @@ const COMPACT_TOOLS = new Set([
   "read_mcp_resource",
 ]);
 
+export function isCompactTool(toolName: string) {
+  return COMPACT_TOOLS.has(toolName) || toolName.startsWith("mcp__");
+}
+
 export const resolveCompactToolRenderer: ToolRendererResolver = (toolName, next) => {
   const base = next();
-  if (!COMPACT_TOOLS.has(toolName) && !toolName.startsWith("mcp__")) return base;
+  if (!isCompactTool(toolName)) return base;
   return compactTool({
     call: (args, theme) => describeCompactCall(toolName, args, theme),
     expandedCall: (args, theme, context, icon) =>

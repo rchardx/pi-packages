@@ -5,7 +5,13 @@ import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { stripVTControlCharacters } from "node:util";
-import { fauxProvider } from "@earendil-works/pi-ai";
+import {
+  fauxAssistantMessage,
+  fauxProvider,
+  fauxText,
+  fauxThinking,
+  fauxToolCall,
+} from "@earendil-works/pi-ai";
 import {
   createAgentSessionFromServices,
   createAgentSessionRuntime,
@@ -361,6 +367,61 @@ test("/context snapshots the active window without sending a prompt or consuming
 });
 
 for (const tuiMode of ["regular", "fullscreen"] as const) {
+  test(`conversation replay separates prose from activity and restores every result in ${tuiMode}`, async (t) => {
+    const runtime = await createUiRuntime(t);
+    const { session } = runtime;
+    const sm = session.sessionManager;
+    for (const [id, name, failed] of [
+      ["a", "read", true],
+      ["b", "read", false],
+      ["c", "bash", false],
+    ] as const) {
+      sm.appendMessage(
+        fauxAssistantMessage(
+          [
+            id === "c" ? fauxText("Progress update") : fauxThinking("hidden"),
+            fauxToolCall(name, {}, { id }),
+          ],
+          { stopReason: "toolUse" },
+        ),
+      );
+      sm.appendMessage({
+        role: "toolResult",
+        toolCallId: id,
+        toolName: name,
+        isError: failed,
+        content: [{ type: "text", text: `Details-${id}` }],
+        timestamp: 1,
+      });
+    }
+    const leaf = sm.getLeafId();
+    const { terminal, clear, output } = createCaptureTerminal();
+    initTheme("dark");
+    const mode = new InteractiveMode(runtime, { terminal, tuiMode, verbose: false });
+    await mode.init();
+    t.after(() => mode.stop());
+    const ui = session.extensionRunner.getUIContext();
+    const folded = /└ edit · read ×2 \(1 failed\)[\s\S]*Progress update[\s\S]*└ bash/u;
+    await t.waitFor(() => assert.match(output(), folded));
+    assert.doesNotMatch(output(), /Details-|src\/config/u);
+    clear();
+    ui.setToolsExpanded(true);
+    await t.waitFor(() => assert.match(output(), /Details-a[\s\S]*Details-b[\s\S]*Details-c/u));
+    clear();
+    ui.setToolsExpanded(false);
+    await t.waitFor(() => assert.match(output(), folded));
+    clear();
+    await session.extensionRunner.createCommandContext().reload();
+    const reloaded = session.extensionRunner.getUIContext();
+    clear();
+    reloaded.setToolsExpanded(true);
+    await t.waitFor(() => assert.match(output(), /Details-c/u));
+    clear();
+    reloaded.setToolsExpanded(false);
+    await t.waitFor(() => assert.match(output(), folded));
+    assert.equal(sm.getLeafId(), leaf);
+  });
+
   test(`inline inspectors yield to questions and restore editor focus in ${tuiMode}`, async (t) => {
     // InteractiveMode installs the profile's shortcuts globally, even after stop().
     const { getKeybindings, setKeybindings } = await import("@earendil-works/pi-tui");
@@ -763,7 +824,7 @@ test("ask reminders respect focus, form lifetime and session teardown", async (t
   assert.deepEqual(notifications(), [waiting, waiting]);
 });
 
-test("ui folds tool rows, hides thinking and reuses statusline stats", async (t) => {
+test("ui groups tool activity, hides thinking and reuses statusline stats", async (t) => {
   const runtime = await createUiRuntime(t);
   const getEntriesSpy = t.mock.method(runtime.session.sessionManager, "getEntries");
 
@@ -782,8 +843,7 @@ test("ui folds tool rows, hides thinking and reuses statusline stats", async (t)
   await mode.init();
   t.after(() => mode.stop());
   const initialRendered = await waitForOutput(
-    (text) =>
-      text.includes("~/projects/pi-packages") && text.includes("✓ edit src/config.ts · +1 / -1"),
+    (text) => text.includes("~/projects/pi-packages") && text.includes("└ edit"),
   );
   assert.doesNotMatch(initialRendered, /Thinking\.\.\.|Check the current port\./u);
   // Collapsed by default on one self-rendered line: no diff lines and no expand-shortcut clutter.

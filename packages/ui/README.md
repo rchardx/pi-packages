@@ -1,64 +1,37 @@
 # @rchardx/pi-ui
 
-Interactive TUI customization for Pi: single-line borderless collapsed tool rows
-and a fixed two-line footer with inline extension statuses.
+Interactive TUI customization for Pi: conversation summaries and a fixed
+two-line footer with inline extension statuses.
 
 ## What changes
 
-### Single-line collapsed tool rows
+### Conversation view
 
-Pi's built-in tool renderers wrap tool output in padded background boxes and
-display multi-line previews even when tool output is collapsed (`edit` renders
-the full diff, `write` previews 10 source lines, `codemode` previews 10 script
-lines plus recent nested calls and output, and `bash`/`grep`/`find`/`ls`/MCP
-tools preview multi-line output).
+By default the transcript shows one live activity line between your messages
+and the assistant's prose, rather than one row for every tool call:
 
-`@rchardx/pi-ui` registers a non-intrusive `pi.registerToolRenderer` resolver
-(`renderShell: "self"`) that leaves tool execution, schemas, and system prompts
-untouched while folding built-in, `codemode`, and MCP tool calls onto compact
-rows:
+```text
+  └ read ×4 · bash ×3 (1 failed) · edit
+```
 
-- **Collapsed (`expanded: false`, default):** merges status glyph (`•` pending
-  call, `…` streaming partial output, `✓` completed, `✗` failed), tool title,
-  arguments, outcome summary (`+added / -removed` diff counts for `edit`, output
-  line counts, background job start notices, or single-line error diagnostics),
-  and execution duration onto a single backgroundless row aligned to Pi's
-  `outputPad` horizontal margin. Non-error collapsed rows omit trailing
-  expand-keybinding text. Failed rows keep a short diagnostic and the configured
-  `app.tools.expand` shortcut when space permits. Narrow rows prioritize the
-  target and outcome over previews, secondary counts, and duration. Failed file
-  rows reserve space for the path, range or count, and a short diagnostic
-  before adding the shortcut or duration.
-  File and directory arguments keep their full path when it fits. Narrower
-  rows favor the filename and distinguishing parents, such as
-  `subagents/…/render.ts` for `packages/subagents/src/render.ts`. If the
-  filename alone is too wide, its ending stays visible. Expand for the full
-  path. This shortening does not apply to shell commands, URLs, or other text.
-  When Pi reports incomplete output, the row shows the match limit or clipped
-  long lines for `grep`, the result limit for `find`, or the entry limit for
-  `ls`. For `bash`, `powershell`, and `codemode`, a saved path confirms that
-  the full output was saved. Shell save failures take priority even on failed
-  commands. A missing path alone never means a save failed. Other truncation
-  shows as `truncated`, with line counts for `read`. Expand for Pi's original
-  notices and recovery paths.
-- **Expanded (`Ctrl+O` globally, or left-click on an individual row in
-  fullscreen TUI mode):** renders full syntax-highlighted file content
-  (`write`/`read`), full intra-line diffs via Pi's `renderDiff` (`edit`),
-  complete `codemode` scripts, nested call rows, and full command or MCP output
-  with a collapse shortcut hint.
-- **Codemode:** once Pi reports nested calls, the collapsed row replaces the
-  code preview with up to three tool names and their counts, for example
-  `read ×5 · grep ×2 · bash · +2 tools`. Failed and cancelled calls come
-  first, then successful `edit` and `write` calls, in first-seen order within
-  each group. The leading glyph describes the script; `✗ read` means a nested
-  read failed. `✓ write` still marks a successful write if the script fails.
-  The row does not infer changes from shell commands or script output. While running,
-  `2/3 done/seen` means two calls have finished out of three seen so far,
-  not that the script will make exactly three calls.
-- **Suite passthrough:** compact renderers owned by sibling suite packages
-  (`ask`, `bash_cancel`, `subagent*`, `swarm`, `web_fetch`, `web_search`) and
-  other custom tools pass through unchanged, including Pi's default rendering
-  for tools without dedicated handlers.
+- The line updates in place. Counts include failed attempts; streaming updates
+  do not count as new calls. A failed tool does not mean the task failed.
+- The order follows first appearance, even for parallel calls. Narrow displays
+  favor failures, cancellations, file changes and completions. A trailing
+  `+N` counts omitted groups, not calls.
+- Assistant text starts a new segment; thinking and tool-only replies do not.
+  Aborted or failed replies, user shell commands and compaction break groups.
+  Temporary Pi notices are not conversation boundaries. Pi still owns inline
+  images, the working indicator and the original messages.
+- Built-in, MCP and Codemode calls participate. Other tools keep their
+  registered renderers. The summary does not display arguments, tool output,
+  truncation notices or timings.
+- Expand with `Ctrl+O` for the original calls, syntax-highlighted file
+  content, edit diffs, command output and recovery paths. Collapse to resume
+  the summary. Fullscreen left-click toggles the individual tool that hosts
+  the line; other collapsed calls remain summarized.
+
+### Rendering helpers
 
 The `@rchardx/pi-ui/compact` subpath exports these presentation helpers without
 loading the extension. Spread `compactTool({ call, result, expandedCall })` into
@@ -191,8 +164,7 @@ Installed as part of the `pi-packages` suite; see
 [Installation and Nightly Snapshots](../../docs/installation.md) for local
 checkout and nightly snapshot setup. Press `Ctrl+O` (or your configured
 `app.tools.expand` keybinding) in regular or fullscreen TUI mode to expand or
-collapse all tool rows, or left-click any completed tool row in fullscreen TUI
-mode to toggle it individually.
+collapse all tool rows.
 
 ## Behavior notes
 
