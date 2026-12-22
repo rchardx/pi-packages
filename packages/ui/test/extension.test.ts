@@ -495,6 +495,50 @@ test("/context snapshots the active window without sending a prompt or consuming
   assert.equal(session.isIdle, true);
 });
 
+test("conversation hides live calls until execution but keeps unfinished history visible", async (t) => {
+  const { session } = await createUiRuntime(t);
+  const runner = session.extensionRunner;
+  initTheme("dark");
+  const uiContext = runner.getUIContext();
+  await session.bindExtensions({ mode: "tui", uiContext });
+  const renderCall = runner.resolveToolRenderers("bash", () => undefined)?.renderCall;
+  assert.ok(renderCall);
+  const args = { command: "echo waiting" };
+  const ctx: Parameters<typeof renderCall>[2] = {
+    args,
+    toolCallId: "delayed",
+    state: {},
+    cwd: session.sessionManager.getCwd(),
+    executionStarted: false,
+    argsComplete: false,
+    isPartial: true,
+    expanded: false,
+    showImages: false,
+    isError: false,
+    durationMs: undefined,
+    outputPad: 0,
+    lastComponent: undefined,
+    invalidate() {},
+    keyText: () => "",
+    keyHint: () => "",
+  };
+  const render = (row: typeof ctx) =>
+    stripVTControlCharacters(renderCall(args, uiContext.theme, row).render(80).join(""));
+  assert.equal(render(ctx), "");
+  const call = fauxToolCall("bash", args, { id: ctx.toolCallId });
+  session.sessionManager.appendMessage(fauxAssistantMessage(call, { stopReason: "toolUse" }));
+  const waiting = { ...ctx, argsComplete: true };
+  assert.equal(render(waiting), "");
+  assert.match(render({ ...waiting, expanded: true }), /echo waiting/u);
+  assert.equal(render(waiting), "");
+  const running = { ...waiting, executionStarted: true };
+  assert.match(render(running), /└ bash/u);
+
+  // Replay and HTML export each mount a fresh row for the same retained call.
+  assert.match(render({ ...ctx, state: {} }), /echo waiting/u);
+  assert.match(render({ ...running, state: {} }), /echo waiting/u);
+});
+
 for (const tuiMode of ["regular", "fullscreen"] as const) {
   test(`conversation replay separates prose from activity and restores every result in ${tuiMode}`, async (t) => {
     const runtime = await createUiRuntime(t);
