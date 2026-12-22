@@ -580,6 +580,7 @@ describe("compact tool rows", () => {
   function render(tool: ToolExecutionComponent, expanded: boolean, width = 120) {
     tool.setExpanded(expanded);
     const lines = tool.render(width);
+    assert.equal(tool.render(width), lines);
     assert.equal(lines[0], "");
     const content = lines.slice(1);
     if (expanded) assertCardLines(content, width);
@@ -1184,6 +1185,7 @@ describe("compact tool rows", () => {
       assert.equal(renderCall.mock.callCount(), 0);
       assert.match(expanded(tool), /^ (?:write|codemode)[\s\S]*console\.log\(answer\)/u);
       assert.ok(renderCall.mock.callCount() > 0);
+      tool.setArgsComplete();
       tools.push(tool);
     }
     for (const theme of ["dark", "light"] as const) {
@@ -1192,6 +1194,7 @@ describe("compact tool rows", () => {
       assert.ok(keyword);
       for (const tool of tools) {
         tool.invalidate();
+        assert.equal(render(tool, true).join("").includes(keyword), true);
         for (const open of [false, true, false, true]) {
           const lines = render(tool, open);
           assert.equal(lines.join("").includes(keyword), open);
@@ -1281,9 +1284,12 @@ describe("compact tool rows", () => {
 
   test("image fallbacks distinguish displayed content from a model placeholder", () => {
     for (const name of ["read", "codemode", "mcp__docs__image"]) {
-      const tool = card(name);
+      const tool = card(name, name === "read" ? { path: "shots/a.png" } : undefined);
       tool.updateResult({
-        content: [{ type: "image", data: "AA==", mimeType: "image/png" }],
+        content: [
+          ...(name === "read" ? [text("Read image file shots/a.png [image/png]")] : []),
+          { type: "image", data: "AA==", mimeType: "image/png" },
+        ],
         details: name === "read" ? { imageUnsupportedByModel: "text-only" } : undefined,
         isError: false,
       });
@@ -1292,6 +1298,7 @@ describe("compact tool rows", () => {
       assert.match(full, /image\/png/u);
       if (name === "read") {
         assert.match(summary, /model saw placeholder/u);
+        assert.match(full, /Read image file shots\/a\.png \[image\/png\]/u);
         assert.match(full, /text-only does not support images/u);
       }
     }
