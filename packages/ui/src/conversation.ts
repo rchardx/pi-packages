@@ -199,8 +199,8 @@ function grouped(binding: Binding, name: string, original: ToolRenderers): ToolR
       if (!ctx.state.conversation) return renderCall(args, theme, ctx);
       const slot = binding.current?.tool(ctx.toolCallId);
       if (!ctx.executionStarted && ctx.isPartial) {
-        // Keep the pending renderer for a retained call with no recorded result.
-        return slot || ctx.expanded ? renderCall(args, theme, ctx) : empty;
+        // Live calls complete their arguments before launch; replay skips that step.
+        return ctx.expanded || (slot && !ctx.argsComplete) ? renderCall(args, theme, ctx) : empty;
       }
       if (!slot) return renderCall(args, theme, ctx);
       if (ctx.expanded) {
