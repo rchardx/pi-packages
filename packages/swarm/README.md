@@ -27,9 +27,10 @@ is required; while a run or compaction is active, `/swarm <prompt>` declines
 without queuing). Before activation, `swarm` has `defaultActive: false` so
 everyday single-agent chats and normal `subagent` usage are unaffected. While
 `swarm` is active, Pi's status area shows `swarm: idle` (or live `working` /
-`waiting` counts once workers are spawned), `prepareLoadout` hides standalone
-`subagent*` declarations so the coordinator sees a single, unambiguous
-multi-agent tool surface, and `before_agent_start` maintains a sanitized
+`waiting` counts once workers are spawned), `prepareLoadout` hides direct
+standalone `subagent*` declarations so the coordinator sees a single
+multi-agent tool surface (active direct `subagent*` tools remain callable from
+Codemode scripts), and `before_agent_start` maintains a sanitized
 `<swarm_roster>` system-prompt section listing active worker names, roles, and
 states (`starting`, `working`, `waiting`).
 
