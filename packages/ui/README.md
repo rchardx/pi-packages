@@ -105,8 +105,10 @@ active, line 1 shows only the path, branch, and optional session name.
 ### Context snapshot
 
 Run `/context` in the TUI to inspect the active branch without starting a
-model request. The snapshot stays fixed until you close it with Esc. On a
-small screen, use Up/Down or Page Up/Page Down to scroll.
+model request. Press Tab to switch between the overview and **Tool results**,
+Up/Down or Page Up/Page Down to scroll, and Esc to close. These keys follow
+Pi's `tui.input.tab` and `tui.select.*` bindings. Both views use the same
+snapshot until you close the panel.
 
 - **Window capacity** uses Pi's usage estimate and counts compactions on the
   active branch. The bar shows used tokens (`█`), space available before
@@ -115,21 +117,25 @@ small screen, use Up/Down or Page Up/Page Down to scroll.
   space reaches zero. With auto-compaction off, the bar shows only used and
   free space. Unknown usage (for example, immediately after compaction)
   stays unknown, with no bar.
-- **Estimated composition** uses Pi's local character and image estimates on
-  retained messages after context edits and compaction. Tool results include
-  shell output sent to the model, not `!!` output. Conversation includes user
-  and assistant messages, reasoning text and tool arguments. System and tool
-  declarations are counted once after applying updates. Other includes
-  summaries and delivered custom messages, not separate child usage records.
-  These estimates need not add up to the window total or match provider billing.
-- **Largest retained tool results** lists up to five nonempty outputs,
-  largest estimate first, with ties in conversation order. Shell commands with
-  no output still contribute to **Tool results** but do not appear in the list.
-  This ranks retained context, not billed tokens. A matching tool call can add
-  a short target, such as a common project filename, an exact command like
-  `npm test`, or a complete Codemode nested call count. Nested calls never
-  count as separate results. Otherwise the row shows just the tool name and
-  any failure status, not result text or arbitrary arguments.
+- **Estimated composition** ranks nonzero categories by Pi's local estimates
+  for retained messages after context edits and compaction. Bars and percentages
+  show shares of this estimated total, not window usage or billed tokens.
+  Conversation includes user and assistant messages, reasoning text and tool
+  arguments. System and tool declarations are counted once after updates.
+  Other includes summaries and delivered custom messages, not separate child
+  usage records.
+- **Tool results** breaks down retained output by tool. It shows the four
+  largest types by estimated tokens and groups the rest as **Other tools**.
+  Each row shows a result count and its share of tool-result tokens. Codemode
+  contributes only its final returned content, never separate nested results.
+  Model-visible `!` commands count separately as **! shell**, including the
+  command even when output is empty. `!!` commands are excluded.
+- **Largest retained tool results** lists up to three nonempty outputs in the
+  overview and five in **Tool results**, largest first with ties in conversation
+  order. A matching tool call can add a common project filename, an exact
+  command like `npm test`, or a complete Codemode nested call count. Otherwise
+  the row shows just the tool name and any failure status, not result text or
+  arbitrary arguments.
 
 ## Usage
 
