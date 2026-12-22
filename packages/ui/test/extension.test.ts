@@ -253,7 +253,7 @@ test("/context snapshots the active window without sending a prompt or consuming
   };
   t.mock.method(session, "getContextUsage", () => usage);
   initTheme("dark");
-  const { terminal, setColumns, clear, output, input } = createCaptureTerminal(80);
+  const { terminal, setColumns, clear, rawOutput, output, input } = createCaptureTerminal(80);
   const mode = new InteractiveMode(runtime, { terminal, tuiMode: "regular", verbose: false });
   await mode.init();
   t.after(() => mode.stop());
@@ -263,6 +263,18 @@ test("/context snapshots the active window without sending a prompt or consuming
   const projection = t.mock.method(sm, "buildSessionProjection");
   const view = session.prompt("/context");
   await t.waitFor(() => assert.match(output(), /Estimated composition/u));
+  const extractHeadingLine = (raw: string) =>
+    raw.split("\n").find((line) => line.includes("Estimated composition"));
+  const darkHeadingLine = extractHeadingLine(rawOutput());
+  assert.ok(darkHeadingLine);
+  const uiCtx = session.extensionRunner.createContext().ui;
+  clear();
+  assert.deepEqual(uiCtx.setTheme("light"), { success: true });
+  await t.waitFor(() => {
+    const lightHeadingLine = extractHeadingLine(rawOutput());
+    assert.ok(lightHeadingLine && lightHeadingLine !== darkHeadingLine);
+  });
+  assert.deepEqual(uiCtx.setTheme("dark"), { success: true });
   assert.match(output(), /^── Context ─{69}$/mu);
   assert.match(output(), /Window\s+unknown \/ 200k · \?/u);
   assert.match(output(), /── escape close .*──\s+─+\s+preserve me/u);

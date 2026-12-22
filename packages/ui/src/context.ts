@@ -8,7 +8,7 @@ import {
   type ExtensionContext,
   type SessionProjection,
 } from "@earendil-works/pi-coding-agent";
-import { matchesKey, ScrollView, Text } from "@earendil-works/pi-tui";
+import { Container, matchesKey, ScrollView, Text } from "@earendil-works/pi-tui";
 import { formatTokens } from "./footer.ts";
 import { renderPanel, showPanel } from "./panel.ts";
 
@@ -137,37 +137,46 @@ export async function inspectContext(ctx: ExtensionContext, autoCompact: boolean
 
   await showPanel(
     ctx,
-    // Freeze the snapshot on open; resizing only reflows the existing text.
+    // Freeze the snapshot data on open; theme changes restyle the frozen snapshot and resizing reflows it.
     (tui, theme, keys, close) => {
       const row = (label: string, value: string) => `${label.padEnd(16)}${value}`;
-      const lines = [
-        theme.fg(
-          "accent",
-          row(
-            "Window",
-            `${estimate(usage?.tokens)} / ${size ? formatTokens(size) : "?"} · ${percent}`,
+      const formatSnapshot = () => {
+        const lines = [
+          theme.fg(
+            "accent",
+            row(
+              "Window",
+              `${estimate(usage?.tokens)} / ${size ? formatTokens(size) : "?"} · ${percent}`,
+            ),
           ),
-        ),
-        row("Remaining", estimate(remaining)),
-        row("Compactions", String(compactions)),
-        row("Auto compact", autoCompact ? "on" : "off"),
-        "",
-        theme.fg("accent", "Estimated composition"),
-        ...Object.entries(totals).map(([label, tokens]) => row(label, estimate(tokens))),
-        "",
-      ];
-      if (largest.length) {
-        lines.push(
-          theme.fg("accent", "Largest retained tool results"),
-          ...largest.map(({ tokens, label }) => `  ${estimate(tokens).padEnd(8)}${label}`),
+          row("Remaining", estimate(remaining)),
+          row("Compactions", String(compactions)),
+          row("Auto compact", autoCompact ? "on" : "off"),
           "",
-        );
-      }
-      lines.push(theme.fg("muted", "Local estimates, not window totals or billed tokens."));
-      const view = new ScrollView(new Text(lines.join("\n"), 0, 0), { scrollbar: "hidden" });
+          theme.fg("accent", "Estimated composition"),
+          ...Object.entries(totals).map(([label, tokens]) => row(label, estimate(tokens))),
+          "",
+        ];
+        if (largest.length) {
+          lines.push(
+            theme.fg("accent", "Largest retained tool results"),
+            ...largest.map(({ tokens, label }) => `  ${estimate(tokens).padEnd(8)}${label}`),
+            "",
+          );
+        }
+        lines.push(theme.fg("muted", "Local estimates, not window totals or billed tokens."));
+        return lines.join("\n");
+      };
+      const text = new Text(formatSnapshot(), 0, 0);
+      const container = new Container();
+      container.addChild(text);
+      const view = new ScrollView(container, { scrollbar: "hidden" });
       const cancel = keys.getKeys("tui.select.cancel")[0];
       return {
-        invalidate: () => view.invalidate(),
+        invalidate() {
+          text.setText(formatSnapshot());
+          view.invalidate();
+        },
         handleInput(data) {
           if (keys.matches(data, "tui.select.cancel") || (!cancel && matchesKey(data, "escape")))
             close();
