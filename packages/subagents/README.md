@@ -247,7 +247,7 @@ launch. Each role object supports:
 | --- | --- |
 | `description` | Optional single-line summary (`<=512` bytes) shown to the parent model. |
 | `provider`, `model` | Optional model override; must be specified together with configured Pi auth. |
-| `thinking` | Optional thinking level (`off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`). |
+| `thinking` | Optional thinking level (`off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`). When a role overrides `provider`/`model` without `thinking`, Pi resolves per-model/global thinking defaults instead of inheriting the parent's level. |
 | `tools` | Optional tool list following Pi's `--tools` rules: plain names replace the selection with only the named tools (`[]` disables all; starts with `--no-mcp` unless an MCP tool is named; include/omit `subagent_send`/`subagent_wait` explicitly), or `+name`/`-name` entries modify the inherited set (preserving indirect and pending namespaces). Cannot mix plain and modifier entries, use `*`, or enable parent-blocked or root management tools. |
 | `instructions` | Optional role prompt (`<=16 KiB` UTF-8) appended separately from `task`. |
 | `maxRequests` | Optional per-child override of top-level `maxRequests`. |
