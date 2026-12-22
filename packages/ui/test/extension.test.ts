@@ -815,6 +815,48 @@ test("ask reminders respect focus, form lifetime and session teardown", async (t
   assert.deepEqual(notifications(), [waiting, waiting]);
 });
 
+test("conversation counts nested and direct operations once and preserves the scripts on expansion", async (t) => {
+  const runtime = await createUiRuntime(t);
+  const sm = runtime.session.sessionManager;
+  for (const [id, names] of [
+    ["empty", []],
+    ["nested", ["edit", "bash"]],
+  ] as const) {
+    sm.appendMessage(
+      fauxAssistantMessage(fauxToolCall("codemode", { code: `store("${id}", 42)` }, { id }), {
+        stopReason: "toolUse",
+      }),
+    );
+    sm.appendMessage({
+      role: "toolResult",
+      toolName: "codemode",
+      toolCallId: id,
+      timestamp: 1,
+      content: [{ type: "text", text: "private output" }],
+      isError: false,
+      details: {
+        calls: names.map((name, index) => ({
+          id: `${id}/${index}`,
+          name,
+          args: "{}",
+          status: name === "bash" ? "error" : "ok",
+        })),
+        fullOutputPath: "private-path",
+      },
+    });
+  }
+  const { terminal, output, clear } = createCaptureTerminal();
+  initTheme("dark");
+  const mode = new InteractiveMode(runtime, { terminal, tuiMode: "regular", verbose: false });
+  await mode.init();
+  t.after(() => mode.stop());
+  await t.waitFor(() => assert.match(output(), /└ edit ×2 · bash failed/u));
+  assert.doesNotMatch(output(), /store\(|private output|truncated|script failed/u);
+  clear();
+  runtime.session.extensionRunner.getUIContext().setToolsExpanded(true);
+  await t.waitFor(() => assert.match(output(), /store\("empty"[\s\S]*store\("nested"/u));
+});
+
 test("ui groups tool activity, hides thinking and reuses statusline stats", async (t) => {
   const runtime = await createUiRuntime(t);
   const getEntriesSpy = t.mock.method(runtime.session.sessionManager, "getEntries");

@@ -7,6 +7,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { type Component, Container } from "@earendil-works/pi-tui";
 import { type Activity, activityLine } from "./activity.ts";
+import { codemodeActivity } from "./codemode-activity.ts";
 import { padComponent } from "./compact.ts";
 import { isCompactTool, resolveCompactToolRenderer } from "./tools.ts";
 
@@ -130,8 +131,8 @@ export class Conversation {
   }
 }
 
-function summarize(name: string, status: Activity["status"]): Activity[] {
-  return [{ name, status }];
+function summarize(name: string, status: Activity["status"], details?: unknown): Activity[] {
+  return name === "codemode" ? codemodeActivity(details, status) : [{ name, status }];
 }
 
 function grouped(conversation: Conversation, name: string, original: ToolRenderers): ToolRenderers {
@@ -160,7 +161,13 @@ function grouped(conversation: Conversation, name: string, original: ToolRendere
       if (!ctx.expanded && ctx.state.conversation) {
         const slot = conversation.tool(ctx.toolCallId);
         if (slot) {
-          slot.update(summarize(name, ctx.isError ? "error" : ctx.isPartial ? "running" : "ok"));
+          slot.update(
+            summarize(
+              name,
+              ctx.isError ? "error" : ctx.isPartial ? "running" : "ok",
+              result.details,
+            ),
+          );
           return empty;
         }
       }
