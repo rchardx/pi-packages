@@ -75,6 +75,7 @@ function describe(message: AssistantMessage, timing?: StreamTiming) {
     usage.output > 1 &&
     !usage.reasoning &&
     !usage.imageOutput &&
+    !message.content.some((block) => block.type === "thinking") &&
     (usage.reasoning === 0 || message.thinkingLevel === "off")
       ? streamingMs / (usage.output - 1)
       : undefined;

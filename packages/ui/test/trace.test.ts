@@ -88,13 +88,15 @@ test("generation estimates require multiple observable chunks and consistent out
   const sm = SessionManager.inMemory();
   const timings = new Map<string, StreamTiming>();
   const base = response();
-  for (const [reasoning, output, streamed] of [
-    [45, 420, true],
-    [0, 1, true],
-    [0, 420, false],
-    [0, 420, true],
+  const calls = base.content.filter((block) => block.type === "toolCall");
+  for (const [content, reasoning, output, streamed] of [
+    [base.content, 0, 420, true],
+    [calls, 45, 420, true],
+    [calls, 0, 1, true],
+    [calls, 0, 420, false],
+    [calls, 0, 420, true],
   ] as const) {
-    const id = sm.appendMessage({ ...base, usage: { ...base.usage, reasoning, output } });
+    const id = sm.appendMessage({ ...base, content, usage: { ...base.usage, reasoning, output } });
     timings.set(id, { firstMs: 500, streamed });
   }
   const view = open(sm, timings);
@@ -104,7 +106,7 @@ test("generation estimates require multiple observable chunks and consistent out
     view.render(),
     /TPOT +~3\.82 ms\/token\nGeneration +~261\.9 tok\/s\nEnd-to-end +200\.0 tok\/s/u,
   );
-  for (let i = 0; i < 3; i++) {
+  for (let i = 0; i < timings.size - 1; i++) {
     view.key("q");
     view.key("k");
     view.key("v");
