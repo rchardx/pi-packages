@@ -17,7 +17,7 @@ import {
   SessionManager,
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
-import { getKeybindings, type Terminal } from "@earendil-works/pi-tui";
+import type { Terminal } from "@earendil-works/pi-tui";
 import { notificationFormatter } from "../src/notifications.ts";
 
 const uiRoot = fileURLToPath(new URL("../", import.meta.url));
@@ -86,7 +86,11 @@ function useRecordingTTY(t: TestContext) {
   });
 }
 
-async function createUiRuntime(t: TestContext, eventBus = createEventBus()) {
+async function createUiRuntime(
+  t: TestContext,
+  eventBus = createEventBus(),
+  bindings?: Record<string, string>,
+) {
   const root = await mkdtemp(join(tmpdir(), "pi-ui-"));
   const cwd = join(root, "projects", "pi-packages");
   await mkdir(cwd, { recursive: true });
@@ -109,6 +113,7 @@ async function createUiRuntime(t: TestContext, eventBus = createEventBus()) {
     JSON.stringify({ packages: [uiRoot], hideThinkingBlock: true }),
   );
 
+  if (bindings) await writeFile(join(root, "keybindings.json"), JSON.stringify(bindings));
   const initialSession = SessionManager.inMemory(cwd);
   initialSession.appendMessage({ role: "user", content: "Update config", timestamp: 1 });
   initialSession.appendMessage({
@@ -356,22 +361,17 @@ test("/context snapshots the active window without sending a prompt or consuming
 
 for (const tuiMode of ["regular", "fullscreen"] as const) {
   test(`inline inspectors yield to questions and restore editor focus in ${tuiMode}`, async (t) => {
-    const runtime = await createUiRuntime(t);
+    const runtime = await createUiRuntime(t, undefined, {
+      "tui.input.tab": "t",
+      "tui.select.pageDown": "j",
+      "tui.select.cancel": "q",
+    });
     const { session } = runtime;
     const { terminal, input, clear, output } = createCaptureTerminal(72, 24);
     initTheme("dark");
     const mode = new InteractiveMode(runtime, { terminal, tuiMode, verbose: false });
     await mode.init();
     t.after(() => mode.stop());
-    const keys = getKeybindings();
-    const bindings = keys.getUserBindings();
-    keys.setUserBindings({
-      ...bindings,
-      "tui.input.tab": "t",
-      "tui.select.pageDown": "j",
-      "tui.select.cancel": "q",
-    });
-    t.after(() => keys.setUserBindings(bindings));
     const ui = session.extensionRunner.getUIContext();
     ui.setEditorText("draft");
     const view = session.prompt("/context");
