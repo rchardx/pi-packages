@@ -395,7 +395,7 @@ export function renderStatuslineRows(
 
 type StatsSnapshot = Pick<
   StatuslineState,
-  "sessionName" | "usageTotals" | "latestCacheHitRate" | "contextUsage" | "compactionCount"
+  "usageTotals" | "latestCacheHitRate" | "contextUsage" | "compactionCount"
 >;
 
 interface CachedStats {
@@ -432,11 +432,9 @@ export function createStatuslineFooter(
     ) {
       return cached.snapshot;
     }
-    const sessionName = ctx.sessionManager.getSessionName();
     const contextUsage = ctx.getContextUsage();
     const branch = ctx.sessionManager.getBranch();
     const snapshot: StatsSnapshot = {
-      ...(sessionName !== undefined ? { sessionName } : {}),
       ...accumulateSessionStats(ctx.sessionManager.getEntries()),
       compactionCount: branch.filter((entry) => entry.type === "compaction").length,
       ...(contextUsage !== undefined ? { contextUsage } : {}),
@@ -452,6 +450,7 @@ export function createStatuslineFooter(
     invalidate() {},
     render(width: number): string[] {
       const stats = readStats();
+      const sessionName = ctx.sessionManager.getSessionName();
       const model = ctx.model;
       const home = process.env.HOME || process.env.USERPROFILE;
       return renderStatuslineRows(
@@ -459,6 +458,7 @@ export function createStatuslineFooter(
           cwd: ctx.sessionManager.getCwd(),
           ...(home !== undefined ? { home } : {}),
           branch: footerData.getGitBranch(),
+          ...(sessionName !== undefined ? { sessionName } : {}),
           extensionStatuses: footerData.getExtensionStatuses(),
           ...stats,
           autoCompactEnabled: pi.getSettings().compaction?.enabled !== false,
@@ -472,7 +472,7 @@ export function createStatuslineFooter(
                 },
               }
             : {}),
-          thinkingLevel: ctx.thinkingLevel ?? pi.getThinkingLevel(),
+          thinkingLevel: pi.getThinkingLevel(),
           availableProviderCount: footerData.getAvailableProviderCount(),
         },
         width,
