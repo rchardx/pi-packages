@@ -4,6 +4,7 @@ import { stripVTControlCharacters } from "node:util";
 import {
   type ContextUsage,
   createCodemodeExtension,
+  createEditTool,
   createReadTool,
   createWriteToolDefinition,
   CustomMessageComponent,
@@ -1204,15 +1205,29 @@ describe("compact tool rows", () => {
     }
   });
 
-  test("edit merges diff counts onto the single collapsed line and reveals the diff only on expansion", () => {
-    const tool = card("edit", { path: "index.ts", edits: [{}, {}] });
-    tool.updateResult({
-      content: [],
-      isError: false,
-      details: { diff: "--- a\n+++ b\n-1 const x = 1;\n+1 const x = 2;\n+2 const y = 3;" },
+  test("edit merges diff counts onto the single collapsed line and reveals the host note and diff on expansion", async () => {
+    const editTool = createEditTool(".", {
+      operations: {
+        access: async (candidate) => {
+          if (!candidate.endsWith("a b.ts")) {
+            throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+          }
+        },
+        readFile: async () => Buffer.from("const x = 1;\n"),
+        writeFile: async () => {},
+      },
     });
-    assert.equal(compact(tool), "✓ edit index.ts (2 edits) · +2 / -1");
-    assert.match(expanded(tool), /-1 const x = 1;[\s\S]*\+2 const y = 3;/u);
+    const args = {
+      path: "a\u3000b.ts",
+      edits: [{ oldText: "const x = 1;", newText: "const x = 2;\nconst y = 3;" }],
+    };
+    const executed = await editTool.execute("edit-1", args);
+    const tool = card("edit", { path: args.path, edits: [{}, {}] });
+    tool.updateResult({ ...executed, isError: false });
+    assert.equal(compact(tool), "✓ edit a\u3000b.ts (2 edits) · +2 / -1");
+    const full = expanded(tool);
+    assert.match(full, /Successfully replaced 1 block\(s\) in a b\.ts\./u);
+    assert.match(full, /-1 const x = 1;[\s\S]*\+2 const y = 3;/u);
     expanded(tool, 20);
   });
 

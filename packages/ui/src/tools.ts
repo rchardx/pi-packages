@@ -393,10 +393,17 @@ function summarizeResult(
     if (toolName === "write") return pack(dim("Written"));
     if (toolName === "edit") {
       const diff = typeof details.diff === "string" ? sanitizeToolText(details.diff) : "";
+      const note = expanded ? extractOutput(result, false, false).trim() : "";
       const stats = countDiffLines(diff);
-      if (!stats) return pack(dim("Applied"));
-      const summary = `${theme.fg("success", `+${stats.added}`)} ${dim("/")} ${theme.fg("error", `-${stats.removed}`)}`;
-      return pack(summary, expanded ? renderCardDiff(diff, filePath) : "");
+      const summary = stats
+        ? `${theme.fg("success", `+${stats.added}`)} ${dim("/")} ${theme.fg("error", `-${stats.removed}`)}`
+        : dim("Applied");
+      const body = expanded
+        ? [note ? dim(note) : "", stats ? renderCardDiff(diff, filePath) : ""]
+            .filter(Boolean)
+            .join("\n\n")
+        : "";
+      return pack(summary, body);
     }
   }
 
