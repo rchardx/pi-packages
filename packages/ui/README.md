@@ -39,6 +39,15 @@ rows:
   (`write`/`read`), full intra-line diffs via Pi's `renderDiff` (`edit`),
   complete `codemode` scripts, nested call rows, and full command or MCP output
   with a collapse shortcut hint.
+- **Codemode:** once Pi reports nested calls, the collapsed row replaces the
+  code preview with up to three tool names and their counts, for example
+  `read ×5 · grep ×2 · bash · +2 tools`. Failed and cancelled calls come
+  first, then successful `edit` and `write` calls, in first-seen order within
+  each group. The leading glyph describes the script; `✗ read` means a nested
+  read failed. `✓ write` still marks a successful write if the script fails.
+  The row does not infer changes from shell commands or script output. While running,
+  `2/3 done/seen` means two calls have finished out of three seen so far,
+  not that the script will make exactly three calls.
 - **Suite passthrough:** compact renderers owned by sibling suite packages
   (`ask`, `bash_cancel`, `subagent*`, `swarm`, `web_fetch`, `web_search`) and
   other custom tools pass through unchanged, including Pi's default rendering
