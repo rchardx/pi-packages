@@ -3,7 +3,7 @@ import { inspectContext } from "./src/context.ts";
 import { createStatuslineFooter } from "./src/footer.ts";
 import { trackSessionTitle } from "./src/title.ts";
 import { resolveCompactToolRenderer } from "./src/tools.ts";
-import { inspectTrace } from "./src/trace.ts";
+import { inspectTrace, type StreamTiming, trackTimings } from "./src/trace.ts";
 import { trackWorkingPhase } from "./src/working.ts";
 
 export { withAskForm } from "./src/title.ts";
@@ -17,10 +17,11 @@ export default function ui(pi: ExtensionAPI) {
     },
   });
 
+  const timings = new Map<string, StreamTiming>();
   pi.registerCommand("trace", {
     description: "Inspect recent model requests, latency and output speed",
     async handler(_args, ctx) {
-      if (ctx.mode === "tui") await inspectTrace(ctx);
+      if (ctx.mode === "tui") await inspectTrace(ctx, timings);
     },
   });
 
@@ -39,9 +40,11 @@ export default function ui(pi: ExtensionAPI) {
     if (ctx.mode !== "tui") return;
     const title = trackSessionTitle(pi, ctx);
     const stopWorking = trackWorkingPhase(pi, ctx.ui);
+    const stopTiming = trackTimings(pi, timings);
     stopTracking = () => {
       title.dispose();
       stopWorking();
+      stopTiming();
     };
     ctx.ui.setHiddenThinkingLabel("");
     ctx.ui.setFooter((tui, theme, footerData) => {

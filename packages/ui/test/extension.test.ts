@@ -18,6 +18,7 @@ import {
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 import type { Terminal } from "@earendil-works/pi-tui";
+import { mockInspector } from "../../../scripts/card-assertions.ts";
 import { notificationFormatter } from "../src/notifications.ts";
 
 const uiRoot = fileURLToPath(new URL("../", import.meta.url));
@@ -418,6 +419,78 @@ const emptyBoundary = () => ({
   llmMessages: [],
   pendingMessages: [],
   canContinue: true,
+});
+
+test("/trace times the first nonempty delta per response and clears observations on rebind", async (t) => {
+  const { session } = await createUiRuntime(t);
+  const runner = session.extensionRunner;
+  const panel = mockInspector(undefined, 50);
+  const bind = () =>
+    session.bindExtensions({
+      mode: "tui",
+      uiContext: { ...runner.getUIContext(), setWidget: panel.setWidget },
+    });
+  await bind();
+  const template = session.messages.find((m) => m.role === "assistant");
+  assert.ok(template);
+  const now = Date.now();
+  t.mock.timers.enable({ apis: ["Date"], now });
+  for (const [index, type] of (
+    ["text_delta", "toolcall_delta", "thinking_delta"] as const
+  ).entries()) {
+    const message = {
+      ...template,
+      timestamp: Date.now(),
+      usage: { ...template.usage, reasoning: 0 },
+      durationMs: 2500,
+    };
+    await runner.emit({ type: "turn_start", turnIndex: index, timestamp: message.timestamp });
+    const shared = { contentIndex: 0, partial: message };
+    await runner.emit({
+      type: "message_update",
+      message,
+      assistantMessageEvent: { ...shared, type: "text_start" },
+    });
+    const update = (delta: string) =>
+      runner.emit({
+        type: "message_update",
+        message,
+        assistantMessageEvent: { ...shared, type, delta },
+      });
+    await update("");
+    await update("\n\n");
+    t.mock.timers.tick(500 + 100 * index);
+    await update("a");
+    t.mock.timers.tick(100);
+    await update("b");
+    const messageEntryId = session.sessionManager.appendMessage(message);
+    await runner.emitBoundary(
+      {
+        type: "turn_end",
+        turnIndex: index,
+        outcome: "completed",
+        message,
+        messageEntryId,
+        toolResults: [],
+        toolResultEntryIds: [],
+      },
+      emptyBoundary,
+    );
+  }
+  t.mock.timers.reset();
+  const leaf = session.sessionManager.getLeafId();
+  async function snapshot() {
+    const prompt = session.prompt("/trace");
+    await t.waitFor(() => assert.ok(panel.panel()));
+    const text = panel.render();
+    panel.key("\u001b");
+    await prompt;
+    return text;
+  }
+  assert.match(await snapshot(), /~500ms[\s\S]*~600ms[\s\S]*~700ms/u);
+  await bind();
+  assert.doesNotMatch(await snapshot(), /~\d+ms|[▒█]/u);
+  assert.equal(leaf, session.sessionManager.getLeafId());
 });
 
 test("the working clock follows stream phases and tool batches, not individual events", async (t) => {
