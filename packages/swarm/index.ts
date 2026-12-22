@@ -13,6 +13,7 @@ import {
   subagentChildBridge,
   subagentHostBridge,
 } from "@rchardx/pi-subagents/protocol";
+import { conversationMessage } from "@rchardx/pi-ui/compact";
 import {
   formatRosterSection,
   formatStatusReport,
@@ -252,7 +253,14 @@ export default function swarm(pi: ExtensionAPI) {
     }
   });
 
-  pi.registerMessageRenderer<BoardUpdateDetails>(SWARM_NOTIFICATION_TYPE, renderBoardNotification);
+  pi.registerMessageRenderer<BoardUpdateDetails>(
+    SWARM_NOTIFICATION_TYPE,
+    conversationMessage(pi, renderBoardNotification, ({ posts = [] }) =>
+      posts.length
+        ? posts.map(() => ({ name: "post", status: "ok" }))
+        : [{ name: "board", status: "ok" }],
+    ),
+  );
 
   pi.registerCommand("swarm", {
     description:

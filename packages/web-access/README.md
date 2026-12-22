@@ -163,17 +163,12 @@ See the [Exa Search](https://docs.exa.ai/reference/search),
 [Parallel Search](https://docs.parallel.ai/api-reference/search/web), and
 [DeepSeek Search](https://api-docs.deepseek.com/api/search/) references.
 
-## Tool cards in Pi
+## Transcript in Pi
 
-Each collapsed tool call and result shares one borderless row. `web_search`
-shows the query, result count and provider; `web_fetch` shows the URL, page
-title and `excerpts` when applicable. Errors, omitted URLs, `no usable results`,
-`truncated` and `unsaved` take priority over secondary details such as filters,
-search mode and elapsed time.
-
-Expand with `app.tools.expand` (`ctrl+o` by default) or click a completed row
-in fullscreen mode to inspect the full diagnostic or bounded preview. This
-includes source links, the normalized requested URL, wrapped titles, compact
+In the TUI transcript, Conversation groups `web_search` and `web_fetch` calls
+with nearby activity and marks failures. Press `Ctrl+O` (`app.tools.expand`)
+to inspect the full diagnostic or bounded preview. This includes source
+links, the normalized requested URL, wrapped titles, compact
 dates, filters, objectives and labeled sections (`Summary`, `Highlights`,
 `Excerpts`, `Page content`). Truncated results show the recovery path for
 `read` or explain that saving failed. Expansion never refetches a page or

@@ -82,12 +82,10 @@ ask({
 
 ## Transcript in Pi
 
-The interactive form stays open until you submit or cancel. In the transcript,
-each collapsed `ask` shows one row with the question (or batch count and tab
-labels), the answer or answer count, cancellation, or a short error. Long
-answers are clipped only in the preview. Expand the row with `Ctrl+O` (or your
-configured `app.tools.expand` binding) to see each question with its full
-selection and any `Other…` text, or the complete error.
+The interactive form stays open until you submit or cancel. In the TUI
+transcript, Conversation gives each `ask` its own summary. Press `Ctrl+O`
+(`app.tools.expand`) to see each question with its full selection and any
+`Other…` text, or the complete error.
 
 ## Platform and requirements
 
