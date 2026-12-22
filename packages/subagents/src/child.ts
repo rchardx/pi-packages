@@ -47,7 +47,6 @@ export default async function child(pi: ExtensionAPI) {
     { resolve: (value: unknown) => void; reject: (error: Error) => void }
   >();
   const waitingDeliveries: MessageEnvelope[] = [];
-  let isWaiting = false;
   let wakeWaiting: (() => void) | undefined;
 
   const rejectPendingRequests = (reason: string) => {
@@ -57,28 +56,32 @@ export default async function child(pi: ExtensionAPI) {
     pendingRequests.clear();
   };
 
-  // Install before waiting for configuration so startup cannot outlive its owner.
-  process.on("disconnect", () => {
+  let prepared = false;
+  let closing = false;
+  let session: ExtensionContext | undefined;
+  let release: (() => void) | undefined;
+  const run = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+
+  const releaseChildWaits = (reason: string) => {
     closing = true;
-    rejectPendingRequests("Parent IPC channel disconnected.");
+    rejectPendingRequests(reason);
     inbox.clear();
     waitingDeliveries.length = 0;
+    release?.();
     wakeWaiting?.();
+  };
+
+  // Install before waiting for configuration so startup cannot outlive its owner.
+  process.on("disconnect", () => {
+    releaseChildWaits("Parent IPC channel disconnected.");
     process.kill(process.pid, "SIGTERM");
   });
 
   const send = (message: unknown) => {
     if (process.connected) process.send?.(message, () => {});
   };
-
-  let prepared = false;
-  let closing = false;
-  let session: ExtensionContext | undefined;
-  let sessionManager: ExtensionContext["sessionManager"] | undefined;
-  let release: (() => void) | undefined;
-  const run = new Promise<void>((resolve) => {
-    release = resolve;
-  });
 
   const config = await new Promise<ChildConfig>((resolve) => {
     process.on("message", (raw: unknown) => {
@@ -99,14 +102,14 @@ export default async function child(pi: ExtensionAPI) {
             replyAck({ accepted: false, reason: "finished" });
             break;
           }
-          if (isWaiting) {
+          if (wakeWaiting !== undefined) {
             if (waitingDeliveries.length >= MAX_INBOX_MESSAGES) {
               replyAck({ accepted: false, reason: "queue_full" });
               break;
             }
             waitingDeliveries.push(message.envelope);
             replyAck({ accepted: true });
-            wakeWaiting?.();
+            wakeWaiting();
             break;
           }
           // Pi owns the settlement decision: a message steered into an active run is
@@ -248,23 +251,28 @@ export default async function child(pi: ExtensionAPI) {
     });
   }
 
+  const onStopSignal = () => {
+    releaseChildWaits("Child process received stop signal.");
+  };
+
   // CLI --tools is also a registration whitelist. Restore model exposure only
   // after registration, before the first prompt and its extension hooks are built.
   pi.on("session_start", (_event, ctx) => {
     session = ctx;
-    sessionManager = ctx.sessionManager;
     lastScannedLeafId = null;
     scannedEntryCount = 0;
     pi.setActiveTools(config.activeTools);
+    // Install after Pi's print-mode signal handlers so SIGTERM/SIGHUP unblocks
+    // child-owned waits while Pi's runtime.dispose() drains session_shutdown and credentials.
+    process.on("SIGTERM", onStopSignal);
+    process.on("SIGHUP", onStopSignal);
   });
   pi.on("session_shutdown", () => {
     flushSessionUsageEntries();
     session = undefined;
-    closing = true;
-    rejectPendingRequests("Child session shut down.");
-    inbox.clear();
-    waitingDeliveries.length = 0;
-    wakeWaiting?.();
+    releaseChildWaits("Child session shut down.");
+    process.off("SIGTERM", onStopSignal);
+    process.off("SIGHUP", onStopSignal);
     process.channel?.unref();
   });
 
@@ -284,11 +292,12 @@ export default async function child(pi: ExtensionAPI) {
   let scannedEntryCount = 0;
 
   const flushSessionUsageEntries = () => {
-    if (!sessionManager) return;
-    const leafId = sessionManager.getLeafId();
+    const manager = session?.sessionManager;
+    if (!manager) return;
+    const leafId = manager.getLeafId();
     if (leafId === lastScannedLeafId) return;
     lastScannedLeafId = leafId;
-    const entries = sessionManager.getEntries();
+    const entries = manager.getEntries();
     if (entries.length < scannedEntryCount) scannedEntryCount = 0;
     for (let i = scannedEntryCount; i < entries.length; i++) {
       const entry = entries[i];
@@ -355,6 +364,10 @@ export default async function child(pi: ExtensionAPI) {
       prepared = true;
       send({ type: "ready" });
       await run;
+      if (closing) {
+        ctx.abort();
+        return;
+      }
     }
     const communication = {
       canSend: isToolReachable("subagent_send", event.systemPromptOptions, true),
@@ -452,15 +465,14 @@ export default async function child(pi: ExtensionAPI) {
           lastOutcome?.status === "completed"
             ? lastOutcome.report
             : (lastAssistantText ?? "(Completed turn without text output.)");
-        isWaiting = true;
+        const waitForWake = new Promise<void>((resolve) => {
+          wakeWaiting = resolve;
+        });
         send({
           type: "idle",
           result: { status: "completed", report, requests, tokens },
         });
-        await new Promise<void>((resolve) => {
-          wakeWaiting = resolve;
-        });
-        isWaiting = false;
+        await waitForWake;
         wakeWaiting = undefined;
         if (closing || waitingDeliveries.length === 0) return;
       }
