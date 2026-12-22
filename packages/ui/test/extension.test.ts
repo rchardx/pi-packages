@@ -208,7 +208,7 @@ async function createUiRuntime(
   return runtime;
 }
 
-test("suite activity shares the transcript line but not execution or delivery", async (t) => {
+test("suite tools share one line while each notification keeps its own visible row", async (t) => {
   const runtime = await createUiRuntime(t, createEventBus(), undefined, [
     "background",
     "ask",
@@ -222,6 +222,7 @@ test("suite activity shares the transcript line but not execution or delivery", 
     jobId: "unit-123",
     command: "echo command",
     outcome: "completed",
+    exitCode: 0,
     durationMs: 13,
     tail: "job-detail",
   };
@@ -267,13 +268,28 @@ test("suite activity shares the transcript line but not execution or delivery", 
   await mode.init();
   t.after(() => mode.stop());
   const ui = session.extensionRunner.getUIContext();
-  await t.waitFor(() =>
-    assert.match(
-      output(),
-      /└ edit · background done · agent done · message · post ×2 · subagent_list · web_search failed\s+└ ask cancelled/u,
-    ),
-  );
-  assert.doesNotMatch(output(), /-detail/u);
+  const folded = () => {
+    const rows = output()
+      .split("\n")
+      .map((row) => row.trim());
+    const start = rows.indexOf("└ edit · subagent_list · web_search failed");
+    assert.notEqual(start, -1, output());
+    // Each notification replaces the gap that would be left by a hidden message.
+    const previews = [
+      "✓ background unit-123 · exit 0",
+      "✓ subagent child-12",
+      "→ subagent child",
+      "→ swarm board 2 posts",
+      "└ ask cancelled",
+    ];
+    let index = start;
+    for (const prefix of previews) {
+      assert.equal(rows[++index], "");
+      assert.ok(rows[++index]?.startsWith(prefix), output());
+    }
+  };
+  await t.waitFor(folded);
+  assert.doesNotMatch(output(), /job-detail|agent-detail|question-detail|web-detail/u);
   clear();
   await session.sendCustomMessage(
     {
@@ -285,8 +301,7 @@ test("suite activity shares the transcript line but not execution or delivery", 
     { triggerTurn: false },
   );
   const leaf = sm.getLeafId();
-  const updated =
-    /└ edit · background ×2 \(1 failed\) · agent done · message · post ×2 · subagent_list · web_search failed/u;
+  const updated = /✗ background unit-123 · exit 1/u;
   await t.waitFor(() => assert.match(output(), updated));
   clear();
   ui.setToolsExpanded(true);
@@ -304,7 +319,8 @@ test("suite activity shares the transcript line but not execution or delivery", 
     assert.ok(output().includes(detail), detail);
   clear();
   ui.setToolsExpanded(false);
-  await t.waitFor(() => assert.match(output(), updated));
+  await t.waitFor(folded);
+  assert.match(output(), updated);
   await session.extensionRunner.createCommandContext().reload();
   clear();
   const rebound = session.extensionRunner.getUIContext();
@@ -312,7 +328,8 @@ test("suite activity shares the transcript line but not execution or delivery", 
   await t.waitFor(() => assert.match(output(), /second-detail/u));
   clear();
   rebound.setToolsExpanded(false);
-  await t.waitFor(() => assert.match(output(), updated));
+  await t.waitFor(folded);
+  assert.match(output(), updated);
   assert.equal(sm.getLeafId(), leaf);
 });
 

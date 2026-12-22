@@ -13,35 +13,29 @@ function line(items: Iterable<Activity>, width = 100): string {
   return stripVTControlCharacters(text);
 }
 
-test("counts calls once in first appearance order, separately from async completions", () => {
+test("counts calls once in first appearance order", () => {
   assert.equal(line([]), "");
   const items: Activity[] = [
     { name: "read", status: "ok" },
     { name: "bash", status: "error" },
     { name: "edit", status: "ok" },
     { name: "read", status: "running" },
-    { name: "agent", status: "ok" },
-    { name: "agent", status: "ok", completion: true },
+    { name: "subagent", status: "ok" },
     { name: "bash", status: "ok" },
-    { name: "background", status: "ok", completion: true },
-    { name: "agent", status: "ok", completion: true },
   ];
-  assert.equal(
-    line(items.values()),
-    "└ read ×2 · bash ×2 (1 failed) · edit · agent · agent ×2 done · background done",
-  );
+  assert.equal(line(items.values()), "└ read ×2 · bash ×2 (1 failed) · edit · subagent");
 });
 
-test("includes failures and cancellations in totals without reporting them as done", () => {
+test("includes failed and cancelled calls in totals", () => {
   assert.equal(
     line([
       { name: "bash", status: "error" },
-      { name: "background", status: "cancelled", completion: true },
-      { name: "agent", status: "ok", completion: true },
-      { name: "agent", status: "error", completion: true },
-      { name: "agent", status: "cancelled", completion: true },
+      { name: "ask", status: "cancelled" },
+      { name: "read", status: "ok" },
+      { name: "read", status: "error" },
+      { name: "read", status: "cancelled" },
     ]),
-    "└ bash failed · background cancelled · agent ×3 (1 failed, 1 cancelled)",
+    "└ bash failed · ask cancelled · read ×3 (1 failed, 1 cancelled)",
   );
 });
 
@@ -65,18 +59,18 @@ test("sanitizes MCP labels and accents only confirmed changes", () => {
   assert.ok(text.includes("<warning>agent cancelled</warning>"));
 });
 
-test("keeps problems, changes, then completions without reordering or counting hidden calls", () => {
+test("prioritizes problems and changes without reordering or counting hidden calls", () => {
   const items: Activity[] = [
     { name: "read", status: "ok" },
     { name: "find", status: "ok" },
     { name: "read", status: "ok" },
-    { name: "agent", status: "ok", completion: true },
+    { name: "subagent", status: "ok" },
     { name: "write", status: "ok" },
     { name: "grep", status: "cancelled" },
     { name: "bash", status: "error" },
   ];
   for (const expected of [
-    "└ agent done · write · grep cancelled · bash failed · +2",
+    "└ read ×2 · write · grep cancelled · bash failed · +2",
     "└ write · grep cancelled · bash failed · +3",
     "└ grep cancelled · bash failed · +4",
     "└ grep cancelled · bash failed",

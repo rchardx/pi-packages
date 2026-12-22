@@ -6,7 +6,6 @@ import type {
   ToolInfo,
 } from "@earendil-works/pi-coding-agent";
 import type { AutocompleteItem } from "@earendil-works/pi-tui";
-import { conversationMessage } from "@rchardx/pi-ui/compact";
 import { Type } from "typebox";
 import { MCP_RESOURCE_TOOLS, parentOptions } from "./src/cli.ts";
 import {
@@ -484,20 +483,8 @@ export default function subagents(pi: ExtensionAPI) {
     }
   });
 
-  pi.registerMessageRenderer<ResultDetails>(
-    NOTIFICATION_TYPE,
-    conversationMessage(pi, renderNotification, ({ status }) => [
-      {
-        name: "agent",
-        completion: true,
-        status: status === "completed" ? "ok" : status === "cancelled" ? "cancelled" : "error",
-      },
-    ]),
-  );
-  pi.registerMessageRenderer<MessageEnvelope>(
-    MESSAGE_TYPE,
-    conversationMessage(pi, renderMessageNotification, () => [{ name: "message", status: "ok" }]),
-  );
+  pi.registerMessageRenderer<ResultDetails>(NOTIFICATION_TYPE, renderNotification);
+  pi.registerMessageRenderer<MessageEnvelope>(MESSAGE_TYPE, renderMessageNotification);
 
   pi.registerCommand("subagents", {
     description: "Show running subagents (or stop <id>)",

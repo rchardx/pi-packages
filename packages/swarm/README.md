@@ -59,10 +59,10 @@ between **Workers** and **Board**.
 If automatic peer wakeups pause, the footer shows `peers paused`. The panel
 explains how to resume them: the coordinator must use `post` or `add`.
 
-In the TUI transcript, Conversation groups coordinator calls and board updates
-with nearby activity. Each post in a `swarm:board` update counts as a `post`;
-an update without posts counts as `board`. Press `Ctrl+O` (`app.tools.expand`)
-to inspect full briefs, messages, the worker roster, posts and error details.
+In the TUI transcript, Conversation groups coordinator calls with nearby
+tools. Each `swarm:board` update has its own line with the post count and
+a preview of the latest post. Press `Ctrl+O` (`app.tools.expand`) to inspect
+full briefs, messages, the worker roster, posts and error details.
 
 To stop one active worker or exit swarm mode directly from the prompt (with TUI
 argument completion for `stop`, `all`, and live worker names):
