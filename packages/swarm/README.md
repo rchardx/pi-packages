@@ -35,9 +35,24 @@ Codemode scripts), and `before_agent_start` maintains a sanitized
 states (`starting`, `working`, `waiting`).
 
 Continue chatting or steering the coordinator directly in Pi's main editor on
-follow-up turns without repeating `/swarm`. Enter `/swarm` with no arguments at
-any time to inspect a read-only, multi-line summary of active workers and recent
-board posts without starting a model turn.
+follow-up turns without repeating `/swarm`. Enter `/swarm` with no arguments to
+inspect the swarm without starting a model turn or consuming board posts. RPC
+returns a text summary.
+
+In the TUI, `/swarm` opens the live **Workers** panel above the editor. Each
+worker shows its state, role (if set), elapsed time since the current cycle
+started, and a brief preview. Time in `waiting` counts toward that cycle.
+If automatic peer wakeups pause, the footer shows `peers paused`. The panel
+explains how to resume them: the coordinator must use `post` or `add`.
+
+- Use Up/Down to select a worker and Enter to read its full brief. A selected
+  worker that exits stays marked `left` until you move the selection, even if
+  another worker joins under the same name.
+- Select **Recent board posts** and press Enter for the latest 16 previews.
+- Use Up/Down, Page Up/Down, Home or End to navigate. Esc returns to the list,
+  then closes the panel and restores focus to the unchanged editor draft.
+  Movement, paging, confirmation and cancellation use Pi's `tui.select.*`
+  bindings.
 
 In the TUI, each coordinator operation and each `swarm:board` update occupies
 one collapsed row. Board updates show the latest addressed post and mark

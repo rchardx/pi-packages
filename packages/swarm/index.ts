@@ -19,6 +19,7 @@ import {
   formatWorkerSection,
   SwarmBoard,
 } from "./src/board.ts";
+import { inspectSwarm, type SwarmViewer } from "./src/inspector.ts";
 import {
   type BoardUpdateDetails,
   normalizeTargetName,
@@ -142,6 +143,7 @@ export default function swarm(pi: ExtensionAPI) {
   }
 
   let board: SwarmBoard | undefined;
+  let viewer: SwarmViewer | undefined;
   let closing: Promise<string[]> | undefined;
   let currentCtx: ExtensionContext | undefined;
   let persistentModeAvailable = false;
@@ -163,8 +165,8 @@ export default function swarm(pi: ExtensionAPI) {
 
   function updateStatus(ctx = currentCtx): void {
     if (!ctx || sessionClosed) return;
-    const counts = board?.counts() ?? { working: 0, waiting: 0 };
-    ctx.ui.setStatus("swarm", formatStatusBarText(counts, isSwarmActive()));
+    ctx.ui.setStatus("swarm", formatStatusBarText(board, isSwarmActive()));
+    viewer?.("update");
   }
 
   function ensureBoard(): SwarmBoard {
@@ -198,6 +200,7 @@ export default function swarm(pi: ExtensionAPI) {
     const wasActive = deactivateSwarmTool();
     if (!wasActive && !board) return undefined;
 
+    viewer?.("close");
     const target = board;
     board = undefined;
     closing = (target?.closeAll() ?? Promise.resolve([])).finally(() => {
@@ -240,6 +243,7 @@ export default function swarm(pi: ExtensionAPI) {
 
   pi.on("session_shutdown", async (_event, ctx) => {
     sessionClosed = true;
+    viewer?.("close");
     delivery.close();
     try {
       await Promise.allSettled([closing, board?.closeAll()]);
@@ -264,6 +268,16 @@ export default function swarm(pi: ExtensionAPI) {
         if (closing) {
           ctx.ui.notify("Swarm is stopping.", "info");
           return;
+        }
+        if (ctx.mode === "tui") {
+          return inspectSwarm(
+            ctx,
+            () => board,
+            isSwarmActive,
+            (view) => {
+              viewer = view;
+            },
+          );
         }
         ctx.ui.notify(
           formatStatusReport(board?.snapshots() ?? [], board?.recentPosts() ?? [], isSwarmActive()),
