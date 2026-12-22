@@ -1,6 +1,7 @@
 import {
   type AgentActivityOutcome,
   type AgentToolResult,
+  type BashOperations,
   type BashToolDetails,
   type BashToolOptions,
   type CustomMessageEntryDraft,
@@ -73,10 +74,10 @@ function backgroundAllowed(ctx: ExtensionContext): boolean {
 function backgroundRunner(
   toolCallId: string,
   command: string,
+  local: BashOperations,
   options: BashToolOptions,
   ctx: ExtensionToolContext,
 ) {
-  const local = createLocalBashOperations(options);
   return async (signal: AbortSignal, onData: (chunk: Buffer) => void) => {
     // Let Pi resolve the prefix, cwd and session environment, but route output
     // only to our bounded tail instead of the foreground temp-file accumulator.
@@ -204,10 +205,24 @@ export default function background(pi: ExtensionAPI) {
     pi.sendMessage(next, { triggerTurn: true });
   };
 
+  // Reuse one local operations instance per configured shellPath so Pi's Windows
+  // shell lookup cache survives across foreground and background calls.
+  let cachedShellPath: string | undefined;
+  let cachedOperations: BashOperations | undefined;
+  function getLocalOperations(shellPath: string | undefined): BashOperations {
+    if (!cachedOperations || cachedShellPath !== shellPath) {
+      cachedShellPath = shellPath;
+      cachedOperations = createLocalBashOperations(
+        shellPath !== undefined ? { shellPath } : undefined,
+      );
+    }
+    return cachedOperations;
+  }
+
   pi.on("session_start", (_event, ctx) => {
     currentCtx = ctx;
-    // Re-register bash and re-apply active tools once ctx.mode is bound so promptGuidelines and
-    // bash_cancel's prepareLoadout reflect the active session mode.
+    // Re-register bash and restore active tools once ctx.mode is bound so promptGuidelines and
+    // bash_cancel's prepareLoadout reflect the active session mode without re-enabling allowlisted tools.
     const active = pi.getActiveTools();
     pi.registerTool(bashTool);
     pi.setActiveTools(active);
@@ -318,12 +333,16 @@ export default function background(pi: ExtensionAPI) {
       ctx,
     ) {
       const { shellPath, shellCommandPrefix: commandPrefix } = pi.getSettings();
+      const local = getLocalOperations(shellPath);
       const bashOptions: BashToolOptions = {
         ...(shellPath !== undefined ? { shellPath } : {}),
         ...(commandPrefix !== undefined ? { commandPrefix } : {}),
       };
       if (inBackground !== true) {
-        return createBashToolDefinition(ctx.cwd, bashOptions).execute(
+        return createBashToolDefinition(ctx.cwd, {
+          ...bashOptions,
+          operations: local,
+        }).execute(
           toolCallId,
           { command, ...(timeout === undefined ? {} : { timeout }) },
           signal,
@@ -341,7 +360,7 @@ export default function background(pi: ExtensionAPI) {
       const job = session.startJob(
         command,
         timeout,
-        backgroundRunner(toolCallId, command, bashOptions, ctx),
+        backgroundRunner(toolCallId, command, local, bashOptions, ctx),
         (finished, outcome, durationMs) => {
           updateStatus();
           pending.push({
