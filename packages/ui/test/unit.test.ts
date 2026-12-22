@@ -428,11 +428,9 @@ test("accumulateSessionStats and createStatuslineFooter cache stats in O(1) per 
   let sessionName: string | undefined;
   let scans = 0;
   let branchReads = 0;
-  let nameReads = 0;
   const assertStatsReads = (expected: number) => {
     assert.equal(scans, expected);
     assert.equal(branchReads, expected);
-    assert.equal(nameReads, expected);
   };
   let renders = 0;
   let onBranch: (() => void) | undefined;
@@ -468,10 +466,7 @@ test("accumulateSessionStats and createStatuslineFooter cache stats in O(1) per 
           return entries;
         },
         getCwd: () => "/home/dev/repo",
-        getSessionName: () => {
-          nameReads++;
-          return sessionName;
-        },
+        getSessionName: () => sessionName,
       },
     } as unknown as ExtensionContext,
     { requestRender: () => void renders++ } as unknown as TUI,
@@ -496,13 +491,16 @@ test("accumulateSessionStats and createStatuslineFooter cache stats in O(1) per 
   );
   assertStatsReads(1);
 
-  // Repeated renders, visual invalidate(), and cloned Model instances retain CachedStats in O(1).
+  // Repeated renders, visual invalidate(), and cloned Model instances retain CachedStats in O(1),
+  // while session renames and clears read Pi's incremental session-name cache directly.
   model = model ? { ...model } : undefined;
   currentEntries = [...entries, { ...warmEntry, id: "u3", parentId: "u1" }];
   sessionName = "audit";
   footer.invalidate();
-  footer.render(120);
-  footer.render(80);
+  assert.match(footer.render(120)[0] ?? "", /• audit/u);
+  sessionName = "";
+  assert.doesNotMatch(footer.render(80)[0] ?? "", /• audit/u);
+  sessionName = "audit";
   assertStatsReads(1);
 
   // Advancing treeVersion (session_tree), modelKey, leafId, or sessionId each rescan once.
