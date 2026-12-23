@@ -234,7 +234,14 @@ test("prioritizes problems and changes without reordering or counting hidden cal
   assert.deepEqual(lines(secondary, visibleWidth(expected)), [expected]);
 });
 
-test("reserves failing operations across a row before counts and cancelled notices", () => {
+test("reserves failing operations within and across families before counts and notices", () => {
+  const web: Activity[] = [
+    { name: "web_search", status: "error" },
+    { name: "web_fetch", status: "error" },
+    { name: "web_search", status: "ok" },
+  ];
+  const failures = "└ web (search failed · fetch failed)";
+  assert.deepEqual(lines(web, visibleWidth(failures)), [failures]);
   const items: Activity[] = [
     { name: "background", notice: "background", status: "ok" },
     { name: "bash_cancel", status: "error" },

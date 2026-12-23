@@ -113,14 +113,28 @@ function describe(
           ? "accent"
           : "muted";
   if (level === "operation") {
+    const status = problem === "failed" ? "error" : "cancelled";
+    const head = calls[status] ? `${label} ${problem}` : label;
+    const actions: string[] = [];
+    let remaining = width - visibleWidth(`${head} ()`);
+    let single = "";
     for (const [tool, counts] of details) {
-      if (!counts.action || !(problem === "failed" ? counts.error : counts.cancelled)) continue;
-      const focused = management.has(tool)
-        ? `${label} (${counts.action} ${problem})`
-        : `${toolLabel(tool)} ${problem}`;
-      if (visibleWidth(focused) <= width) return theme.fg(color, focused);
+      if (!counts.action || !counts[status]) continue;
+      const action = stripVtSequences(counts.action, { collapseSpaces: true });
+      const note = `${action} ${problem}`;
+      const cells = visibleWidth(note) + (actions.length ? 3 : 0);
+      if (!actions.length && !management.has(tool)) {
+        const short = `${toolLabel(tool)} ${problem}`;
+        if (visibleWidth(short) <= width) single = short;
+      }
+      if (cells > remaining) continue;
+      actions.push(note);
+      remaining -= cells;
     }
-    return "";
+    if (single && (!actions.length || (actions.length === 1 && !calls[status]))) {
+      return theme.fg(color, single);
+    }
+    return actions.length ? theme.fg(color, `${head} (${actions.join(" · ")})`) : "";
   }
   const notes = [];
   for (const [kind, counts] of details) {
