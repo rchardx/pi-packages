@@ -234,6 +234,22 @@ test("prioritizes problems and changes without reordering or counting hidden cal
   assert.deepEqual(lines(secondary, visibleWidth(expected)), [expected]);
 });
 
+test("reserves failing operations across a row before counts and cancelled notices", () => {
+  const items: Activity[] = [
+    { name: "background", notice: "background", status: "ok" },
+    { name: "bash_cancel", status: "error" },
+    { name: "subagent", status: "ok" },
+    { name: "subagent_wait", status: "error" },
+    { name: "subagent", notice: "result", status: "cancelled" },
+  ];
+  const focused = "└ bash_cancel failed · subagent (wait failed)";
+  const expanded = "└ background ×1 (cancel failed) · subagent (wait failed)";
+  for (let width = visibleWidth(focused); width < visibleWidth(expanded); width++) {
+    assert.deepEqual(lines(items, width), [focused]);
+  }
+  assert.deepEqual(lines(items, visibleWidth(expanded)), [expanded]);
+});
+
 test("keeps failures visible before wide labels and notice counts on either row", () => {
   for (const status of ["error", "cancelled"] as const) {
     const issue = status === "error" ? "failed" : "cancelled";

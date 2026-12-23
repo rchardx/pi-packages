@@ -99,7 +99,7 @@ function describe(
   theme: Theme,
   width: number,
   canClip: boolean,
-  compact = false,
+  level: "outcome" | "operation" | "full",
 ): string {
   const { name, calls, details } = group;
   let label = toolLabel(name);
@@ -112,6 +112,16 @@ function describe(
         : isChange(group) && calls.ok
           ? "accent"
           : "muted";
+  if (level === "operation") {
+    for (const [tool, counts] of details) {
+      if (!counts.action || !(problem === "failed" ? counts.error : counts.cancelled)) continue;
+      const focused = management.has(tool)
+        ? `${label} (${counts.action} ${problem})`
+        : `${toolLabel(tool)} ${problem}`;
+      if (visibleWidth(focused) <= width) return theme.fg(color, focused);
+    }
+    return "";
+  }
   const notes = [];
   for (const [kind, counts] of details) {
     if (counts.action) {
@@ -125,20 +135,9 @@ function describe(
   }
   let suffix = callSuffix(calls, theme, notes);
 
-  // Reserve a family outcome first, then keep the affected tool when it fits.
-  if (problem && (compact || visibleWidth(label + suffix) > width)) {
-    suffix = ` ${problem}`;
-    if (!compact && !calls.error && !calls.cancelled) {
-      const [first, second] = [...details].filter(([, c]) => c.error || c.cancelled);
-      if (first?.[1].action && !second) {
-        const [tool, counts] = first;
-        const focused = management.has(tool)
-          ? `${label} (${counts.action} ${problem})`
-          : toolLabel(tool) + suffix;
-        if (visibleWidth(focused) <= width) return theme.fg(color, focused);
-      }
-    }
-  } else if (details.size && visibleWidth(label + suffix) > width) {
+  if (level === "outcome") suffix = ` ${problem}`;
+  else if (problem && visibleWidth(label + suffix) > width) return "";
+  else if (details.size && visibleWidth(label + suffix) > width) {
     const count = total(calls);
     suffix = count ? ` ×${count}` : "";
     if (!count) label += "…";
@@ -160,16 +159,17 @@ function row(groups: Map<string, Group>, theme: Theme, remaining: number): strin
   const ordered = Array.from(groups.values(), standalone);
   const visible = new Map<Group, string>();
   const ranked = ordered.toSorted((a, b) => priority(a) - priority(b));
-  // Reserve the short outcome of each problem before spending space on counts.
+  // Reserve outcomes across the row, then affected operations, then counts.
   const gap = visibleWidth(separator);
-  for (const compact of [true, false]) {
+  for (const level of ["outcome", "operation", "full"] as const) {
     for (const group of ranked) {
-      if (compact && !issue(group)) break;
+      if (level !== "full" && !issue(group)) break;
       const reserved = visible.get(group);
       // A reserved label can grow into the final separator's unused space.
       const budget = remaining + (reserved ? visibleWidth(reserved) + gap : 0);
       if (budget <= 0) continue;
-      const text = describe(group, theme, budget, visible.size === 0, compact);
+      const text = describe(group, theme, budget, visible.size === 0, level);
+      if (!text) continue;
       const cells = visibleWidth(text);
       if (cells > budget) continue;
       visible.set(group, text);
