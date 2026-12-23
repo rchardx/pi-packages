@@ -5,6 +5,7 @@ import { fauxAssistantMessage, fauxThinking, fauxToolCall } from "@earendil-work
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { type Component, Text } from "@earendil-works/pi-tui";
 import { ansiTheme } from "../../../scripts/card-assertions.ts";
+import { codemodeActivity } from "../src/codemode-activity.ts";
 import { Conversation } from "../src/conversation.ts";
 
 function calls(history: SessionManager, ...ids: string[]) {
@@ -47,6 +48,35 @@ test("the summary repaints in call order as parallel results arrive, change or e
   for (const row of rows) row.invalidate();
   assert.deepEqual(render(...rows), [" └ edit · read ×2 (1 failed)"]);
   assert.equal(scan.mock.callCount(), 1);
+});
+
+test("the summary groups direct and nested web calls as Codemode reports them", () => {
+  const history = SessionManager.inMemory();
+  history.appendMessage(
+    fauxAssistantMessage(
+      [
+        fauxToolCall("web_search", {}, { id: "direct" }),
+        fauxToolCall("codemode", {}, { id: "script" }),
+      ],
+      { stopReason: "toolUse" },
+    ),
+  );
+  const view = new Conversation(history);
+  const direct = view.tool("direct");
+  const script = view.tool("script");
+  assert.ok(direct && script);
+  const rows = [direct.view(ansiTheme, 0), script.view(ansiTheme, 0)];
+  direct.update([{ name: "web_search", status: "ok" }]);
+  assert.deepEqual(render(...rows), ["└ web_search"]);
+
+  const search = { id: "script/0", name: "web_search", args: "{}", status: "ok" };
+  const fetch = { id: "script/1", name: "web_fetch", args: "{}", status: "ok" };
+  script.update(codemodeActivity({ calls: [search] }, "running"));
+  assert.deepEqual(render(...rows), ["└ web_search ×2"]);
+  script.update(codemodeActivity({ calls: [search, fetch] }, "ok"));
+  assert.deepEqual(render(...rows), ["└ web (search ×2 · fetch)"]);
+  direct.update(undefined);
+  assert.deepEqual(render(...rows), ["└ web (search · fetch)"]);
 });
 
 test("branch changes discard abandoned slots and compaction separates retained activity", () => {

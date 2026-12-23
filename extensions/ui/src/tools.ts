@@ -136,9 +136,14 @@ function isBackgroundStartDetails(details: unknown): details is { jobId: string 
   );
 }
 
-export function formatMcpLabel(toolName: string): string {
+export function mcpParts(toolName: string) {
   const match = /^mcp__(.+?)__(.+)$/u.exec(toolName);
-  return match ? `${match[1]}/${match[2]}` : toolName;
+  return match?.[1] && match[2] ? { server: match[1], method: match[2] } : undefined;
+}
+
+export function formatMcpLabel(toolName: string): string {
+  const parts = mcpParts(toolName);
+  return parts ? `${parts.server}/${parts.method}` : toolName;
 }
 
 function formatGenericArgs(args: unknown, expanded: boolean): string {

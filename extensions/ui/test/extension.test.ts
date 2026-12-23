@@ -293,7 +293,7 @@ for (const tuiMode of ["regular", "fullscreen"] as const) {
     const folded = () => {
       const basic = "├ edit · web_search failed";
       const updates =
-        "└ background ×2 (1 failed) · subagent (1 result · 1 message) · swarm (2 posts) · subagent_list";
+        "└ background ×2 (1 failed) · subagent (1 result · 1 message · list) · swarm (2 posts)";
       // Fullscreen positions rows with cursor moves rather than newlines.
       if (tuiMode === "fullscreen") {
         assert.ok(output().includes(basic) && output().includes(updates), output());

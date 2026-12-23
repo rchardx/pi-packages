@@ -14,18 +14,13 @@ import { type Component, Container, Spacer } from "@earendil-works/pi-tui";
 import type { UpdatePosition } from "../../../shared/agents/session.ts";
 import { padComponent } from "../../../shared/ui/compact.ts";
 import { notificationRenderers } from "../../../shared/ui/notification.ts";
-import { type Activity, activityLines, secondaryTools } from "./activity.ts";
+import { type Activity, activityLines, participates } from "./activity.ts";
 import { codemodeActivity } from "./codemode-activity.ts";
-import { isCompactTool, resolveCompactToolRenderer } from "./tools.ts";
+import { resolveCompactToolRenderer } from "./tools.ts";
 
 const startingRow = Symbol("notification row");
 const empty = new Container();
 const hidden: string[] = [];
-const suiteTools = new Set(["ask", "web_fetch", "web_search", ...secondaryTools]);
-
-function participates(name: string) {
-  return isCompactTool(name) || suiteTools.has(name);
-}
 
 type Message = Parameters<MessageRenderer>[0];
 

@@ -164,9 +164,10 @@ See the [Exa Search](https://docs.exa.ai/reference/search),
 
 ## Transcript in Pi
 
-In the TUI transcript, Conversation groups `web_search` and `web_fetch` calls
-with nearby activity and marks failures. Press `Ctrl+O` (`app.tools.expand`)
-to inspect the full diagnostic or bounded preview. This includes source
+In the TUI transcript, a single operation keeps its name, e.g. `web_search ×2`.
+When both tools appear together, the summary groups them by operation, e.g.
+`web (search ×2 · fetch failed)`. Press `Ctrl+O` (`app.tools.expand`) to
+inspect the full diagnostic or bounded preview. This includes source
 links, the normalized requested URL, wrapped titles, compact
 dates, filters, objectives and labeled sections (`Summary`, `Highlights`,
 `Excerpts`, `Page content`). Truncated results show the recovery path for
