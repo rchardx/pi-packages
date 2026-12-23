@@ -2,17 +2,19 @@ import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { AutocompleteItem } from "@earendil-works/pi-tui";
 import {
-  CHILD_ENV,
-  formatDuration,
-  installRootDelivery,
+  createRootDelivery,
   isPersistentHostMode,
-  isToolReachable,
+  rolePromptOwner,
+  SWARM_TOOL_NAME,
+} from "../../shared/agents/session.ts";
+import { formatDuration, singleLine } from "../../shared/agents/text.ts";
+import {
+  CHILD_ENV,
   SUBAGENT_TOOL_NAMES,
   type SubagentChildBridge,
-  singleLine,
   subagentChildBridge,
   subagentHostBridge,
-} from "../subagents/src/protocol.ts";
+} from "../subagents/src/bridge.ts";
 import {
   formatRosterSection,
   formatStatusReport,
@@ -25,7 +27,6 @@ import {
   normalizeTargetName,
   SWARM_NOTIFICATION_TYPE,
   SWARM_POST_TOOL_NAME,
-  SWARM_TOOL_NAME,
   SWARM_WORKER_ENV,
   type SwarmOutput,
   SwarmParameters,
@@ -95,7 +96,7 @@ function registerWorkerMode(pi: ExtensionAPI, rawWorkerName: string): void {
   let boundBridge: SubagentChildBridge | undefined;
 
   const ensureChildBridge = (): SubagentChildBridge => {
-    boundBridge ??= subagentChildBridge.acquire(pi);
+    boundBridge ??= subagentChildBridge.acquire(pi.events);
     return boundBridge;
   };
 
@@ -149,8 +150,8 @@ export default function swarm(pi: ExtensionAPI) {
   let persistentModeAvailable = false;
   let sessionClosed = false;
 
-  const delivery = installRootDelivery(pi, {
-    getContext: () => currentCtx,
+  const delivery = createRootDelivery(pi, {
+    isIdle: () => currentCtx?.isIdle(),
     takeWakeUpdate: () => board?.takePendingCoordinatorUpdate(),
     takeRunStartUpdate: () => board?.takePendingCoordinatorUpdate({ requireQuiescence: false }),
     drainBoundaryUpdates: () => {
@@ -158,6 +159,9 @@ export default function swarm(pi: ExtensionAPI) {
       return update ? [update] : [];
     },
   });
+  pi.on("turn_end", delivery.atBoundary);
+  pi.on("agent_before_settle", delivery.atBoundary);
+  pi.on("agent_settled", delivery.onSettled);
 
   function isSwarmActive(): boolean {
     return persistentModeAvailable && !closing && pi.getActiveTools().includes(SWARM_TOOL_NAME);
@@ -224,8 +228,8 @@ export default function swarm(pi: ExtensionAPI) {
 
   pi.on("before_agent_start", async (event, ctx) => {
     updateStatus(ctx);
-    if (isSwarmActive() && isToolReachable(SWARM_TOOL_NAME, event.systemPromptOptions)) {
-      const rolesPrompt = await subagentHostBridge.tryAcquire(pi)?.getRolesPrompt();
+    if (isSwarmActive() && rolePromptOwner(event.systemPromptOptions) === SWARM_TOOL_NAME) {
+      const rolesPrompt = await subagentHostBridge.tryAcquire(pi.events)?.getRolesPrompt();
       event.systemPromptOptions.sections.swarm_roster = formatRosterSection(
         board?.snapshots() ?? [],
         rolesPrompt,
@@ -341,7 +345,7 @@ export default function swarm(pi: ExtensionAPI) {
         return;
       }
 
-      subagentHostBridge.acquire(pi);
+      subagentHostBridge.acquire(pi.events);
       if (!activateSwarmTool()) {
         ctx.ui.notify("The swarm tool is unavailable in this session.", "error");
         return;
@@ -390,15 +394,14 @@ export default function swarm(pi: ExtensionAPI) {
               "Parameter 'brief' is required for action 'add' (pass 'brief' instead of 'message').",
             );
           }
-          const hostBridge = subagentHostBridge.acquire(pi);
+          const host = subagentHostBridge.acquire(pi.events);
           const { name, role, postId, body } = await activeBoard.add(
-            hostBridge,
+            (request, startupSignal) => host.spawn(request, ctx, startupSignal),
             {
               name: params.name,
               ...(params.role !== undefined ? { role: params.role } : {}),
               brief: params.brief,
             },
-            ctx,
             signal,
           );
           const output: SwarmOutput = {

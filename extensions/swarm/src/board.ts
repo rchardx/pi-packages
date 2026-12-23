@@ -1,13 +1,12 @@
-import type { ExtensionToolContext } from "@earendil-works/pi-coding-agent";
+import { boundedUtf8, record } from "../../../shared/agents/payload.ts";
+import { SWARM_TOOL_NAME } from "../../../shared/agents/session.ts";
+import { singleLine } from "../../../shared/agents/text.ts";
 import {
-  boundedUtf8,
   MAX_MESSAGE_BYTES,
   type ManagedChildHandle,
+  type ManagedSpawnRequest,
   type Result,
-  record,
-  type SubagentHostBridge,
-  singleLine,
-} from "../../subagents/src/protocol.ts";
+} from "../../subagents/src/bridge.ts";
 import {
   type BoardPost,
   type BoardUpdateDetails,
@@ -21,7 +20,6 @@ import {
   RESERVED_WORKER_NAMES,
   SWARM_NOTIFICATION_TYPE,
   SWARM_POST_TOOL_NAME,
-  SWARM_TOOL_NAME,
   SWARM_WORKER_ENV,
   type SwarmPostOutput,
   validateWorkerName,
@@ -180,9 +178,8 @@ export class SwarmBoard {
   }
 
   async add(
-    hostBridge: SubagentHostBridge,
+    spawn: (request: ManagedSpawnRequest, signal: AbortSignal) => Promise<ManagedChildHandle>,
     params: { name: string | undefined; role?: string; brief: string | undefined },
-    ctx: ExtensionToolContext,
     signal?: AbortSignal,
   ): Promise<{ name: string; role?: string; postId: number; body: string }> {
     if (this.closed) throw new Error("The owning session has ended.");
@@ -240,7 +237,7 @@ export class SwarmBoard {
     this.options.onUpdate();
 
     try {
-      const handle = await hostBridge.spawn(
+      const handle = await spawn(
         {
           task: initialTask,
           ...(roleHint ? { role: roleHint } : {}),
@@ -254,7 +251,6 @@ export class SwarmBoard {
           onExit: (result) => this.handleWorkerExit(worker, result),
           onExtensionCall: (payload) => this.handleWorkerCall(worker, payload),
         },
-        ctx,
         combinedSignal,
       );
       // Retirement waits for startupDone and owns cancellation, even across spawn handoff.

@@ -4,8 +4,9 @@ import {
   type Theme,
 } from "@earendil-works/pi-coding-agent";
 import { Container, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
+import { formatDuration } from "../../../shared/agents/text.ts";
 import { compactMessage, compactTool } from "../../../shared/ui/compact.ts";
-import { formatDuration, sanitizeDisplayText } from "../../subagents/src/protocol.ts";
+import { sanitizeToolText } from "../../../shared/ui/inline.ts";
 import type { SwarmBoard } from "./board.ts";
 import {
   type BoardPost,
@@ -34,15 +35,15 @@ function count(n: number, unit: string): string {
 }
 
 function addresses(names: string[]): string {
-  return names.map((name) => `@${normalizeTargetName(sanitizeDisplayText(name))}`).join(", ");
+  return names.map((name) => `@${normalizeTargetName(sanitizeToolText(name))}`).join(", ");
 }
 
 export function postHeading(post: BoardPost): string {
-  return sanitizeDisplayText(`#${post.id} [${post.from} → ${addresses(post.to)}]`);
+  return sanitizeToolText(`#${post.id} [${post.from} → ${addresses(post.to)}]`);
 }
 
 export function postMarkdown(post: BoardPost) {
-  return new Markdown(sanitizeDisplayText(post.message), 0, 0, getMarkdownTheme());
+  return new Markdown(sanitizeToolText(post.message), 0, 0, getMarkdownTheme());
 }
 
 function boardBody(
@@ -54,7 +55,7 @@ function boardBody(
   for (const worker of workers) {
     const parts = [`@${worker.name}`, worker.role, worker.state];
     if ("elapsedMs" in worker) parts.push(formatDuration(worker.elapsedMs), worker.briefSummary);
-    const line = sanitizeDisplayText(parts.filter(Boolean).join(" · "));
+    const line = sanitizeToolText(parts.filter(Boolean).join(" · "));
     body.addChild(new Text(theme.fg("muted", line), 0, 0));
   }
   for (const [index, post] of posts.entries()) {
@@ -82,11 +83,11 @@ function describeCall(args: CallArgs, theme: Theme) {
   const role = action === "add" && typeof args?.role === "string" ? args.role : "";
   const body = action === "add" ? args?.brief : action === "post" ? args?.message : undefined;
   return {
-    label: typeof action === "string" && action ? `swarm ${sanitizeDisplayText(action)}` : "swarm",
+    label: typeof action === "string" && action ? `swarm ${sanitizeToolText(action)}` : "swarm",
     target:
       (targets.length ? theme.fg("accent", addresses(targets)) : "") +
-      (role ? theme.fg("dim", ` (${sanitizeDisplayText(role)})`) : ""),
-    preview: typeof body === "string" && body ? theme.fg("muted", sanitizeDisplayText(body)) : "",
+      (role ? theme.fg("dim", ` (${sanitizeToolText(role)})`) : ""),
+    preview: typeof body === "string" && body ? theme.fg("muted", sanitizeToolText(body)) : "",
   };
 }
 
@@ -102,7 +103,7 @@ export const swarmRenderer = compactTool<CallArgs, SwarmOutput | undefined>({
   result({ details, content }, { args, expanded, isError, isPartial }, theme) {
     if (isError || isPartial || !details?.action) {
       const text = content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n");
-      const diagnostic = sanitizeDisplayText(text).trim();
+      const diagnostic = sanitizeToolText(text).trim();
       return {
         summary: isError
           ? theme.fg("error", diagnostic || "Failed")
@@ -115,7 +116,7 @@ export const swarmRenderer = compactTool<CallArgs, SwarmOutput | undefined>({
       if (!workers.length && !latest) return { summary: "No swarm workers active" };
       const summary = `${count(workers.length, "worker")} · ${count(posts.length, "recent post")}`;
       if (expanded) return { summary, body: boardBody(workers, posts, theme) };
-      const preview = latest ? sanitizeDisplayText(` · ${latest.from}: ${latest.message}`) : "";
+      const preview = latest ? sanitizeToolText(` · ${latest.from}: ${latest.message}`) : "";
       return { summary: summary + preview };
     }
     if (details.action === "kill") {
@@ -125,14 +126,12 @@ export const swarmRenderer = compactTool<CallArgs, SwarmOutput | undefined>({
           : "No active workers to kill",
       };
     }
-    const id = details.postId === undefined ? "" : sanitizeDisplayText(` #${details.postId}`);
+    const id = details.postId === undefined ? "" : sanitizeToolText(` #${details.postId}`);
     let summary: string;
     if (details.action === "add") {
       const name = details.name && !args?.name ? ` ${addresses([details.name])}` : "";
       const role =
-        details.role && details.role !== args?.role
-          ? ` (${sanitizeDisplayText(details.role)})`
-          : "";
+        details.role && details.role !== args?.role ? ` (${sanitizeToolText(details.role)})` : "";
       summary = `Started${name}${role}${id}`;
     } else {
       const broadcast = args?.to?.some((name) => normalizeTargetName(name) === "all");
@@ -143,7 +142,7 @@ export const swarmRenderer = compactTool<CallArgs, SwarmOutput | undefined>({
       summary = `Posted${id}${recipients}`;
     }
     return expanded && details.body
-      ? { summary, body: new Markdown(sanitizeDisplayText(details.body), 0, 0, getMarkdownTheme()) }
+      ? { summary, body: new Markdown(sanitizeToolText(details.body), 0, 0, getMarkdownTheme()) }
       : { summary };
   },
 });
@@ -161,9 +160,7 @@ export const renderBoardNotification: MessageRenderer<BoardUpdateDetails> = (
       label: "swarm board",
       status: posts.some((post) => post.kind === "notice") ? "warning" : "message",
       target: count(posts.length, "post"),
-      summary: options.expanded
-        ? ""
-        : `${postHeading(latest)} ${sanitizeDisplayText(latest.message)}`,
+      summary: options.expanded ? "" : `${postHeading(latest)} ${sanitizeToolText(latest.message)}`,
       ...(options.expanded ? { body: boardBody(workers, posts, theme) } : {}),
     },
     options,

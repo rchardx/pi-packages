@@ -1,15 +1,22 @@
 import { Type } from "typebox";
-import {
-  DEFAULT_WAIT_SECONDS,
-  formatDuration,
-  MAX_INBOX_MESSAGES,
-  MAX_MESSAGE_BYTES,
-  MAX_WAIT_SECONDS,
-  type RunningAgent,
-  STATUSES,
-  validateWaitTimeout,
-  WAIT_COALESCE_MS,
-} from "./protocol.ts";
+import { formatDuration } from "../../../shared/agents/text.ts";
+import { MAX_MESSAGE_BYTES, STATUSES } from "./bridge.ts";
+import type { RunningAgent } from "./tasks.ts";
+
+export const MAX_INBOX_MESSAGES = 32;
+const DEFAULT_WAIT_SECONDS = 120;
+export const MAX_WAIT_SECONDS = 300;
+/** The root session may wait as long as Pi keeps its prompt cache warm during a run. */
+export const MAX_ROOT_WAIT_SECONDS = 3600;
+export const WAIT_COALESCE_MS = 25;
+
+function validateWaitTimeout(timeoutSeconds: number | undefined, maxSeconds: number): number {
+  const seconds = timeoutSeconds ?? DEFAULT_WAIT_SECONDS;
+  if (!Number.isFinite(seconds) || seconds <= 0 || seconds > maxSeconds) {
+    throw new Error(`timeoutSeconds must be greater than 0 and at most ${maxSeconds}.`);
+  }
+  return seconds;
+}
 
 export const SubagentLaunchOutputSchema = Type.Object(
   {

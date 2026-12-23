@@ -28,6 +28,11 @@ The root [`package.json`](../package.json) owns one version and one Pi manifest:
   `test/`. The Subagents extension uses each selected tool's `sourceInfo.path`
   to reload its extension in child processes. Swarm passes its own entrypoint
   to workers, which register `swarm_post`, not the coordinator's `swarm` tool.
+- Swarm uses only the [Subagents bridge](../extensions/subagents/src/bridge.ts)
+  to start, message, and stop managed children. Subagents owns roles, limits,
+  process cleanup, and IPC. Swarm owns the board, routing, and worker wakeups.
+  Both use [session helpers](../shared/agents/session.ts) to select one role
+  prompt and each binds its own delivery hooks to its own queue.
 - `pi.skills` points to `./skills`. Each workflow lives in `skills/<name>/SKILL.md`.
 - Extensions import rendering and panel helpers from `shared/ui/`, not from
   the UI extension. Shared modules do not import extensions or register session
@@ -44,8 +49,8 @@ and [discovery tests](../scripts/packages.test.ts) as applicable.
 Inspect the root package with `npm pack --dry-run`. Keep `files` and the
 [pack check](../scripts/nightly-pack.ts) aligned: ship only the root manifest,
 README and [license](../LICENSE), extension entrypoints and runtime TypeScript
-(including `extensions/subagents/src/child.ts` and `shared/ui/*.ts`), skill
-files, and their guides.
+(including `extensions/subagents/src/child.ts`, `shared/agents/*.ts`, and
+`shared/ui/*.ts`), skill files, and their guides.
 Exclude tests, development scripts, local configuration, credentials, and
 generated artifacts. Preserve third-party notices separately.
 

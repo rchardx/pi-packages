@@ -1,17 +1,13 @@
 import { getMarkdownTheme, type MessageRenderer } from "@earendil-works/pi-coding-agent";
 import { Markdown } from "@earendil-works/pi-tui";
+import { boundedUtf8 } from "../../../shared/agents/payload.ts";
+import { singleLine } from "../../../shared/agents/text.ts";
 import { compactMessage } from "../../../shared/ui/compact.ts";
-import {
-  boundedUtf8,
-  MAIN_AGENT_ID,
-  type MessageEnvelope,
-  type Result,
-  type Status,
-  sanitizeDisplayText,
-  singleLine,
-} from "./protocol.ts";
+import { sanitizeToolText } from "../../../shared/ui/inline.ts";
+import type { Result, Status } from "./bridge.ts";
+import { MAIN_AGENT_ID, type MessageEnvelope } from "./protocol.ts";
 
-export { MESSAGE_TYPE } from "./protocol.ts";
+export const MESSAGE_TYPE = "subagent:message";
 export const NOTIFICATION_TYPE = "subagent:result";
 
 export interface ResultDetails extends Result {
@@ -62,7 +58,7 @@ export function formatMessage(envelope: MessageEnvelope): string {
 }
 
 function markdown(value: string) {
-  const text = sanitizeDisplayText(value).trim();
+  const text = sanitizeToolText(value).trim();
   return text ? { body: new Markdown(text, 0, 0, getMarkdownTheme()) } : {};
 }
 
@@ -70,21 +66,21 @@ export const renderNotification: MessageRenderer<ResultDetails> = ({ details }, 
   if (!details) return undefined;
   const { expanded } = options;
   const { status, durationMs, requests, tokens } = details;
-  const id = sanitizeDisplayText(details.id);
-  const role = details.role ? ` (${sanitizeDisplayText(details.role)})` : "";
-  const task = sanitizeDisplayText(details.task);
+  const id = sanitizeToolText(details.id);
+  const role = details.role ? ` (${sanitizeToolText(details.role)})` : "";
+  const task = sanitizeToolText(details.task);
   const usage = `${requests} request${requests === 1 ? "" : "s"} · ${tokens} tokens`;
   return compactMessage(
     {
       label: "subagent",
       target: theme.fg("accent", (expanded ? id : id.slice(0, 8)) + role),
       status: status === "completed" ? "success" : status === "cancelled" ? "cancelled" : "error",
-      summary: sanitizeDisplayText(statusPhrase(status)),
+      summary: sanitizeToolText(statusPhrase(status)),
       summaryDetail: task ? theme.fg("muted", ` · ${task}`) : "",
       durationMs,
       ...(expanded
         ? {
-            meta: theme.fg("dim", sanitizeDisplayText(usage)),
+            meta: theme.fg("dim", sanitizeToolText(usage)),
             ...markdown(details.report),
           }
         : {}),
@@ -100,7 +96,7 @@ export const renderMessageNotification: MessageRenderer<MessageEnvelope> = (
   theme,
 ) => {
   if (!details) return undefined;
-  const from = sanitizeDisplayText(details.from);
+  const from = sanitizeToolText(details.from);
   const main = from === MAIN_AGENT_ID;
   const sender = main ? "" : from.slice(0, 8);
   return compactMessage(
@@ -112,7 +108,7 @@ export const renderMessageNotification: MessageRenderer<MessageEnvelope> = (
         ? {
             target: theme.fg(
               "accent",
-              `${main ? "" : `${from} `}→ ${sanitizeDisplayText(details.to)}`,
+              `${main ? "" : `${from} `}→ ${sanitizeToolText(details.to)}`,
             ),
             ...markdown(details.message),
           }

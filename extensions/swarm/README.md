@@ -158,8 +158,13 @@ Inside each worker session (`PI_SWARM_WORKER=<name>`):
 
 ## Child environment, roles, and usage attribution
 
-The Subagents extension launches workers through its `keepAlive` host bridge
-(`pi.events`). Workers inherit the coordinator's working directory, active
+Swarm acquires the [Subagents host bridge](../subagents/src/bridge.ts) through
+`pi.events`. The host launches a persistent child and returns a handle for
+message delivery and cancellation. Only managed children provide the child
+bridge that `swarm_post` uses to call the coordinator. Ordinary subagents
+use parent messaging instead.
+
+Workers inherit the coordinator's working directory, active
 model/thinking defaults, project trust decision, CLI restrictions
 (`--no-extensions`, `--no-mcp`, `--offline`, `--no-skills`,
 `--no-context-files`, `--exclude-tools`, `--system-prompt`, and

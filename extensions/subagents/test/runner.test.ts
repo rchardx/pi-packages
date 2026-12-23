@@ -3,14 +3,9 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import {
-  isModelUsage,
-  type Launch,
-  type ModelUsage,
-  type Result,
-  type Usage,
-} from "../src/protocol.ts";
-import { startChild } from "../src/runner.ts";
+import type { Result } from "../src/bridge.ts";
+import { isModelUsage, type ModelUsage, type Usage } from "../src/protocol.ts";
+import { type Launch, startChild } from "../src/runner.ts";
 
 const launch: Launch = {
   cwd: process.cwd(),
@@ -279,7 +274,7 @@ test("startChild handles IPC delivery acks, validated model usage streaming, and
          process.on('message', msg => {
            if (msg.type === 'run') {
              process.send({type:'usage', usage:${JSON.stringify(validUsage)}});
-             process.send({type:'progress', progress:{requests:1, tokens:10, activity:{total:1,running:0,entries:[{summary:'swarm_post',state:'ok'}]}}});
+             process.send({type:'progress', progress:{requests:1, tokens:10, activity:{total:1,running:0,entries:[{summary:'worker_post',state:'ok'}]}}});
              process.send({type:'idle', result:${JSON.stringify(success)}});
            } else if (msg.type === 'deliver') {
              if (msg.envelope.message === 'full') {

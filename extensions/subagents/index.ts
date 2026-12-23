@@ -7,17 +7,37 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import type { AutocompleteItem } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
+import { boundedUtf8 } from "../../shared/agents/payload.ts";
+import {
+  createRootDelivery,
+  isPersistentHostMode,
+  rolePromptOwner,
+} from "../../shared/agents/session.ts";
+import { formatDuration, singleLine } from "../../shared/agents/text.ts";
+import { sanitizeToolText } from "../../shared/ui/inline.ts";
+import {
+  CHILD_ENV,
+  COMMUNICATION_TOOLS,
+  type DeliveryAck,
+  MANAGEMENT_TOOLS,
+  MAX_TASK_BYTES,
+  type ManagedSpawnRequest,
+  SUBAGENT_TOOL_NAMES,
+  subagentHostBridge,
+} from "./src/bridge.ts";
 import { MCP_RESOURCE_TOOLS, parentOptions } from "./src/cli.ts";
 import {
   formatRolesPrompt,
   isToolModifier,
   loadConfig,
   type RoleConfig,
+  type RoleThinkingLevel,
   resolveRole,
 } from "./src/config.ts";
 import {
   formatAgentList,
   formatWaitOutcome,
+  MAX_ROOT_WAIT_SECONDS,
   messageParameter,
   SubagentCancelOutputSchema,
   SubagentLaunchOutputSchema,
@@ -36,37 +56,16 @@ import {
   renderMessageNotification,
   renderNotification,
 } from "./src/notify.ts";
-import {
-  boundedUtf8,
-  CHILD_ENV,
-  COMMUNICATION_TOOLS,
-  type DeliveryAck,
-  formatDuration,
-  installRootDelivery,
-  isPersistentHostMode,
-  isToolReachable,
-  type Launch,
-  MANAGEMENT_TOOLS,
-  MAX_ROOT_WAIT_SECONDS,
-  MAX_TASK_BYTES,
-  type ManagedChildHandle,
-  type ManagedSpawnRequest,
-  type MessageEnvelope,
-  type ModelUsage,
-  SUBAGENT_TOOL_NAMES,
-  sanitizeDisplayText,
-  singleLine,
-  subagentHostBridge,
-  type ThinkingLevel,
-} from "./src/protocol.ts";
+import type { MessageEnvelope, ModelUsage } from "./src/protocol.ts";
 import {
   cancelRenderer,
   listRenderer,
   sendRenderer,
   subagentRenderer,
-  waitRenderer,
   type WaitDetails,
+  waitRenderer,
 } from "./src/render.ts";
+import type { Launch } from "./src/runner.ts";
 import { type Task, Tasks } from "./src/tasks.ts";
 
 export interface ResolvedRole {
@@ -140,7 +139,7 @@ export function environment(
   let provider: string;
   let model: string;
   let modelConfig: { api: string; baseUrl: string };
-  let thinking: ThinkingLevel | undefined;
+  let thinking: RoleThinkingLevel | undefined;
   if (role?.config.provider && role.config.model) {
     provider = role.config.provider;
     model = role.config.model;
@@ -261,8 +260,6 @@ export function environment(
   };
 }
 
-const ROOT_TOOL_NAMES = new Set<string>(SUBAGENT_TOOL_NAMES);
-
 function assertPersistentHostMode(ctx: ExtensionContext): void {
   if (!isPersistentHostMode(ctx.mode)) {
     throw new Error(
@@ -330,20 +327,18 @@ export default function subagents(pi: ExtensionAPI) {
     return config ? formatRolesPrompt(config.roles) : undefined;
   }
 
-  const delivery = installRootDelivery(pi, {
-    getContext: () => currentCtx,
+  const delivery = createRootDelivery(pi, {
+    isIdle: () => currentCtx?.isIdle(),
     takeWakeUpdate: () => mailbox.take(),
     drainBoundaryUpdates: () => mailbox.drain(),
   });
+  pi.on("turn_end", delivery.atBoundary);
+  pi.on("agent_before_settle", delivery.atBoundary);
+  pi.on("agent_settled", delivery.onSettled);
 
   pi.on("before_agent_start", async (event) => {
-    // While swarm is reachable it owns delegation, and its <swarm_roster> lists roles for `swarm add`.
     const opts = event.systemPromptOptions;
-    if (
-      persistentModeAvailable &&
-      isToolReachable("subagent", opts, true) &&
-      !isToolReachable("swarm", opts)
-    ) {
+    if (persistentModeAvailable && rolePromptOwner(opts) === "subagent") {
       const rolesSection = await getRolesPrompt();
       if (rolesSection) opts.sections.subagent_roles = rolesSection;
     }
@@ -436,13 +431,9 @@ export default function subagents(pi: ExtensionAPI) {
     return { launch, taskTable, maxConcurrent: config.maxConcurrent };
   }
 
-  const hostBridge = {
+  subagentHostBridge.register(pi.events, {
     getRolesPrompt,
-    async spawn(
-      req: ManagedSpawnRequest,
-      ctx: ExtensionToolContext,
-      signal?: AbortSignal,
-    ): Promise<ManagedChildHandle> {
+    async spawn(req, ctx, signal) {
       const { launch, taskTable, maxConcurrent } = await prepareLaunch(
         ctx,
         req.task,
@@ -456,9 +447,7 @@ export default function subagents(pi: ExtensionAPI) {
         ...(signal ? { signal } : {}),
       });
     },
-  };
-
-  subagentHostBridge.register(pi, hostBridge);
+  });
 
   pi.on("session_start", (_event, ctx) => {
     currentCtx = ctx;
@@ -466,7 +455,7 @@ export default function subagents(pi: ExtensionAPI) {
     // createAgentSession evaluates prepareLoadout before bindExtensions sets ctx.mode;
     // re-apply active tools so session.systemPrompt and before_agent_start reflect the bound mode.
     const active = pi.getActiveTools();
-    if (active.some((name) => ROOT_TOOL_NAMES.has(name))) {
+    if (active.some((name) => SUBAGENT_TOOL_NAMES.includes(name))) {
       pi.setActiveTools(active);
     }
     updateStatus(ctx);
@@ -501,7 +490,7 @@ export default function subagents(pi: ExtensionAPI) {
           const role = child.role ? `  ${child.role}` : "";
           const elapsed = formatDuration(now - child.startedAt);
           const header = `${child.id}${role}  running  ${elapsed}`;
-          const body = sanitizeDisplayText(boundedUtf8(child.task.trim(), 512))
+          const body = sanitizeToolText(boundedUtf8(child.task.trim(), 512))
             .split("\n")
             .map((line) => `  ${line}`)
             .join("\n");

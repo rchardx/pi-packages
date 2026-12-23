@@ -27,9 +27,16 @@ import {
 import { TUI_KEYBINDINGS, KeybindingsManager as TuiBindings } from "@earendil-works/pi-tui";
 import { Check } from "typebox/value";
 import { mockInspector } from "../../../scripts/card-assertions.ts";
+import { record } from "../../../shared/agents/payload.ts";
 import { environment } from "../index.ts";
-import { type Launch, record, SUBAGENT_TOOL_NAMES, subagentHostBridge } from "../src/protocol.ts";
-import { startChild } from "../src/runner.ts";
+import {
+  CHILD_ENV,
+  type Result,
+  SUBAGENT_TOOL_NAMES,
+  subagentChildBridge,
+  subagentHostBridge,
+} from "../src/bridge.ts";
+import { type Launch, startChild } from "../src/runner.ts";
 
 const subagentsPath = fileURLToPath(new URL("../index.ts", import.meta.url));
 const childTest = { timeout: 30_000 };
@@ -78,13 +85,12 @@ async function setupServer(
 ) {
   const dir = await mkdtemp(join(tmpdir(), "pi-subagents-int-"));
   const argv = process.argv;
-  const keys = ["PI_OFFLINE", "PI_CODING_AGENT_DIR", "PI_SUBAGENTS_CHILD", "PI_SWARM_WORKER"];
+  const keys = ["PI_OFFLINE", "PI_CODING_AGENT_DIR", CHILD_ENV];
   const env = new Map(keys.map((key) => [key, process.env[key]]));
   process.argv = [process.execPath, "pi"];
   process.env.PI_OFFLINE = "1";
   process.env.PI_CODING_AGENT_DIR = dir;
-  delete process.env.PI_SUBAGENTS_CHILD;
-  delete process.env.PI_SWARM_WORKER;
+  delete process.env[CHILD_ENV];
   t.after(async () => {
     process.argv = argv;
     for (const [key, value] of env) {
@@ -384,12 +390,12 @@ test("a pending MCP server alone cannot enable MCP without a selected or indirec
 });
 
 test(
-  "managed tools survive role omissions, respect -xt, and report only the current swarm cycle",
+  "the host bridge honors CLI restrictions and gives a managed child fresh limits on wake",
   childTest,
   async (t) => {
     const { dir, requests } = await setupServer(t, ({ toolCount, text }) =>
       toolCount === 0 || text.includes("POST_AGAIN")
-        ? { name: "swarm_post", arguments: {} }
+        ? { name: "worker_post", arguments: {} }
         : "Posted.",
     );
     const gate = join(dir, "gate.ts");
@@ -402,7 +408,7 @@ test(
       event.systemPromptOptions.sections.gate_section = "LATE_SECTION_MARKER";
     });
     pi.registerTool({
-      name: "swarm_post", label: "Post", description: "Managed tool",
+      name: "worker_post", label: "Post", description: "Managed tool",
       parameters: { type: "object", properties: {} },
       execute: async () => ({ content: [{ type: "text", text: "POSTED_OK" }], details: {} }),
     });
@@ -411,33 +417,41 @@ test(
     const { api, ctx } = await createHostSession(t, dir);
     api.setActiveTools(["read", "subagent", "subagent_send", "subagent_wait"]);
     process.argv.push("--tools", "read,subagent", "--append-system-prompt", append, "-e", gate);
-    const launch = () =>
-      environment(
-        api,
-        ctx,
-        "Post.",
-        { name: "quiet-worker", config: { tools: ["-read", "-swarm_post"] } },
-        {
-          managed: true,
-          includeTools: ["swarm_post"],
-          omitTools: ["swarm"],
-          extraExtensions: [subagentsPath],
-        },
-      );
+    const role = {
+      name: "quiet-worker",
+      config: { tools: ["-read", "-worker_post"], maxRequests: 2 },
+    };
+    await writeFile(
+      join(dir, "subagents.json"),
+      JSON.stringify({ roles: { [role.name]: role.config } }),
+    );
+    const request = {
+      task: "Post.",
+      role: role.name,
+      includeTools: ["worker_post"],
+      omitTools: ["coordinator"],
+      extraExtensions: [subagentsPath],
+    };
+    const launch = () => environment(api, ctx, request.task, role, { ...request, managed: true });
     const allowed = launch();
-    assert.deepEqual(allowed.activeTools, ["swarm_post"]);
-    assert.deepEqual(allowed.requiredTools, ["swarm_post"]);
-    assert.deepEqual(allowed.allowedTools, ["read", "subagent", "swarm_post"]);
-    assert.ok(!exclusions(allowed).includes("swarm_post"));
+    assert.deepEqual(allowed.activeTools, ["worker_post"]);
+    assert.deepEqual(allowed.requiredTools, ["worker_post"]);
+    assert.deepEqual(allowed.allowedTools, ["read", "subagent", "worker_post"]);
+    assert.ok(!exclusions(allowed).includes("worker_post"));
     assert.ok(allowed.cliFlags?.includes("--no-mcp"));
+    const host = subagentHostBridge.acquire(api.events);
+    assert.equal(subagentChildBridge.tryAcquire(api.events), undefined);
     const reports: string[] = [];
-    const worker = startChild(
-      { ...allowed, managed: true, keepAlive: true, maxRequests: 2 },
-      { onIdle: (result) => reports.push(result.report) },
+    const exits: Result[] = [];
+    const worker = await host.spawn(
+      {
+        ...request,
+        onIdle: (result) => reports.push(result.report),
+        onExit: (result) => exits.push(result),
+      },
+      ctx,
     );
     t.after(() => worker.cancel());
-    await worker.ready;
-    worker.run();
     await t.waitFor(() => assert.deepEqual(reports, ["Posted."]), waitOptions);
     const [first, second] = requests;
     assert.ok(first && second);
@@ -445,27 +459,25 @@ test(
     assert.doesNotMatch(first.text, /You are a subagent executing/u);
     assert.match(first.text, /<gate_section>\\nLATE_SECTION_MARKER\\n<\/gate_section>/u);
     assert.match(first.text, /APPEND_FILE_MARKER/u);
-    assert.deepEqual(first.tools, ["swarm_post"]);
+    assert.deepEqual(first.tools, ["worker_post"]);
     assert.match(second.text, /POSTED_OK/u);
 
-    // Exhaust the next swarm cycle. Its report must not contain the first cycle's call or answer.
-    assert.equal(worker.progress, undefined);
-    assert.deepEqual(
-      await worker.deliver({ id: "next", from: "main", to: "worker", message: "POST_AGAIN" }),
-      { accepted: true },
-    );
-    const exhausted = await worker.done;
+    // Exhaust the next worker cycle. Its report must not contain the first cycle's call or answer.
+    assert.deepEqual(await worker.deliver("POST_AGAIN"), { accepted: true });
+    await t.waitFor(() => assert.equal(exits.length, 1), waitOptions);
+    const [exhausted] = exits;
+    assert.ok(exhausted);
     assert.equal(exhausted.status, "limit_reached");
     assert.equal(
       exhausted.report,
-      "Model request limit reached.\n\nRecent tool activity:\n- swarm_post\n- swarm_post",
+      "Model request limit reached.\n\nRecent tool activity:\n- worker_post\n- worker_post",
     );
 
-    process.argv.push("-xt", "swarm_*");
+    process.argv.push("-xt", "worker_*");
     const blocked = launch();
-    assert.ok(exclusions(blocked).includes("swarm_*"));
+    assert.ok(exclusions(blocked).includes("worker_*"));
     const before = requests.length;
-    await assert.rejects(runChild(t, { ...blocked, managed: true }), /missing tools: swarm_post/u);
+    await assert.rejects(host.spawn(request, ctx), /missing tools: worker_post/u);
     assert.equal(requests.length, before, "no model turn before required tools are available");
   },
 );
@@ -542,7 +554,7 @@ test("shutdown before the first launch rejects late ordinary and managed spawns"
   const { runtime, session, api, ctx } = await createHostSession(t, dir);
   const tool = session.getToolDefinition("subagent");
   assert.ok(tool);
-  const bridge = subagentHostBridge.acquire(api);
+  const bridge = subagentHostBridge.acquire(api.events);
   // Freeze live getters before Pi invalidates the session, to exercise the extension's own guard.
   const late = { ...ctx, tools: ctx.tools, executeTool: ctx.executeTool };
   await runtime.dispose();

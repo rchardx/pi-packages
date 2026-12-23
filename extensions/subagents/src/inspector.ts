@@ -1,9 +1,9 @@
 import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import { matchesKey, ScrollView, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { formatDuration } from "../../../shared/agents/text.ts";
 import { panelItem, renderPanel, showPanel } from "../../../shared/ui/panel.ts";
-import { formatActivity } from "./activity.ts";
+import { activitySummary, formatActivity } from "./activity.ts";
 import { statusPhrase } from "./notify.ts";
-import { activitySummary, formatDuration } from "./protocol.ts";
 import type { Task, Tasks } from "./tasks.ts";
 
 function statusOf(task: Task) {

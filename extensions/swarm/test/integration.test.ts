@@ -18,18 +18,23 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { mockInspector } from "../../../scripts/card-assertions.ts";
 import { type Reply, startMockModel, type Turn, waitFor } from "../../../scripts/mock-model.ts";
-import { CHILD_ENV, record } from "../../subagents/src/protocol.ts";
+import { CHILD_ENV } from "../../subagents/src/bridge.ts";
 import { SWARM_NOTIFICATION_TYPE, SWARM_WORKER_ENV, type SwarmInput } from "../src/protocol.ts";
 
 const swarmPath = fileURLToPath(new URL("../index.ts", import.meta.url));
 const subagentsPath = fileURLToPath(new URL("../../subagents/index.ts", import.meta.url));
+const explorer = {
+  description: "Read-only codebase explorer",
+  tools: ["read", "subagent_send", "subagent_wait"],
+  instructions: "Cite exact source locations.",
+};
 
 function isPidAlive(pid: number): boolean {
   try {
     process.kill(pid, 0);
     return true;
   } catch (error) {
-    return !(record(error) && error.code === "ESRCH");
+    return !(error instanceof Error && "code" in error && error.code === "ESRCH");
   }
 }
 
@@ -45,6 +50,7 @@ interface HostOptions {
   mode?: "rpc" | "print" | "tui";
   setWidget?: ExtensionUIContext["setWidget"];
   codemode?: boolean;
+  subagents?: boolean;
   excludeTools?: string[];
 }
 
@@ -69,6 +75,7 @@ async function setup(t: TestContext, respond: (turn: Turn) => Reply) {
   async function host({
     mode = "rpc",
     codemode = false,
+    subagents = true,
     excludeTools,
     setWidget,
   }: HostOptions = {}) {
@@ -95,9 +102,7 @@ async function setup(t: TestContext, respond: (turn: Turn) => Reply) {
             noThemes: true,
             noContextFiles: true,
             extensionFactories: codemode ? [createCodemodeExtension({ mode: "only" })] : [],
-            additionalExtensionPaths: process.env[CHILD_ENV]
-              ? [swarmPath]
-              : [subagentsPath, swarmPath],
+            additionalExtensionPaths: subagents ? [subagentsPath, swarmPath] : [swarmPath],
           },
         });
         const created = await createAgentSessionFromServices({
@@ -115,8 +120,10 @@ async function setup(t: TestContext, respond: (turn: Turn) => Reply) {
     const { session } = runtime;
     const statuses = new Map<string, string | undefined>();
     const notices: string[] = [];
+    const errors: string[] = [];
     await session.bindExtensions({
       mode,
+      onError: ({ error }) => errors.push(error),
       uiContext: {
         ...session.extensionRunner.getUIContext(),
         ...(setWidget && { setWidget }),
@@ -124,7 +131,7 @@ async function setup(t: TestContext, respond: (turn: Turn) => Reply) {
         setStatus: (key, text) => statuses.set(key, text),
       },
     });
-    return { runtime, session, statuses, notices };
+    return { runtime, session, statuses, notices, errors };
   }
   return { dir, host };
 }
@@ -265,7 +272,7 @@ test("swarm lifecycle covers idle start, native chat follow-ups, single-worker s
     join(dir, "subagents.json"),
     JSON.stringify({
       roles: {
-        explorer: { description: "Read-only codebase explorer", tools: ["read"] },
+        explorer,
         focused: { description: "Restricted role", tools: ["-write", "-swarm_post"] },
       },
     }),
@@ -310,14 +317,16 @@ test("swarm lifecycle covers idle start, native chat follow-ups, single-worker s
   assert.match(notices.at(-1) ?? "", /send follow-up instructions directly in chat/u);
   assert.ok(firstCoordinator && parser && validator);
   assert.ok(firstCoordinator.tools.includes("swarm"));
-  assert.ok(!firstCoordinator.tools.includes("subagent"));
+  assert.ok(!firstCoordinator.tools.some((name) => name.startsWith("subagent")));
   assert.match(firstCoordinator.text, /Configured subagent roles:\n- explorer/u);
   assert.doesNotMatch(firstCoordinator.text, /<subagent_roles>/u);
   assert.deepEqual(parser.tools, ["read", "swarm_post"]);
+  assert.ok(parser.text.includes(explorer.instructions));
   assert.match(parser.text, /- swarm_post: Post a message on the shared swarm board/u);
   assert.match(parser.text, /<subagent_child>[\s\S]*Operate strictly within your assigned scope/u);
   assert.doesNotMatch(parser.text, /You are a subagent executing|Finish with a concise report/u);
   assert.ok(validator.tools.includes("swarm_post"));
+  assert.ok(!validator.tools.some((name) => name === "swarm" || name.startsWith("subagent")));
   assert.ok(!validator.tools.includes("write"));
   assert.equal(statuses.get("subagents"), undefined);
 
@@ -475,49 +484,87 @@ test("non-reentrant shutdown shares one close result, blocks new starts until wo
   ]);
 });
 
-test("print, excluded-tool, and ordinary child sessions cannot own workers; codemode respects active loadouts", async (t) => {
+test("swarm requires the Subagents host and an available tool before starting a turn", async (t) => {
+  const { host } = await setup(t, () => assert.fail("blocked starts must not reach the model"));
+  const missing = await host({ subagents: false });
+  const excluded = await host({ excludeTools: ["swarm"] });
+  for (const { session, statuses } of [missing, excluded]) {
+    await session.prompt("/swarm Do not start");
+    assert.ok(session.isIdle);
+    assert.deepEqual(session.messages, []);
+    assert.ok(!session.getActiveToolNames().includes("swarm"));
+    assert.equal(statuses.get("swarm"), undefined);
+  }
+  assert.match(missing.errors.at(-1) ?? "", /Subagents extension must be loaded/u);
+  assert.match(excluded.notices.at(-1) ?? "", /swarm tool is unavailable/u);
+});
+
+test("role prompts follow the reachable delegation tool in direct and codemode loadouts", async (t) => {
   let latest: Turn | undefined;
   const { dir, host } = await setup(t, (turn) => {
     latest = turn;
     return "ok";
   });
-  await writeFile(
-    join(dir, "subagents.json"),
-    JSON.stringify({
-      roles: { explorer: { description: "Read-only codebase explorer", tools: ["read"] } },
-    }),
-  );
-
-  const excluded = await host({ excludeTools: ["swarm"] });
-  await excluded.session.prompt("/swarm Do not start");
-  assert.match(excluded.notices.at(-1) ?? "", /swarm tool is unavailable/u);
-  assert.ok(excluded.session.isIdle);
-  assert.equal(excluded.statuses.get("swarm"), undefined);
+  await writeFile(join(dir, "subagents.json"), JSON.stringify({ roles: { explorer } }));
 
   const { session: print } = await host({ mode: "print" });
-  print.setActiveToolsByName(["read", "swarm"]);
+  print.setActiveToolsByName(["read", "subagent", "swarm"]);
   await print.prompt("Print mode");
-  assert.deepEqual(latest?.tools, ["read"]);
+  assert.ok(latest);
+  assert.deepEqual(latest.tools, ["read"]);
+  assert.doesNotMatch(latest.text, /<swarm_roster>|<subagent_roles>/u);
   await assert.rejects(
     execute(print, { action: "status" }),
     /Swarm workers require tui or rpc mode/u,
   );
 
-  process.env[CHILD_ENV] = "1";
-  const { session: child } = await host();
-  delete process.env[CHILD_ENV];
-  assert.equal(child.getToolDefinition("swarm"), undefined);
-  assert.equal(child.getToolDefinition("swarm_post"), undefined);
-
   const { session, statuses } = await host({ codemode: true });
   session.setActiveToolsByName(["read", "subagent", "codemode", "swarm"]);
   await session.prompt("Codemode swarm turn");
   assert.equal(statuses.get("swarm"), "swarm: idle");
-  assert.match(latest?.text ?? "", /<swarm_roster>[\s\S]*Configured subagent roles:\n- explorer/u);
-  assert.doesNotMatch(latest?.text ?? "", /<subagent_roles>/u);
-  session.setActiveToolsByName(["read", "subagent"]);
-  await session.prompt("Normal non-swarm turn");
-  assert.equal(statuses.get("swarm"), undefined);
-  assert.deepEqual(latest?.tools, ["read", "subagent"]);
-  assert.doesNotMatch(latest?.text ?? "", /<swarm_roster>/u);
+  assert.deepEqual(latest.tools, ["codemode", "swarm"]);
+  assert.match(latest.text, /<swarm_roster>[\s\S]*- explorer .*Read-only codebase explorer/u);
+  assert.doesNotMatch(latest.text, /<subagent_roles>/u);
+  await assert.rejects(
+    execute(session, { action: "add", name: "parser", role: "missing", brief: "Inspect Span." }),
+    /Unknown subagent role "missing".*explorer/u,
+  );
+
+  for (const codemode of [true, false]) {
+    session.setActiveToolsByName(["read", "subagent", ...(codemode ? ["codemode"] : [])]);
+    await session.prompt("Non-swarm turn");
+    assert.equal(statuses.get("swarm"), undefined);
+    assert.deepEqual(latest.tools, codemode ? ["codemode"] : ["read", "subagent"]);
+    assert.doesNotMatch(latest.text, /<swarm_roster>/u);
+    assert.match(latest.text, /<subagent_roles>[\s\S]*- explorer .*Read-only codebase explorer/u);
+  }
+  session.setActiveToolsByName(["read", "codemode"]);
+  await session.prompt("No delegation tools");
+  assert.doesNotMatch(latest.text, /<swarm_roster>|<subagent_roles>/u);
+});
+
+test("an ordinary explorer keeps parent messaging instead of the worker board", async (t) => {
+  let child: Turn | undefined;
+  const { dir, host } = await setup(t, (turn) => {
+    if (turn.text.includes("<subagent_child>")) child = turn;
+    else if (!turn.results.length) {
+      return [{ name: "subagent", args: { role: "explorer", task: "Inspect Span." } }];
+    }
+    return "Done.";
+  });
+  process.env[CHILD_ENV] = "1";
+  const { session: ordinary } = await host();
+  delete process.env[CHILD_ENV];
+  assert.equal(ordinary.getToolDefinition("swarm"), undefined);
+  assert.equal(ordinary.getToolDefinition("swarm_post"), undefined);
+
+  process.argv.push("-e", swarmPath);
+  await writeFile(join(dir, "subagents.json"), JSON.stringify({ roles: { explorer } }));
+  const { session, statuses } = await host();
+  await session.prompt("Delegate a code review");
+  await waitFor(() => !!child && !statuses.get("subagents") && session.isIdle, "explorer report");
+  assert.ok(child);
+  assert.deepEqual(child.tools, ["read", "subagent_send", "subagent_wait"]);
+  assert.ok(child.text.includes(explorer.instructions));
+  assert.doesNotMatch(child.text, /<swarm_worker>|<swarm_roster>/u);
 });

@@ -1,20 +1,36 @@
 import { randomUUID } from "node:crypto";
+import { singleLine } from "../../../shared/agents/text.ts";
 import {
   type DeliveryAck,
-  type Launch,
-  MAIN_AGENT_ID,
-  MAX_CONCURRENT,
-  MAX_TERMINAL_RECORDS,
+  MAX_MESSAGE_BYTES,
   type ManagedChildHandle,
   type ManagedSpawnRequest,
-  type MessageEnvelope,
-  type ModelUsage,
   type Result,
-  type RunningAgent,
-  singleLine,
-  validateMessage,
-} from "./protocol.ts";
-import { type Execution, type ExecutionBudget, type RunnerOptions, startChild } from "./runner.ts";
+} from "./bridge.ts";
+import { MAX_CONCURRENT } from "./config.ts";
+import { MAIN_AGENT_ID, type MessageEnvelope, type ModelUsage } from "./protocol.ts";
+import {
+  type Execution,
+  type ExecutionBudget,
+  type Launch,
+  type RunnerOptions,
+  startChild,
+} from "./runner.ts";
+
+const MAX_TERMINAL_RECORDS = 256;
+
+export type RunningAgent = {
+  id: string;
+  role?: string;
+  elapsedMs: number;
+  task: string;
+};
+
+function validateMessage(message: string): void {
+  if (!message.trim() || Buffer.byteLength(message) > MAX_MESSAGE_BYTES) {
+    throw new Error(`Message must be nonempty and at most ${MAX_MESSAGE_BYTES} bytes.`);
+  }
+}
 
 export interface Task extends ExecutionBudget {
   id: string;
