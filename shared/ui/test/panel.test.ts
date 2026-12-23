@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { stripVTControlCharacters } from "node:util";
 import { ansiTheme, assertPanel } from "../../../scripts/card-assertions.ts";
-import { panelItem, renderPanel } from "../src/panel.ts";
+import { panelItem, renderPanel } from "../panel.ts";
 
 test("inline panels use full width and bound their height across blank, styled and wide rows", () => {
   const theme = ansiTheme;

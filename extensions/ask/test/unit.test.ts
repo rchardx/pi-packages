@@ -17,7 +17,12 @@ import {
   visibleWidth,
 } from "@earendil-works/pi-tui";
 import { Value } from "typebox/value";
-import { ansiTheme, assertCardLines, assertCompactRow } from "../../../scripts/card-assertions.ts";
+import {
+  ansiTheme,
+  assertCardLines,
+  assertCompactRow,
+  cardKeybindings,
+} from "../../../scripts/card-assertions.ts";
 import { askRenderer } from "../src/render.ts";
 import { runRpcAsk } from "../src/rpc.ts";
 import {
@@ -44,10 +49,7 @@ const KEY = {
   space: " ",
 } as const;
 
-const defaultBindings = new KeybindingsManager({
-  ...TUI_KEYBINDINGS,
-  "app.tools.expand": { defaultKeys: "ctrl+o" },
-});
+const defaultBindings = cardKeybindings();
 
 function createStubTui(): TuiMainScreen {
   const terminal: Terminal = {
@@ -597,12 +599,7 @@ const scopes = {
 };
 
 test("ask keeps one row through partial calls, streaming, submission, cancellation and errors", (t) => {
-  setKeybindings(
-    new KeybindingsManager(
-      { ...TUI_KEYBINDINGS, "app.tools.expand": { defaultKeys: "ctrl+o" } },
-      { "app.tools.expand": "ctrl+g" },
-    ),
-  );
+  setKeybindings(cardKeybindings("ctrl+g"));
   t.after(() => setKeybindings(defaultBindings));
   const ui = createStubTui();
   t.after(() => ui.stop());

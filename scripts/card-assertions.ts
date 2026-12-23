@@ -3,12 +3,39 @@ import { stripVTControlCharacters } from "node:util";
 import type { ExtensionUIContext, Theme } from "@earendil-works/pi-coding-agent";
 import {
   type Component,
+  CURSOR_MARKER,
   getKeybindings,
-  type KeybindingsManager,
+  type KeyId,
+  KeybindingsManager,
   setKeybindings,
   type TUI,
+  TUI_KEYBINDINGS,
   visibleWidth,
 } from "@earendil-works/pi-tui";
+
+export function cardKeybindings(expand?: KeyId) {
+  return new KeybindingsManager(
+    { ...TUI_KEYBINDINGS, "app.tools.expand": { defaultKeys: "ctrl+o" } },
+    expand ? { "app.tools.expand": expand } : undefined,
+  );
+}
+
+const ESC = "\u001b";
+export const controlSample = `${ESC}[1A${ESC}[2J${ESC}]52;c;YQ==\u0007${CURSOR_MARKER}\u0000\u0007`;
+
+export function assertNoInjectedControls(lines: readonly string[]) {
+  const raw = lines.join("");
+  for (const control of [
+    `${ESC}[1A`,
+    `${ESC}[2J`,
+    `${ESC}]52;`,
+    CURSOR_MARKER,
+    "\u0000",
+    "\u0007",
+  ]) {
+    assert.ok(!raw.includes(control), JSON.stringify(control));
+  }
+}
 
 export const ansiTheme = {
   bg: (_token: string, text: string) => `\u001b[48;5;236m${text}\u001b[49m`,

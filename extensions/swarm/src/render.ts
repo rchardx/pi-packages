@@ -4,8 +4,8 @@ import {
   type Theme,
 } from "@earendil-works/pi-coding-agent";
 import { Container, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
+import { compactMessage, compactTool } from "../../../shared/ui/compact.ts";
 import { formatDuration, sanitizeDisplayText } from "../../subagents/src/protocol.ts";
-import { compactMessage, compactTool } from "../../ui/src/compact.ts";
 import type { SwarmBoard } from "./board.ts";
 import {
   type BoardPost,

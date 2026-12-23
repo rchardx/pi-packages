@@ -1,5 +1,5 @@
 import { Text } from "@earendil-works/pi-tui";
-import { compactTool } from "../../ui/src/compact.ts";
+import { compactTool } from "../../../shared/ui/compact.ts";
 import {
   type AskDetails,
   formatAnswerChoice,

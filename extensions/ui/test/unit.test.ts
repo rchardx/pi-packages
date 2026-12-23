@@ -7,7 +7,6 @@ import {
   createEditTool,
   createReadTool,
   createWriteToolDefinition,
-  CustomMessageComponent,
   type ExtensionAPI,
   type ExtensionContext,
   highlightCode,
@@ -20,18 +19,22 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import {
   CURSOR_MARKER,
-  KeybindingsManager,
   setKeybindings,
   type Terminal,
   Text,
   type TUI,
-  TUI_KEYBINDINGS,
   TuiAltScreen,
   TuiMainScreen,
   visibleWidth,
 } from "@earendil-works/pi-tui";
-import { ansiTheme, assertCardLines, assertCompactRow } from "../../../scripts/card-assertions.ts";
-import { compactMessage, compactTool, sanitizeToolText } from "../src/compact.ts";
+import {
+  ansiTheme,
+  assertCardLines,
+  assertCompactRow,
+  assertNoInjectedControls,
+  cardKeybindings,
+  controlSample as controls,
+} from "../../../scripts/card-assertions.ts";
 import {
   accumulateSessionStats,
   createStatuslineFooter,
@@ -50,10 +53,7 @@ const ESC = "\u001b";
 const plainTheme = { fg: (_token: string, text: string) => text };
 const taggedTheme = { fg: (token: string, text: string) => `<${token}>${text}</${token}>` };
 
-const defaultBindings = new KeybindingsManager({
-  ...TUI_KEYBINDINGS,
-  "app.tools.expand": { defaultKeys: "ctrl+o" },
-});
+const defaultBindings = cardKeybindings();
 
 function createStubTui(): TuiMainScreen {
   const terminal: Terminal = {
@@ -134,12 +134,6 @@ test("formatTokens, formatCwd, sanitizers, and orderExtensionStatuses enforce di
     "feat/red next part",
   );
   assert.equal(sanitizePlainText(`${ESC}[1Aerror: missing`), "error: missing");
-  assert.equal(
-    sanitizeToolText(
-      `a${ESC}[1Aerror: missing\r\n${ESC}_Gf=100;graphics${ESC}\\visible${CURSOR_MARKER}`,
-    ),
-    "aerror: missing\nvisible",
-  );
   assert.equal(sanitizeIdentifier(`/tmp/Project  A${CURSOR_MARKER}`), "/tmp/Project  A");
 
   assert.equal(sanitizeStatusText(`build: ${CURSOR_MARKER}passed`), "build: passed");
@@ -538,12 +532,7 @@ describe("compact tool rows", () => {
   let ui: TuiMainScreen;
   before(() => {
     ui = createStubTui();
-    setKeybindings(
-      new KeybindingsManager(
-        { ...TUI_KEYBINDINGS, "app.tools.expand": { defaultKeys: "ctrl+o" } },
-        { "app.tools.expand": "ctrl+g" },
-      ),
-    );
+    setKeybindings(cardKeybindings("ctrl+g"));
   });
   after(() => {
     setKeybindings(defaultBindings);
@@ -568,8 +557,6 @@ describe("compact tool rows", () => {
     );
   }
 
-  const unsafe = [`${ESC}[1A`, `${ESC}[2J`, `${ESC}]52;`, CURSOR_MARKER, "\u0000", "\u0007"];
-  const controls = `${ESC}[1A${ESC}[2J${ESC}]52;c;YQ==\u0007${CURSOR_MARKER}\u0000\u0007`;
   const text = (text: string) => ({ type: "text" as const, text });
 
   function pendingCall(name: string, args: unknown, theme: Theme) {
@@ -589,8 +576,7 @@ describe("compact tool rows", () => {
     assert.equal(lines[0], "");
     const content = lines.slice(1);
     if (expanded) assertCardLines(content, width);
-    const raw = lines.join("");
-    for (const sequence of unsafe) assert.ok(!raw.includes(sequence), JSON.stringify(sequence));
+    assertNoInjectedControls(content);
     return content;
   }
 
@@ -661,102 +647,6 @@ describe("compact tool rows", () => {
     );
     assert.ok(click()?.handled);
     assert.equal(line(), "✓ $ echo hi · 1 line · 0.3s");
-  });
-
-  test("standalone notifications share tool layout and expand without a second call", () => {
-    const message = new CustomMessageComponent(
-      {
-        role: "custom",
-        customType: "notice",
-        display: true,
-        timestamp: 1,
-        content: `first${controls}\nsecond`,
-      },
-      ({ content }, options, theme) => {
-        const clean = sanitizeToolText(String(content));
-        return compactMessage(
-          {
-            status: "message",
-            label: "notice",
-            target: theme.fg("accent", "送信者"),
-            summary: options.expanded ? "received" : clean,
-            ...(options.expanded ? { body: new Text(clean, 0, 0) } : {}),
-          },
-          options,
-          theme,
-        );
-      },
-    );
-    for (const pad of [0, 1]) {
-      message.setOutputPad(pad);
-      const full = `${" ".repeat(pad)}→ notice 送信者 · first ⏎ second`;
-      for (const width of [80, 16, 120]) {
-        const [gap, ...content] = message.render(width);
-        assert.equal(gap, "");
-        const line = assertCompactRow(content, width);
-        if (width >= 80) assert.equal(line, full);
-        for (const sequence of unsafe) assert.ok(!content.join("").includes(sequence));
-      }
-      message.setExpanded(true);
-      const lines = message.render(80).slice(1);
-      assertCardLines(lines, 80);
-      assert.match(
-        stripVTControlCharacters(lines.join("\n")),
-        /received · ctrl\+g to collapse[\s\S]*first\s+second/u,
-      );
-      message.setExpanded(false);
-    }
-  });
-
-  test("the public tool renderer composes styled and plain data, resizes, and handles orphan results", () => {
-    const renderer = compactTool<{ id: string }, { status: "cancelled" | "warning" }>({
-      call: ({ id }) => ({ label: "job", target: id, preview: "e\u0301大".repeat(40) }),
-      result: ({ details }, context) => ({
-        status: details.status,
-        summary: context.isError ? "denied" : details.status,
-      }),
-    });
-    const args = { id: "abc" };
-    for (const theme of [ansiTheme, { ...plainTheme, bold: (value: string) => value } as Theme]) {
-      const context = {
-        args,
-        state: {},
-        expanded: false,
-        isPartial: false,
-        isError: false,
-        outputPad: 0,
-        durationMs: 1250,
-        keyHint: (_id: string, label: string) => `alt+z ${label}`,
-      } as Parameters<typeof renderer.renderCall>[2];
-      const result = { content: [], details: { status: "cancelled" as const } };
-      const orphan = renderer.renderResult(result, context, theme, context);
-      assert.equal(assertCompactRow(orphan.render(80), 80), "- cancelled · 1.3s");
-      const call = renderer.renderCall(args, theme, context);
-      const output = renderer.renderResult(result, context, theme, context);
-      const wide = assertCompactRow(call.render(200), 200);
-      assert.match(wide, /^- job abc .* · cancelled · 1\.3s$/u);
-      for (let width = 1; width <= 80; width++) {
-        const lines = [...call.render(width), ...output.render(width)];
-        const row = assertCompactRow(lines, width);
-        assert.doesNotMatch(row, /(?:^|大| )e…/u);
-        if (theme !== ansiTheme) assert.equal(lines[0]?.includes(ESC), false);
-        if (width >= 24) assert.match(row, /^- job abc.* · cancelled/u);
-      }
-      assert.equal(assertCompactRow(call.render(200), 200), wide);
-      const open = { ...context, expanded: true };
-      const full = renderer.renderResult(result, open, theme, open);
-      assert.match(
-        stripVTControlCharacters(full.render(200).join("\n")),
-        /^job abc[^✓]*- cancelled · 1\.3s · alt\+z to collapse/u,
-      );
-      const failed = { ...context, isError: true };
-      const errorCall = renderer.renderCall(args, theme, failed);
-      const errorResult = renderer.renderResult(result, failed, theme, failed);
-      assert.match(
-        assertCompactRow([...errorCall.render(80), ...errorResult.render(80)], 80),
-        /^✗ job abc.* · denied · 1\.3s · alt\+z to expand$/u,
-      );
-    }
   });
 
   test("keeps repeated basenames distinct as read rows stream, settle, resize and expand", (ctx) => {
@@ -861,7 +751,7 @@ describe("compact tool rows", () => {
       for (let width = 1; width <= 60; width++) {
         const lines = header.render(width);
         const row = assertCompactRow(lines, width);
-        for (const sequence of unsafe) assert.ok(!lines.join("").includes(sequence));
+        assertNoInjectedControls(lines);
         if (theme !== ansiTheme) assert.equal(lines[0]?.includes(ESC), false);
         if (width >= 16) assert.ok(row.endsWith("e\u0301資料.ts"));
       }

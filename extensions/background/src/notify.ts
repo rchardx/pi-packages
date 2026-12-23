@@ -4,7 +4,7 @@ import type {
   ToolRenderResultOptions,
 } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
-import { compactMessage, compactTool } from "../../ui/src/compact.ts";
+import { compactMessage, compactTool } from "../../../shared/ui/compact.ts";
 import { type JobOutcome, type JobRecord, sanitizeDisplay } from "./jobs.ts";
 
 export { sanitizeDisplay } from "./jobs.ts";

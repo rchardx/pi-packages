@@ -6,9 +6,9 @@ import type {
   ToolRenderers,
 } from "@earendil-works/pi-coding-agent";
 import { type Component, Container } from "@earendil-works/pi-tui";
+import { padComponent } from "../../../shared/ui/compact.ts";
 import { type Activity, activityLine } from "./activity.ts";
 import { codemodeActivity } from "./codemode-activity.ts";
-import { padComponent } from "./compact.ts";
 import { isCompactTool, resolveCompactToolRenderer } from "./tools.ts";
 
 const empty = new Container();

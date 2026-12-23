@@ -2,7 +2,8 @@ import { getMarkdownTheme, type Theme } from "@earendil-works/pi-coding-agent";
 import { Container, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
 import { type Static, Type } from "typebox";
 import { Check } from "typebox/value";
-import { compactTool, sanitizeToolText } from "../../ui/src/compact.ts";
+import { compactTool } from "../../../shared/ui/compact.ts";
+import { sanitizeToolText } from "../../../shared/ui/inline.ts";
 import { WEB_PROVIDERS, type WebProviderId } from "./config.ts";
 import { Display, singleLine } from "./output.ts";
 

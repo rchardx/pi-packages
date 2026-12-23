@@ -4,7 +4,11 @@ import {
   type Theme,
 } from "@earendil-works/pi-coding-agent";
 import { Markdown, Text } from "@earendil-works/pi-tui";
-import { type CompactContext, type CompactResult, compactTool } from "../../ui/src/compact.ts";
+import {
+  type CompactContext,
+  type CompactResult,
+  compactTool,
+} from "../../../shared/ui/compact.ts";
 import type { WaitOutcome } from "./inbox.ts";
 import { statusPhrase } from "./notify.ts";
 import {

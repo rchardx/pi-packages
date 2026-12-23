@@ -1,6 +1,6 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { matchesKey, visibleWidth } from "@earendil-works/pi-tui";
-import { panelItem, renderPanel, showPanel } from "../../ui/src/panel.ts";
+import { panelItem, renderPanel, showPanel } from "../../../shared/ui/panel.ts";
 import { type JobRecord, type SessionJobs, sanitizeDisplay } from "./jobs.ts";
 import { formatDuration, oneLine } from "./notify.ts";
 

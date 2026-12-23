@@ -29,6 +29,10 @@ The root [`package.json`](../package.json) owns one version and one Pi manifest:
   to reload its extension in child processes. Swarm passes its own entrypoint
   to workers, which register `swarm_post`, not the coordinator's `swarm` tool.
 - `pi.skills` points to `./skills`. Each workflow lives in `skills/<name>/SKILL.md`.
+- Extensions import rendering and panel helpers from `shared/ui/`, not from
+  the UI extension. Shared modules do not import extensions or register session
+  hooks. The [Ask form event](../shared/ui/ask-form.ts) carries only an open/closed
+  flag; the UI extension owns the title, reminders, and listener cleanup.
 - Use relative imports for internal modules. Declare Pi-provided libraries as
   `"*"` peers and pin development versions in `devDependencies`.
 
@@ -40,7 +44,8 @@ and [discovery tests](../scripts/packages.test.ts) as applicable.
 Inspect the root package with `npm pack --dry-run`. Keep `files` and the
 [pack check](../scripts/nightly-pack.ts) aligned: ship only the root manifest,
 README and [license](../LICENSE), extension entrypoints and runtime TypeScript
-(including `extensions/subagents/src/child.ts`), skill files, and their guides.
+(including `extensions/subagents/src/child.ts` and `shared/ui/*.ts`), skill
+files, and their guides.
 Exclude tests, development scripts, local configuration, credentials, and
 generated artifacts. Preserve third-party notices separately.
 

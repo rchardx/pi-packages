@@ -16,8 +16,6 @@ import {
 import { INLINE_SGR_RESET, sanitizeToolText } from "./inline.ts";
 import { pathLabel } from "./path.ts";
 
-export { sanitizeToolText };
-
 export type CompactContext<Args = unknown> = Omit<
   Parameters<NonNullable<ToolDefinition["renderResult"]>>[3],
   "args"

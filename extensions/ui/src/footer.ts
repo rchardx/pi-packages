@@ -8,8 +8,8 @@ import type {
   Theme,
 } from "@earendil-works/pi-coding-agent";
 import { type Component, type TUI, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
-import { stripVtSequences } from "./inline.ts";
-import { pathLabel } from "./path.ts";
+import { stripVtSequences } from "../../../shared/ui/inline.ts";
+import { pathLabel } from "../../../shared/ui/path.ts";
 
 const PRIORITY_STATUS_KEYS: readonly string[] = ["swarm", "subagents", "background"];
 

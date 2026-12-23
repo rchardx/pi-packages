@@ -1,5 +1,5 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { withAskForm } from "../ui/index.ts";
+import { withAskForm } from "../../shared/ui/ask-form.ts";
 import { askRenderer } from "./src/render.ts";
 import { runRpcAsk } from "./src/rpc.ts";
 import {
@@ -66,7 +66,7 @@ export default function askExtension(pi: ExtensionAPI) {
       signal?.throwIfAborted();
       const details =
         ctx.mode === "tui"
-          ? await withAskForm(pi, () => runTuiAsk(questions, ctx, signal))
+          ? await withAskForm(pi.events, () => runTuiAsk(questions, ctx, signal))
           : await runRpcAsk(questions, ctx.ui, signal);
       return {
         content: [{ type: "text", text: formatAskOutput(details) }],

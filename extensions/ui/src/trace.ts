@@ -6,8 +6,8 @@ import type {
   Theme,
 } from "@earendil-works/pi-coding-agent";
 import { matchesKey, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { renderPanel, showPanel } from "../../../shared/ui/panel.ts";
 import { formatTokens, promptStats, sanitizeIdentifier } from "./footer.ts";
-import { renderPanel, showPanel } from "./panel.ts";
 
 const limit = 12;
 const unknown = "—";

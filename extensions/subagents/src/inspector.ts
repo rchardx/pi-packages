@@ -1,6 +1,6 @@
 import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import { matchesKey, ScrollView, wrapTextWithAnsi } from "@earendil-works/pi-tui";
-import { panelItem, renderPanel, showPanel } from "../../ui/src/panel.ts";
+import { panelItem, renderPanel, showPanel } from "../../../shared/ui/panel.ts";
 import { formatActivity } from "./activity.ts";
 import { statusPhrase } from "./notify.ts";
 import { activitySummary, formatDuration } from "./protocol.ts";

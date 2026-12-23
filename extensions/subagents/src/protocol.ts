@@ -5,7 +5,7 @@ import type {
   SessionBoundaryDraft,
   UsageRecord,
 } from "@earendil-works/pi-coding-agent";
-import { sanitizeToolText } from "../../ui/src/compact.ts";
+import { sanitizeToolText } from "../../../shared/ui/inline.ts";
 
 export const CHILD_ENV = "PI_SUBAGENTS_CHILD";
 export const MAIN_AGENT_ID = "main";
