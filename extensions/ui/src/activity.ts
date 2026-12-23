@@ -119,11 +119,11 @@ function describe(
     let remaining = width - visibleWidth(`${head} ()`);
     let single = "";
     for (const [tool, counts] of details) {
-      if (!counts.action || !counts[status]) continue;
-      const action = stripVtSequences(counts.action, { collapseSpaces: true });
+      if (!counts[status]) continue;
+      const action = stripVtSequences(counts.action ?? tool, { collapseSpaces: true });
       const note = `${action} ${problem}`;
       const cells = visibleWidth(note) + (actions.length ? 3 : 0);
-      if (!actions.length && !management.has(tool)) {
+      if (!actions.length && counts.action && !management.has(tool)) {
         const short = `${toolLabel(tool)} ${problem}`;
         if (visibleWidth(short) <= width) single = short;
       }

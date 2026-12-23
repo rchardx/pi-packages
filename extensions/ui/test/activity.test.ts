@@ -242,6 +242,12 @@ test("reserves failing operations within and across families before counts and n
   ];
   const failures = "└ web (search failed · fetch failed)";
   assert.deepEqual(lines(web, visibleWidth(failures)), [failures]);
+  const child: Activity[] = [
+    { name: "subagent", status: "ok" },
+    { name: "subagent_wait", status: "ok" },
+    { name: "subagent", notice: "result", status: "error" },
+  ];
+  assert.deepEqual(lines(child, 40), ["└ subagent (result failed)"]);
   const items: Activity[] = [
     { name: "background", notice: "background", status: "ok" },
     { name: "bash_cancel", status: "error" },
