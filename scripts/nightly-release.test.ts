@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { NIGHTLY_ASSET } from "./nightly-pack.ts";
 import { runNightly } from "./nightly-release.ts";
 
 const sha = "a".repeat(40);
@@ -22,14 +23,14 @@ const releasesUrl = `${apiBase}/releases?per_page=100`;
 const existingReleaseUrl = `${apiBase}/releases/12`;
 const stagedDraftUrl = `${apiBase}/releases/13`;
 const staleDraftUrl = `${apiBase}/releases/90`;
-const names = ["ask", "background"];
-const filenames = names.map((name) => `pi-${name}-nightly.tgz`);
+const packageLine = (run: number, commit: string) =>
+  `Package: \`@rchardx/pi-packages@1.2.3-nightly.${run}.g${commit}\``;
 const publicRelease = {
   id: 12,
   tag_name: "nightly",
   draft: false,
   prerelease: true,
-  body: `| @rchardx/pi-ask | 1.0.0-nightly.41.g${oldSha} |`,
+  body: packageLine(43, oldSha),
 };
 const draftRelease = { ...publicRelease, draft: true };
 const stagedDraft = { id: 13, tag_name: "nightly-draft-987-1", draft: true, prerelease: true };
@@ -51,11 +52,9 @@ interface Step {
 
 function fakeFetch(steps: Step[]) {
   let index = 0;
-  const calls: { method: string; url: string }[] = [];
   const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
     const method = init?.method ?? "GET";
-    calls.push({ method, url });
     const step = steps[index++];
     assert.ok(step, `Unexpected ${method} ${url}`);
     assert.equal(method, step.method);
@@ -65,25 +64,21 @@ function fakeFetch(steps: Step[]) {
     const payload = step.response === undefined ? null : JSON.stringify(step.response);
     return new Response(payload, { status });
   }) as typeof fetch;
-  return { fetchImpl, calls, done: () => assert.equal(index, steps.length) };
+  return { fetchImpl, done: () => assert.equal(index, steps.length) };
 }
 
 function fixture() {
   const root = mkdtempSync(join(tmpdir(), "pi-nightly-release-"));
   const archives = join(root, "archives");
   mkdirSync(archives);
-  for (const [index, name] of names.entries()) {
-    const directory = join(root, "packages", name);
-    mkdirSync(directory, { recursive: true });
-    writeFileSync(
-      join(directory, "package.json"),
-      JSON.stringify({ name: `@rchardx/pi-${name}`, version: `1.${index}.0`, private: true }),
-    );
-    writeFileSync(join(archives, `pi-${name}-nightly.tgz`), `archive-${name}`);
-  }
+  const archive = join(archives, NIGHTLY_ASSET);
+  writeFileSync(archive, "archive");
   writeFileSync(
     join(root, "package.json"),
     JSON.stringify({
+      name: "@rchardx/pi-packages",
+      version: "1.2.3",
+      private: true,
       engines: { node: ">=22.19.0" },
       devDependencies: { "@earendil-works/pi-coding-agent": "1.11.0" },
     }),
@@ -104,6 +99,7 @@ function fixture() {
   return {
     root,
     archives,
+    archive,
     env,
     output,
     cleanup: () => rmSync(root, { recursive: true, force: true }),
@@ -254,25 +250,30 @@ function createTagStep(onDate?: (date: string) => void): Step {
   };
 }
 
-function uploadSteps(releaseId: number): Step[] {
-  return filenames.map((name) => ({
-    method: "POST",
-    url: `${uploadBase}/releases/${releaseId}/assets?name=${name}`,
-    status: 201,
-    check: (init?: RequestInit) => {
-      const headers = init?.headers as Record<string, string>;
-      assert.equal(headers["Content-Type"], "application/gzip");
-      assert.ok(init?.body instanceof Uint8Array);
-    },
-  }));
-}
+const upload: Step = {
+  method: "POST",
+  url: `${uploadBase}/releases/${stagedDraft.id}/assets?name=${NIGHTLY_ASSET}`,
+  status: 201,
+  check: (init) => {
+    const headers = init?.headers as Record<string, string>;
+    assert.equal(headers["Content-Type"], "application/gzip");
+    assert.ok(init?.body instanceof Uint8Array);
+    assert.equal(new TextDecoder().decode(init.body), "archive");
+  },
+};
 
 function checkReleaseBody(body: string, expectedDate: string): void {
   assert.ok(body.includes(`Updated: ${expectedDate}`));
-  assert.ok(body.includes(`| @rchardx/pi-ask | 1.0.0-nightly.42.g${sha} |`));
-  assert.ok(body.includes(`| @rchardx/pi-background | 1.1.0-nightly.42.g${sha} |`));
-  assert.ok(body.includes(">=22.19.0"));
+  assert.ok(body.includes(packageLine(42, sha)));
+  assert.ok(body.includes("Node.js minimum: `>=22.19.0`"));
+  assert.ok(body.includes("development runtime: `26.13.1`"));
   assert.ok(body.includes("tested Pi: `1.11.0`"));
+  assert.ok(
+    body.includes(
+      "npm install --prefix <fresh-prefix> --legacy-peer-deps --ignore-scripts ./pi-packages-nightly.tgz",
+    ),
+  );
+  assert.ok(body.includes("pi install <fresh-prefix>/node_modules/@rchardx/pi-packages"));
 }
 
 test("existing release stages temporary draft, cuts over release and annotated tag, and sweeps stale drafts", async () => {
@@ -311,7 +312,7 @@ test("existing release stages temporary draft, cuts over release and annotated t
           checkReleaseBody(parsed.body, tagDate);
         },
       },
-      ...uploadSteps(13),
+      upload,
       currentMain,
       { method: "DELETE", url: existingReleaseUrl, status: 204 },
       {
@@ -351,7 +352,7 @@ test("existing lightweight tag migrates to annotated tag and replaces same-attem
       { method: "DELETE", url: stagedDraftUrl, status: 204 },
       createTagStep(),
       { method: "POST", url: `${apiBase}/releases`, status: 201, response: stagedDraft },
-      ...uploadSteps(13),
+      upload,
       currentMain,
       { method: "DELETE", url: existingReleaseUrl, status: 204 },
       {
@@ -389,7 +390,7 @@ test("first run stages temporary draft, creates annotated tag ref, and promotes 
       { method: "GET", url: refUrl, status: 404 },
       createTagStep(),
       { method: "POST", url: `${apiBase}/releases`, status: 201, response: stagedDraft },
-      ...uploadSteps(13),
+      upload,
       currentMain,
       {
         method: "POST",
@@ -424,10 +425,7 @@ test("first run stages temporary draft, creates annotated tag ref, and promotes 
 test("superseded run_number for the same SHA skips without mutation, while same-run retry proceeds", async () => {
   const f = fixture();
   try {
-    const sameShaRelease = {
-      ...publicRelease,
-      body: `| @rchardx/pi-ask | 1.0.0-nightly.42.g${sha} |\n| @rchardx/pi-background | 1.1.0-nightly.42.g${sha} |`,
-    };
+    const sameShaRelease = { ...publicRelease, body: packageLine(42, sha) };
     const superseded = fakeFetch([
       currentMain,
       { method: "GET", url: releasesUrl, response: [sameShaRelease] },
@@ -453,7 +451,7 @@ test("superseded run_number for the same SHA skips without mutation, while same-
         check: (init) =>
           assert.equal(JSON.parse(String(init?.body)).tag_name, "nightly-draft-987-2"),
       },
-      ...uploadSteps(13),
+      upload,
       currentMain,
       { method: "DELETE", url: existingReleaseUrl, status: 204 },
       { method: "PATCH", url: refsUrl },
@@ -491,7 +489,7 @@ test("stale publish skips before staging or when main advances during upload", a
       { method: "GET", url: refUrl, response: annotatedRefBody() },
       createTagStep(),
       { method: "POST", url: `${apiBase}/releases`, status: 201, response: stagedDraft },
-      ...uploadSteps(13),
+      upload,
       { ...currentMain, response: { ...mainRef, ...commitRefBody(oldSha) } },
       { method: "DELETE", url: stagedDraftUrl, status: 204 },
     ]);
@@ -528,15 +526,17 @@ test("failed or malformed main ref lookup aborts without mutation", async () => 
   }
 });
 
-test("preflight rejects missing or empty archives before remote mutation", async () => {
+test("preflight requires a nonempty archive file before any API calls", async () => {
   const f = fixture();
   try {
-    writeFileSync(join(f.archives, "pi-background-nightly.tgz"), "");
     const mock = fakeFetch([]);
-    await assert.rejects(
-      runNightly(["publish", f.archives], f.env, f.root, mock.fetchImpl),
-      /nonempty regular file/u,
-    );
+    const publish = () => runNightly(["publish", f.archives], f.env, f.root, mock.fetchImpl);
+    writeFileSync(f.archive, "");
+    await assert.rejects(publish, /nonempty regular file/u);
+    rmSync(f.archive);
+    await assert.rejects(publish, { code: "ENOENT" });
+    mkdirSync(f.archive);
+    await assert.rejects(publish, /nonempty regular file/u);
     mock.done();
   } finally {
     f.cleanup();
@@ -552,7 +552,7 @@ test("upload failure keeps live release and tag untouched and cleans up temporar
       { method: "GET", url: refUrl, response: annotatedRefBody() },
       createTagStep(),
       { method: "POST", url: `${apiBase}/releases`, status: 201, response: stagedDraft },
-      { method: "POST", url: `${uploadBase}/releases/13/assets?name=${filenames[0]}`, status: 502 },
+      { ...upload, status: 502 },
       { method: "DELETE", url: stagedDraftUrl, status: 204 },
     ]);
     await assert.rejects(
@@ -567,7 +567,7 @@ test("upload failure keeps live release and tag untouched and cleans up temporar
       { method: "GET", url: refUrl, response: annotatedRefBody() },
       createTagStep(),
       { method: "POST", url: `${apiBase}/releases`, status: 201, response: stagedDraft },
-      ...uploadSteps(13),
+      upload,
       currentMain,
       { method: "DELETE", url: existingReleaseUrl, status: 204 },
       { method: "PATCH", url: refsUrl },

@@ -5,12 +5,12 @@ body:
     attributes:
       value: |
         Write in English (for example: `feat(web-access): ...` or `refactor(subagents): ...`).
-        See CONTRIBUTING.md and AGENTS.md for package boundaries and validation rules.
+        See CONTRIBUTING.md and AGENTS.md for module boundaries and validation rules.
   - type: dropdown
-    id: packages
+    id: areas
     attributes:
-      label: Affected package(s) or area
-      description: Select all packages or repository areas in scope.
+      label: Affected areas
+      description: Select all extensions, skills, or repository areas in scope.
       multiple: true
       options:
         - ask

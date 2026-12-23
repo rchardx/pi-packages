@@ -7,51 +7,43 @@
 [![Node.js](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Frchardx%2Fpi-packages%2Fmain%2Fpackage.json&query=%24.engines.node&style=flat-square&label=Node.js&logo=nodedotjs&logoColor=white&color=5fa04e)](#compatibility)
 [![License](https://img.shields.io/github/license/rchardx/pi-packages?style=flat-square&label=License&color=0969da)](LICENSE)
 
-Personal [Pi coding agent](https://github.com/earendil-works/pi) package suite
-maintained in one npm-workspaces repository. Each capability lives in its own
-[`packages/<capability>/`](packages/README.md) directory and the suite is
-installed together.
+`@rchardx/pi-packages` is one private [Pi coding agent](https://github.com/earendil-works/pi)
+package with six [extensions](extensions/README.md) and two [workflow skills](skills/README.md).
+Install it from a checkout or the rolling [Nightly prerelease](https://github.com/rchardx/pi-packages/releases/tag/nightly).
+It is not published to npm.
 
-Install the suite from a local checkout or the rolling
-[Nightly GitHub prerelease](https://github.com/rchardx/pi-packages/releases/tag/nightly).
-Packages are `private: true` and are not published to npm; the repository root
-is not an installable Pi bundle.
+## Extensions and skills
 
-## Packages
-
-| Package | Surface | Summary |
+| Guide | Surface | Summary |
 | --- | --- | --- |
-| [ask](packages/ask/README.md) | `ask` | Structured 1–4 question multiple-choice user clarification in TUI and RPC sessions |
-| [web-access](packages/web-access/README.md) | `web_fetch`, `web_search` | Opt-in hosted web search (with domain/date filters) and page or objective-excerpt fetching across Exa, Parallel, and DeepSeek |
-| [background](packages/background/README.md) | `bash` (override), `bash_cancel`, `/background` | Background execution and cancellation for long `bash` commands with bounded in-memory output tails and completion notifications |
-| [subagents](packages/subagents/README.md) | `subagent`, `subagent_cancel`, `subagent_list`, `subagent_send`, `subagent_wait`, `/subagents` | Session-owned child Pi agents with fresh context, role presets, and live parent-child messaging |
-| [swarm](packages/swarm/README.md) | `swarm`, `/swarm` | Shared-board persistent worker swarm built on `subagents` with `@` target routing, role presets, and `waiting`-session reuse |
-| [ui](packages/ui/README.md) | Interactive TUI presentation | Live one-line activity summaries between conversation messages plus a fixed two-line footer with inline `swarm`, `subagents`, and `background` statuses |
-| [skills](packages/skills/README.md) | `/skill:design-review`, `/skill:review-and-resolve` | Zero-runtime-dependency workflow skills (`design-review` for pre-implementation design review and settled briefs, and `review-and-resolve` for multi-round blind code review) |
-
-See [`packages/README.md`](packages/README.md) for entrypoints, modes, and
-configuration files, and each package's `README.md` for full behavior and
-limits.
+| [ask](extensions/ask/README.md) | `ask` | Ask 1–4 multiple-choice questions in TUI or RPC sessions |
+| [background](extensions/background/README.md) | `bash` (override), `bash_cancel`, `/background` | Run and cancel background commands, inspect output tails, and receive completion notifications |
+| [subagents](extensions/subagents/README.md) | `subagent`, `subagent_cancel`, `subagent_list`, `subagent_send`, `subagent_wait`, `/subagents` | Delegate tasks to child Pi agents with fresh context, role presets, and live messaging |
+| [swarm](extensions/swarm/README.md) | `swarm`, `/swarm` | Coordinate persistent workers through a shared board with `@` routing |
+| [ui](extensions/ui/README.md) | Interactive TUI presentation | Summarize activity between messages and show extension statuses in a two-line footer |
+| [web-access](extensions/web-access/README.md) | `web_fetch`, `web_search` | Opt in to hosted search and page or excerpt fetching via Exa, Parallel, and DeepSeek |
+| [skills](skills/README.md) | `/skill:design-review`, `/skill:review-and-resolve` | Review designs before implementation or run independent rounds of code review |
 
 ## Quick start
 
-Install [Pi](https://github.com/earendil-works/pi) (`pi --version` on your
-`PATH`), Node.js (`>=22.19.0`; [`.node-version`](.node-version) selects the
-development runtime), npm, and [Git LFS](https://git-lfs.com/), then clone the
-repository and install dependencies once:
+**Upgrading?** Follow the [migration and rollback instructions](https://github.com/rchardx/pi-packages/blob/main/docs/installation.md#migration-and-rollback)
+before registering the new source. Do not load old and new copies together.
+
+For a first install, put [Pi](https://github.com/earendil-works/pi) on your
+`PATH` and install Node.js (`>=22.19.0`), npm, and [Git LFS](https://git-lfs.com/).
+Register the checkout root once:
 
 ```bash
 git clone https://github.com/rchardx/pi-packages.git
 cd pi-packages
 npm ci
-for pkg in ./packages/*/; do
-  pi install "$pkg"
-done
+pi install .
+pi list
 ```
 
-For checkout-free nightly archives, upgrades, rollback, and isolated local
-tarball debugging, see [Installation and Nightly Snapshots](docs/installation.md)
-and [Development, Packaging, and Nightly Operations](docs/development.md).
+Keep the checkout in place. For a checkout-free installation,
+[install `pi-packages-nightly.tgz`](https://github.com/rchardx/pi-packages/blob/main/docs/installation.md#install-a-nightly-snapshot)
+and register the installed package directory.
 
 ## Compatibility
 
@@ -63,16 +55,16 @@ and [Development, Packaging, and Nightly Operations](docs/development.md).
 | Default development runtime (`.node-version`) | Node `26.13.1` |
 | Verified Node.js runtimes | Node `22.19.0` and Node `26.13.1` on Linux |
 
-Each package's `README.md` records its platform scope and any external binary or
-provider requirements.
+The [extension guide](extensions/README.md) lists session modes and configuration
+files. Each extension documents its platform and provider requirements.
 
 ## Contributing and license
 
-Please follow the [Code of Conduct](CODE_OF_CONDUCT.md) and report vulnerabilities
-privately as described in the [Security Policy](SECURITY.md).
+Please follow the [Code of Conduct](https://github.com/rchardx/pi-packages/blob/main/CODE_OF_CONDUCT.md) and report vulnerabilities
+privately as described in the [Security Policy](https://github.com/rchardx/pi-packages/blob/main/SECURITY.md).
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for feature proposal principles,
-validation gates, and pull request conventions, and [AGENTS.md](AGENTS.md) for
+See [CONTRIBUTING.md](https://github.com/rchardx/pi-packages/blob/main/CONTRIBUTING.md) for feature proposal principles,
+validation gates, and pull request conventions, and [AGENTS.md](https://github.com/rchardx/pi-packages/blob/main/AGENTS.md) for
 repository execution rules.
 
 Licensed under the [MIT License](LICENSE). Third-party dependencies retain their

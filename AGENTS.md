@@ -25,4 +25,4 @@ commit/PR conventions.
 - Never send data to hosted fallbacks or reuse cookies or Pi credentials without explicit consent.
 - Do not commit, rewrite history, push, merge, publish, or post to GitHub unless requested.
 - Keep permanent docs about current contracts only; omit plans, task logs, and speculative features.
-- Import sibling `@rchardx/pi-*` packages only via declared `package.json` dependencies, never relative cross-workspace paths; keep host libraries as `"*"` `peerDependencies` aligned with pinned root `devDependencies`.
+- Keep one private Pi package with separate `extensions/<capability>/index.ts` entrypoints. Use explicit relative imports for internal modules and keep host libraries as `"*"` `peerDependencies` aligned with pinned `devDependencies`.

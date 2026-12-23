@@ -5,8 +5,8 @@
 [Report vulnerabilities privately on GitHub](https://github.com/rchardx/pi-packages/security/advisories/new).
 Do not disclose an unpatched vulnerability in a public issue or pull request.
 
-Include the affected package, commit or nightly snapshot, steps to reproduce,
-and the potential impact. Use dummy credentials and redact sensitive information
+Include the affected capability, commit or nightly version, reproduction steps,
+and potential impact. Use dummy credentials and redact sensitive information
 from logs and screenshots. If a credential was exposed, revoke or rotate it
 immediately rather than waiting for a response.
 

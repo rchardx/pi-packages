@@ -11,10 +11,10 @@ constraints. Use English across code, comments, docs, issues, commits, and PRs.
 
 1. **Start from concrete user friction, not feature parity.** See
    [Ecosystem Trends and Capability Radar](docs/ecosystem-trends.md) for current scope stances.
-2. **Verify host and existing package coverage first** before proposing new code.
+2. **Verify host and existing extension coverage first** before proposing new code.
 3. **Target the 80% workflow with clear defaults** rather than configuration switches or speculative modes.
 4. **Cut surface area, never correctness** (preserve data safety, cancellation, concurrency, and resource bounds).
-5. **Prefer extending an existing package or docs** over adding a new package.
+5. **Prefer extending an existing extension or docs** over adding a new extension.
 6. **Measure cost by maintenance surface, not line count** (persistent state, child processes, custom TUI editors, and lifecycle hooks cost far more than pure helpers).
 7. **State explicit non-goals and observable acceptance criteria.**
 
@@ -68,5 +68,5 @@ Key changes:
 
 ## License
 
-Contributions are licensed under the [MIT License](LICENSE). Packages remain
+Contributions are licensed under the [MIT License](LICENSE). The package remains
 `private: true` unless maintainers explicitly approve publication.

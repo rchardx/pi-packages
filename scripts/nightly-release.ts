@@ -1,8 +1,7 @@
 import { appendFileSync, readFileSync, statSync } from "node:fs";
-import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { assetName, loadPackages, nightlyVersion } from "./nightly-pack.ts";
+import { loadManifest, NIGHTLY_ASSET, nightlyVersion } from "./nightly-pack.ts";
 
 const REQUEST_TIMEOUT_MS = 120_000;
 const GITHUB_ORIGIN = "https://github.com";
@@ -54,7 +53,7 @@ export async function runNightly(
   root = process.cwd(),
   fetchImpl: typeof fetch = globalThis.fetch,
 ): Promise<void> {
-  const [command, directory] = args;
+  const [command, directory = ""] = args;
   if (
     !(
       (command === "plan" && args.length === 1) ||
@@ -74,7 +73,8 @@ export async function runNightly(
   }
   const sha = required(env, "NIGHTLY_SHA");
   const runNumber = required(env, "GITHUB_RUN_NUMBER");
-  nightlyVersion("0.0.0", runNumber, sha);
+  const manifest = loadManifest(root);
+  const version = nightlyVersion(manifest.version, runNumber, sha);
   const runId = required(env, "GITHUB_RUN_ID");
   if (!/^[1-9]\d*$/u.test(runId)) throw new Error("GITHUB_RUN_ID must be positive");
   const runAttempt = required(env, "GITHUB_RUN_ATTEMPT");
@@ -200,26 +200,19 @@ export async function runNightly(
     return;
   }
 
-  const packages = await loadPackages(root);
-  const archives = await Promise.all(
-    packages.map(async (pkg) => {
-      const name = assetName(pkg.name);
-      const path = resolve(root, directory ?? "", name);
-      const info = statSync(path);
-      if (!info.isFile() || info.size === 0) {
-        throw new Error(`Archive must be a nonempty regular file: ${path}`);
-      }
-      return { name, bytes: new Uint8Array(await readFile(path)) };
-    }),
-  );
+  const archivePath = resolve(root, directory, NIGHTLY_ASSET);
+  const info = statSync(archivePath);
+  if (!info.isFile() || info.size === 0) {
+    throw new Error(`Archive must be a nonempty regular file: ${archivePath}`);
+  }
+  const archive = readFileSync(archivePath);
 
-  const manifest: unknown = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
-  const minimumNode = record(record(manifest).engines).node;
+  const minimumNode = manifest.engines.node;
   if (typeof minimumNode !== "string") {
     throw new Error("Root package.json must declare engines.node");
   }
   const developmentNode = readFileSync(join(root, ".node-version"), "utf8").trim();
-  const piVersion = record(record(manifest).devDependencies)["@earendil-works/pi-coding-agent"];
+  const piVersion = manifest.devDependencies["@earendil-works/pi-coding-agent"];
   if (typeof piVersion !== "string") {
     throw new Error("Root package.json must pin the Pi development dependency");
   }
@@ -233,11 +226,10 @@ export async function runNightly(
     `Updated: ${updatedAt}`,
     `Node.js minimum: \`${minimumNode}\`; development runtime: \`${developmentNode}\`; tested Pi: \`${piVersion}\`.`,
     "",
-    "| Package | Version |",
-    "| --- | --- |",
-    ...packages.map((pkg) => `| ${pkg.name} | ${nightlyVersion(pkg.version, runNumber, sha)} |`),
+    `Package: \`${manifest.name}@${version}\``,
     "",
-    "Install downloaded archives into a fresh prefix with `npm install --prefix <fresh-prefix> --legacy-peer-deps --ignore-scripts <downloaded.tgz>`, then register each installed package directory with `pi install <fresh-prefix>/node_modules/@rchardx/pi-<name>`.",
+    `Install the download in a fresh prefix with \`npm install --prefix <fresh-prefix> --legacy-peer-deps --ignore-scripts ./${NIGHTLY_ASSET}\`.`,
+    `Remove previous registrations before running \`pi install <fresh-prefix>/node_modules/${manifest.name}\` (add \`--local\` for project scope).`,
     `See [nightly installation instructions](${GITHUB_ORIGIN}/${repository}/blob/${sha}/docs/installation.md#install-a-nightly-snapshot).`,
   ].join("\n");
 
@@ -259,7 +251,7 @@ export async function runNightly(
     return true;
   }
 
-  // A rerun can reach publish with archives verified for a previous main tip.
+  // A rerun can reach publish with an archive verified for a previous main tip.
   if (!(await isCurrentMain())) return;
 
   const draftTag = `${DRAFT_PREFIX}${runId}-${runAttempt}`;
@@ -315,13 +307,10 @@ export async function runNightly(
     const draftId = positiveId(createdDraft.id);
     cleanupDraftId = draftId;
 
-    for (const archive of archives) {
-      await api(
-        "POST",
-        `${prefix}/releases/${draftId}/assets?name=${encodeURIComponent(archive.name)}`,
-        { origin: UPLOAD_ORIGIN, upload: archive.bytes },
-      );
-    }
+    await api("POST", `${prefix}/releases/${draftId}/assets?name=${NIGHTLY_ASSET}`, {
+      origin: UPLOAD_ORIGIN,
+      upload: archive,
+    });
 
     if (!(await isCurrentMain())) return;
 

@@ -1,17 +1,38 @@
 {
   "name": "@rchardx/pi-packages",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Personal Pi coding agent packages",
+  "description": "Personal extensions and workflow skills for the Pi coding agent",
   "license": "MIT",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/rchardx/pi-packages.git"
   },
-  "workspaces": [
-    "packages/*"
+  "keywords": [
+    "pi-package"
   ],
+  "files": [
+    "extensions/README.md",
+    "extensions/*/README.md",
+    "extensions/*/index.ts",
+    "extensions/*/src/**/*.ts",
+    "skills/README.md",
+    "skills/*/SKILL.md"
+  ],
+  "pi": {
+    "extensions": [
+      "./extensions/ask/index.ts",
+      "./extensions/background/index.ts",
+      "./extensions/subagents/index.ts",
+      "./extensions/swarm/index.ts",
+      "./extensions/ui/index.ts",
+      "./extensions/web-access/index.ts"
+    ],
+    "skills": [
+      "./skills"
+    ]
+  },
   "engines": {
     "node": ">=22.19.0"
   },
@@ -22,9 +43,15 @@
     "lint:docs": "markdownlint-cli2",
     "typecheck": "tsc --noEmit",
     "check": "npm run lint && npm run format:check && npm run lint:docs && npm run typecheck",
-    "test": "node --import tsx --test \"{scripts,packages}/**/*.test.ts\"",
+    "test": "node --import tsx --test \"{scripts,extensions}/**/*.test.ts\"",
     "check:commit": "node --import tsx scripts/check-commit-message.ts",
     "hooks:install": "git config --local core.hooksPath .githooks && git lfs install --local"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-ai": "*",
+    "@earendil-works/pi-coding-agent": "*",
+    "@earendil-works/pi-tui": "*",
+    "typebox": "*"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.11",

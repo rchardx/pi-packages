@@ -1,5 +1,5 @@
 name: Feature request
-description: Propose a new capability, package improvement, or user-facing change.
+description: Propose a new capability or an improvement to an existing one.
 labels:
   - enhancement
 body:
@@ -10,10 +10,10 @@ body:
         solve a concrete workflow gap with the smallest complete scope, and state
         explicit non-goals and observable acceptance criteria.
   - type: dropdown
-    id: package
+    id: area
     attributes:
-      label: Affected package or area
-      description: Select the target package or proposal area.
+      label: Affected area
+      description: Select the target extension, skill, or repository area.
       options:
         - ask
         - background
@@ -22,7 +22,7 @@ body:
         - swarm
         - ui
         - web-access
-        - New package proposal
+        - New extension or skill
         - Repository / CI / Docs
     validations:
       required: true
