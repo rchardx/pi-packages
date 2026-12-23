@@ -19,9 +19,9 @@ function snapshot(...calls: [string, Call["status"]][]): CodemodeToolDetails {
 test("empty scripts stay hidden unless they fail or are cancelled", () => {
   assert.deepEqual(codemodeActivity(undefined, "running"), []);
   assert.deepEqual(codemodeActivity(snapshot(), "ok"), []);
-  assert.deepEqual(codemodeActivity(undefined, "error"), [{ name: "script", status: "error" }]);
+  assert.deepEqual(codemodeActivity(undefined, "error"), [{ name: "codemode", status: "error" }]);
   assert.deepEqual(codemodeActivity(snapshot(), "cancelled"), [
-    { name: "script", status: "cancelled" },
+    { name: "codemode", status: "cancelled" },
   ]);
 });
 
@@ -63,10 +63,10 @@ test("a script failure is distinct from a cancellation and keeps confirmed chang
   assert.deepEqual(codemodeActivity(details, "error"), [
     { name: "write", status: "ok" },
     { name: "bash", status: "cancelled" },
-    { name: "script", status: "error" },
+    { name: "codemode", status: "error" },
   ]);
   assert.deepEqual(codemodeActivity(snapshot(["edit", "ok"]), "cancelled"), [
     { name: "edit", status: "ok" },
-    { name: "script", status: "cancelled" },
+    { name: "codemode", status: "cancelled" },
   ]);
 });

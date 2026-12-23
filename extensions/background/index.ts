@@ -1,10 +1,8 @@
 import {
-  type AgentActivityOutcome,
   type AgentToolResult,
   type BashOperations,
   type BashToolDetails,
   type BashToolOptions,
-  type CustomMessageEntryDraft,
   createBashToolDefinition,
   createLocalBashOperations,
   DEFAULT_MAX_BYTES,
@@ -12,11 +10,12 @@ import {
   type ExtensionAPI,
   type ExtensionContext,
   type ExtensionToolContext,
-  type SessionBoundaryDraft,
   type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import { type AutocompleteItem, Container } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
+import { createRootDelivery } from "../../shared/agents/session.ts";
+import { createNotifications } from "../../shared/ui/notification.ts";
 import { type JobRecord, SessionJobs } from "./src/jobs.ts";
 import {
   buildNotification,
@@ -162,9 +161,8 @@ export default function background(pi: ExtensionAPI) {
       }
     : undefined;
 
-  type NotificationDraft = CustomMessageEntryDraft & { details: NotificationDetails };
-  const pending: NotificationDraft[] = [];
-  let wakeRequested = false;
+  const notifications = createNotifications(pi);
+  const pending: (ReturnType<typeof buildNotification> & { customType: string })[] = [];
 
   function updateStatus() {
     if (!currentCtx) return;
@@ -193,14 +191,12 @@ export default function background(pi: ExtensionAPI) {
     return notes;
   }
 
-  const wakeIdleSession = () => {
-    if (!pending.length) return;
-    if (wakeRequested || !currentCtx?.isIdle()) return updatePendingStatus();
-    const [next] = takePending(1);
-    if (!next) return;
-    wakeRequested = true;
-    pi.sendMessage(next, { triggerTurn: true });
-  };
+  const delivery = createRootDelivery(pi, {
+    display: notifications.display,
+    isIdle: () => currentCtx?.isIdle(),
+    takeWakeUpdate: () => takePending(1)[0],
+    drainBoundaryUpdates: takePending,
+  });
 
   // Reuse one local operations instance per configured shellPath so Pi's Windows
   // shell lookup cache survives across foreground and background calls.
@@ -226,28 +222,13 @@ export default function background(pi: ExtensionAPI) {
     updateStatus();
   });
 
-  pi.on("before_agent_start", () => {
-    wakeRequested = false;
-    const [message] = takePending(1);
-    return message ? { message } : undefined;
-  });
-
-  const deliverAtBoundary = (event: {
-    entries: SessionBoundaryDraft[];
-    outcome: AgentActivityOutcome;
-  }) =>
-    event.outcome === "aborted" || pending.length === 0
-      ? undefined
-      : { entries: [...event.entries, ...takePending()], continue: true };
-  pi.on("turn_end", deliverAtBoundary);
-  pi.on("agent_before_settle", deliverAtBoundary);
-
-  pi.on("agent_settled", (event) => {
-    if (!event.aborted) wakeIdleSession();
-    else for (const note of takePending()) pi.sendMessage(note);
-  });
+  pi.on("before_agent_start", delivery.beforeStart);
+  pi.on("turn_end", delivery.atBoundary);
+  pi.on("agent_before_settle", delivery.atBoundary);
+  pi.on("agent_settled", delivery.onSettled);
 
   pi.on("session_shutdown", () => {
+    delivery.close();
     pending.length = 0;
     const stopped = session.shutdown();
     updateStatus();
@@ -255,7 +236,17 @@ export default function background(pi: ExtensionAPI) {
     return stopped;
   });
 
-  pi.registerMessageRenderer<NotificationDetails>(NOTIFICATION_TYPE, renderNotification);
+  notifications.register<NotificationDetails>(
+    NOTIFICATION_TYPE,
+    renderNotification,
+    ({ outcome }) => [
+      {
+        name: "background",
+        notice: "background",
+        status: outcome === "completed" ? "ok" : outcome === "aborted" ? "cancelled" : "error",
+      },
+    ],
+  );
 
   pi.registerCommand("background", {
     description: "Show running background jobs, tail <id> to follow output, or stop <id>",
@@ -361,12 +352,11 @@ export default function background(pi: ExtensionAPI) {
           // In the TUI, refresh once we know which results are still pending after wake-up.
           if (currentCtx?.mode !== "tui") updateStatus();
           pending.push({
-            type: "custom_message",
             customType: NOTIFICATION_TYPE,
-            display: true,
             ...buildNotification(finished, outcome, durationMs),
           });
-          wakeIdleSession();
+          delivery.wakeIdle();
+          if (pending.length) updatePendingStatus();
         },
       );
       updateStatus();

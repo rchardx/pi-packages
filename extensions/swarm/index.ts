@@ -8,6 +8,7 @@ import {
   SWARM_TOOL_NAME,
 } from "../../shared/agents/session.ts";
 import { formatDuration, singleLine } from "../../shared/agents/text.ts";
+import { createNotifications } from "../../shared/ui/notification.ts";
 import {
   CHILD_ENV,
   SUBAGENT_TOOL_NAMES,
@@ -23,7 +24,6 @@ import {
 } from "./src/board.ts";
 import { inspectSwarm, type SwarmViewer } from "./src/inspector.ts";
 import {
-  type BoardUpdateDetails,
   normalizeTargetName,
   SWARM_NOTIFICATION_TYPE,
   SWARM_POST_TOOL_NAME,
@@ -36,7 +36,12 @@ import {
   validateWorkerName,
   type WorkerSnapshot,
 } from "./src/protocol.ts";
-import { formatStatusBarText, renderBoardNotification, swarmRenderer } from "./src/render.ts";
+import {
+  boardActivity,
+  formatStatusBarText,
+  renderBoardNotification,
+  swarmRenderer,
+} from "./src/render.ts";
 
 const SWARM_EXTENSION_PATH = fileURLToPath(import.meta.url);
 
@@ -150,7 +155,9 @@ export default function swarm(pi: ExtensionAPI) {
   let persistentModeAvailable = false;
   let sessionClosed = false;
 
+  const notifications = createNotifications(pi);
   const delivery = createRootDelivery(pi, {
+    display: notifications.display,
     isIdle: () => currentCtx?.isIdle(),
     takeWakeUpdate: () => board?.takePendingCoordinatorUpdate(),
     takeRunStartUpdate: () => board?.takePendingCoordinatorUpdate({ requireQuiescence: false }),
@@ -235,9 +242,7 @@ export default function swarm(pi: ExtensionAPI) {
         rolesPrompt,
       );
     }
-    const message = delivery.takeForRunStart();
-    if (message) return { message };
-    return undefined;
+    return delivery.beforeStart(event);
   });
 
   pi.on("session_tree", (_event, ctx) => {
@@ -256,7 +261,7 @@ export default function swarm(pi: ExtensionAPI) {
     }
   });
 
-  pi.registerMessageRenderer<BoardUpdateDetails>(SWARM_NOTIFICATION_TYPE, renderBoardNotification);
+  notifications.register(SWARM_NOTIFICATION_TYPE, renderBoardNotification, boardActivity);
 
   pi.registerCommand("swarm", {
     description:

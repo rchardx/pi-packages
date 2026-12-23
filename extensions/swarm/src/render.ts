@@ -7,6 +7,7 @@ import { Container, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
 import { formatDuration } from "../../../shared/agents/text.ts";
 import { compactMessage, compactTool } from "../../../shared/ui/compact.ts";
 import { sanitizeToolText } from "../../../shared/ui/inline.ts";
+import type { NotificationActivity } from "../../../shared/ui/notification.ts";
 import type { SwarmBoard } from "./board.ts";
 import {
   type BoardPost,
@@ -146,6 +147,19 @@ export const swarmRenderer = compactTool<CallArgs, SwarmOutput | undefined>({
       : { summary };
   },
 });
+
+export function boardActivity({ posts = [] }: BoardUpdateDetails): NotificationActivity[] {
+  return posts.map(({ kind, exitStatus }) => ({
+    name: "swarm",
+    notice: kind === "notice" ? "notice" : "post",
+    status:
+      !exitStatus || exitStatus === "completed"
+        ? "ok"
+        : exitStatus === "cancelled"
+          ? "cancelled"
+          : "error",
+  }));
+}
 
 export const renderBoardNotification: MessageRenderer<BoardUpdateDetails> = (
   message,

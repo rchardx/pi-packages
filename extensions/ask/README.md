@@ -80,10 +80,10 @@ ask({
 
 ## Transcript in Pi
 
-The interactive form stays open until you submit or cancel. In the TUI
-transcript, Conversation gives each `ask` its own summary. Press `Ctrl+O`
-(`app.tools.expand`) to see each question with its full selection and any
-`Other…` text, or the complete error.
+The interactive form stays open until you submit or cancel. Neither action
+adds a row or breaks up nearby activity in the collapsed TUI transcript.
+Tool errors still show as `ask failed`. Press `Ctrl+O` (`app.tools.expand`)
+to see the questions, selections, `Other…` text, cancellation or full error.
 
 ## Platform and requirements
 

@@ -14,7 +14,7 @@ export function codemodeActivity(details: unknown, status: Activity["status"]): 
     (status === "error" || status === "cancelled") &&
     !calls.some((call) => call.status === status)
   ) {
-    activity.push({ name: "script", status });
+    activity.push({ name: "codemode", status });
   }
   return activity;
 }

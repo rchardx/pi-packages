@@ -1,5 +1,6 @@
 import type {
   AgentSettledEvent,
+  BeforeAgentStartEvent,
   ExtensionAPI,
   ExtensionContext,
   SessionBoundaryDraft,
@@ -36,6 +37,8 @@ export function rolePromptOwner(options: ToolSelection) {
   return isToolReachable("subagent", options, true) ? "subagent" : undefined;
 }
 
+export type UpdatePosition = SessionBoundaryDraft[] | BeforeAgentStartEvent;
+
 export interface RootSessionUpdate {
   customType: string;
   content: string;
@@ -51,6 +54,7 @@ export interface RootSessionUpdate {
 export function createRootDelivery(
   pi: Pick<ExtensionAPI, "sendMessage">,
   options: {
+    display: (position: UpdatePosition) => boolean;
     isIdle: () => boolean | undefined;
     takeWakeUpdate: () => RootSessionUpdate | undefined;
     takeRunStartUpdate?: () => RootSessionUpdate | undefined;
@@ -65,6 +69,7 @@ export function createRootDelivery(
     const update = options.takeWakeUpdate();
     if (!update) return;
     wakeRequested = true;
+    // Pi can defer a wake past other turns. The TUI decides placement at run start.
     pi.sendMessage({ ...update, display: true }, { triggerTurn: true });
   };
 
@@ -74,17 +79,11 @@ export function createRootDelivery(
       if (closed || event.outcome === "aborted") return undefined;
       const updates = options.drainBoundaryUpdates();
       if (updates.length === 0) return undefined;
-      return {
-        entries: [
-          ...event.entries,
-          ...updates.map((update) => ({
-            type: "custom_message" as const,
-            ...update,
-            display: true,
-          })),
-        ],
-        continue: true,
-      };
+      const entries = [...event.entries];
+      for (const update of updates) {
+        entries.push({ type: "custom_message", ...update, display: options.display(entries) });
+      }
+      return { entries, continue: true };
     },
     onSettled(event: AgentSettledEvent) {
       if (closed) return;
@@ -93,14 +92,14 @@ export function createRootDelivery(
         return;
       }
       for (const update of options.drainBoundaryUpdates()) {
-        pi.sendMessage({ ...update, display: true });
+        pi.sendMessage({ ...update, display: options.display([]) });
       }
     },
-    takeForRunStart() {
+    beforeStart(event: BeforeAgentStartEvent) {
       wakeRequested = false;
-      if (closed) return undefined;
+      if (closed) return;
       const update = (options.takeRunStartUpdate ?? options.takeWakeUpdate)();
-      return update ? { ...update, display: true as const } : undefined;
+      if (update) return { message: { ...update, display: options.display(event) } };
     },
     close() {
       closed = true;

@@ -450,7 +450,7 @@ test("the footer counts pending results until handoff at a boundary or abort, ev
   const busyId = (busyJob.structuredContent as { job_id: string }).job_id;
   const stream = await waitFor(() => jobStream);
   const view = await openInspector(runtime);
-  assert.match(view.render(), /› .+… +\S+\n {2}bg_/u);
+  assert.match(view.render(), /› .+… +\S+\n {4}bg_/u);
   assert.ok(view.render().includes(busyId));
   view.panel.handleInput?.("\r");
   assert.match(view.render(), /No output yet\.\nFollowing output/u);
@@ -621,9 +621,9 @@ test("/background list, RPC snapshots and explicit cancellation share the runnin
   const list = await openInspector(runtime);
   const frame = list.render(256);
   assert.match(frame, /^Background ─+ 2 running ──\n› /u);
-  assert.ok(frame.includes(`\n  ${srvId} · listening:${port}\n  `));
+  assert.ok(frame.includes(`\n    ${srvId} · listening:${port}\n\n  `));
   assert.match(frame, /# styled-note +\S+\n/u);
-  assert.ok(frame.includes(`  ${keepId} · No output yet.`));
+  assert.ok(frame.includes(`\n    ${keepId} · No output yet.\nescape close`));
   list.panel.handleInput?.("\u001b[B");
   list.panel.handleInput?.("\r");
   assert.match(list.render(256), /# styled-note\nNo output yet\.\nFollowing output · escape back/u);
@@ -683,6 +683,8 @@ test("The picker keeps job identity across resize, remapped navigation and exits
     bindings: new TuiBindings(TUI_KEYBINDINGS, {
       "tui.select.up": "k",
       "tui.select.down": "j",
+      "tui.select.pageUp": "u",
+      "tui.select.pageDown": "d",
       "tui.select.confirm": "v",
       "tui.select.cancel": "q",
     }),
@@ -699,7 +701,13 @@ test("The picker keeps job identity across resize, remapped navigation and exits
   const middle = await start("测试 e\u0301\u001b]0;hidden\u0007");
   const last = await start("last");
   const { panel, render, closed, terminal } = await openInspector(runtime);
-  assert.match(render(), /q close · v view · k\/j select/u);
+  assert.match(render(), /q close · v view · k\/j select ─/u);
+  terminal.rows = 18;
+  assert.match(render(), /k\/j select · 1\/3/u);
+  panel.handleInput?.("d");
+  assert.match(render(), /› sleep 30 # last[\s\S]*k\/j select · 3\/3/u);
+  panel.handleInput?.("u");
+  assert.ok(render().includes("› sleep 30 # first"));
   terminal.rows = 12;
   panel.handleInput?.("j");
   panel.handleInput?.("j");

@@ -582,12 +582,15 @@ export class SwarmBoard {
       result.report.trim() || `Worker "${worker.name}" exited (${result.status}).`,
       MAX_POST_INPUT_BYTES,
     );
-    this.appendPost(
-      "system",
-      ["coordinator"],
-      "notice",
-      `Worker "${worker.name}" exited (${result.status}):\n${summary}`,
-    );
+    this.retainPost({
+      ...this.createPost(
+        "system",
+        ["coordinator"],
+        "notice",
+        `Worker "${worker.name}" exited (${result.status}):\n${summary}`,
+      ),
+      exitStatus: result.status,
+    });
     this.checkQuiescence();
     this.options.onUpdate();
   }

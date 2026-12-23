@@ -32,12 +32,17 @@ The root [`package.json`](../package.json) owns one version and one Pi manifest:
   to start, message, and stop managed children. Subagents owns roles, limits,
   process cleanup, and IPC. Swarm owns the board, routing, and worker wakeups.
   Both use [session helpers](../shared/agents/session.ts) to select one role
-  prompt and each binds its own delivery hooks to its own queue.
+  prompt. Background, Subagents and Swarm each bind the shared root delivery
+  hooks to their own queue.
 - `pi.skills` points to `./skills`. Each workflow lives in `skills/<name>/SKILL.md`.
 - Extensions import rendering and panel helpers from `shared/ui/`, not from
   the UI extension. Shared modules do not import extensions or register session
   hooks. The [Ask form event](../shared/ui/ask-form.ts) carries only an open/closed
   flag; the UI extension owns the title, reminders, and listener cleanup.
+  [Notification renderers](../shared/ui/notification.ts) connect through
+  `pi.events` at TUI session start. Producers ask whether a message needs
+  its own row at delivery time. The UI derives summaries and expanded
+  details from the retained messages, not the producers' queues.
 - Use relative imports for internal modules. Declare Pi-provided libraries as
   `"*"` peers and pin development versions in `devDependencies`.
 

@@ -31,11 +31,12 @@ aborted results count as cancelled. Each result leaves the count when Pi takes
 its notification. The model receives the results at the next turn boundary,
 without interrupting the current request.
 
-In the TUI transcript, Conversation groups `bash` and `bash_cancel` calls
-with nearby tools. Each completion has its own line with the job ID, outcome,
-command summary and elapsed time. Press `Ctrl+O` (`app.tools.expand`) to see
-any error and the captured tail. A cancellation measures the stop request;
-a completion measures the job's lifetime.
+In the TUI transcript, `bash` calls count as regular operations. The
+asynchronous activity row groups `bash_cancel` calls and completions such as
+`background ×7 (1 failed)`. Press `Ctrl+O` (`app.tools.expand`) to see
+each job ID, outcome, command summary, elapsed time, error and captured tail.
+A cancellation measures the stop request; a completion measures the job's
+lifetime.
 
 Each background job retains the last **64KiB** of sanitized UTF-8 output in a
 fixed circular buffer (no automatic background log files are written to disk);
@@ -61,16 +62,18 @@ a model turn. In the TUI, a full-width picker above the editor shows each
 command and its last nonblank output line:
 
 ```text
-── Background ──────────────────────────────── 2 running ──
-› npm run build                                        1m23s
-  bg_6f6bb444 · Compiling…
-  npm test                                               18s
-  bg_a812c903 · No output yet.
-── escape close · enter view · up/down select ──────────────
+── Background ───────────────────────────────────── 2 running ──
+› npm run build                                            1m23s
+    bg_6f6bb444 · Compiling…
+
+  npm test                                                   18s
+    bg_a812c903 · No output yet.
+── escape close · enter view · up/down select ──────────────────
 ```
 
-Use Up/Down to select a job and Enter to follow its output. Esc
-returns to the same selection; Esc again closes the picker. The list is a
+Up/Down selects a job and scrolls as needed. Page Up/Down and Home/End
+navigate longer lists. Enter follows the selected job's output. Esc returns
+to the same selection; Esc again closes the picker. The list is a
 snapshot that refreshes on return. If the selected job has exited, choose
 another job. These actions use Pi's configured selection keys.
 

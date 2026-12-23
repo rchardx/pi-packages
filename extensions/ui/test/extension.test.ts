@@ -17,6 +17,7 @@ import {
   createAgentSessionRuntime,
   createAgentSessionServices,
   createEventBus,
+  type ExtensionFactory,
   InteractiveMode,
   initTheme,
   ModelRuntime,
@@ -24,8 +25,11 @@ import {
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 import type { Terminal } from "@earendil-works/pi-tui";
+import { Text } from "@earendil-works/pi-tui";
 import { mockInspector } from "../../../scripts/card-assertions.ts";
+import { createRootDelivery, type RootSessionUpdate } from "../../../shared/agents/session.ts";
 import { ASK_FORM } from "../../../shared/ui/ask-form.ts";
+import { createNotifications } from "../../../shared/ui/notification.ts";
 import { notificationFormatter } from "../src/notifications.ts";
 
 const extensionsRoot = fileURLToPath(new URL("../../", import.meta.url));
@@ -99,6 +103,7 @@ async function createUiRuntime(
   eventBus = createEventBus(),
   bindings?: Record<string, string>,
   siblings: string[] = [],
+  extensionFactories: ExtensionFactory[] = [],
 ) {
   const root = await mkdtemp(join(tmpdir(), "pi-ui-"));
   const cwd = join(root, "projects", "pi-packages");
@@ -186,6 +191,7 @@ async function createUiRuntime(
         modelRuntime,
         resourceLoaderOptions: {
           eventBus,
+          extensionFactories,
           noSkills: true,
           noPromptTemplates: true,
           noThemes: true,
@@ -209,129 +215,310 @@ async function createUiRuntime(
   return runtime;
 }
 
-test("suite tools share one line while each notification keeps its own visible row", async (t) => {
-  const runtime = await createUiRuntime(t, createEventBus(), undefined, [
-    "background",
-    "ask",
-    "subagents",
-    "swarm",
-    "web-access",
-  ]);
-  const { session } = runtime;
-  const sm = session.sessionManager;
-  const background = {
-    jobId: "unit-123",
-    command: "echo command",
-    outcome: "completed",
-    exitCode: 0,
-    durationMs: 13,
-    tail: "job-detail",
-  };
-  sm.appendCustomMessageEntry("bash-job:notification", "background", true, background);
-  sm.appendCustomMessageEntry("subagent:result", "report", true, {
-    id: "child-123",
-    task: "run",
-    status: "completed",
-    durationMs: 123,
-    requests: 2,
-    tokens: 7,
-    report: "agent-detail",
-  });
-  sm.appendCustomMessageEntry("subagent:message", "message", true, {
-    from: "child",
-    to: "main",
-    message: "message-detail",
-  });
-  sm.appendCustomMessageEntry("swarm:board", "board", true, {
-    posts: [1, 2].map((id) => ({ id, from: "peer", to: ["all"], message: `board-detail-${id}` })),
-  });
-  for (const [name, args, details] of [
-    ["subagent_list", {}, { agents: [] }],
-    ["web_search", { query: "fixture" }, null],
-    ["ask", { questions: [{ question: "question-detail" }] }, { cancelled: true }],
-  ] as const) {
-    sm.appendMessage(
-      fauxAssistantMessage(fauxToolCall(name, args, { id: name }), { stopReason: "toolUse" }),
-    );
-    sm.appendMessage({
-      role: "toolResult",
-      toolName: name,
-      toolCallId: name,
-      timestamp: 1,
-      isError: name === "web_search",
-      content: [{ type: "text", text: "web-detail" }],
-      details,
+for (const tuiMode of ["regular", "fullscreen"] as const) {
+  test(`suite updates share two adjacent rows without breaking on Ask in ${tuiMode}`, async (t) => {
+    const runtime = await createUiRuntime(t, createEventBus(), undefined, [
+      "background",
+      "ask",
+      "subagents",
+      "swarm",
+      "web-access",
+    ]);
+    const { session } = runtime;
+    const sm = session.sessionManager;
+    const background = {
+      jobId: "unit-123",
+      command: "echo command",
+      outcome: "completed",
+      exitCode: 0,
+      durationMs: 13,
+      tail: "job-detail",
+    };
+    sm.appendCustomMessageEntry("bash-job:notification", "background", false, background);
+    sm.appendCustomMessageEntry("subagent:result", "report", false, {
+      id: "child-123",
+      task: "run",
+      status: "completed",
+      durationMs: 123,
+      requests: 2,
+      tokens: 7,
+      report: "agent-detail",
     });
-  }
-  const { terminal, output, clear } = createCaptureTerminal(144, 60);
+    sm.appendCustomMessageEntry("subagent:message", "message", false, {
+      from: "child",
+      to: "main",
+      message: "message-detail",
+    });
+    sm.appendCustomMessageEntry("swarm:board", "board", false, {
+      posts: [1, 2].map((id) => ({ id, from: "peer", to: ["all"], message: `board-detail-${id}` })),
+    });
+    const question = { id: "choice", question: "question-detail" };
+    for (const [id, name, args, details] of [
+      ["ask-1", "ask", { questions: [question] }, { cancelled: true }],
+      ["list", "subagent_list", {}, { agents: [] }],
+      [
+        "ask-2",
+        "ask",
+        { questions: [question] },
+        { answers: [{ ...question, selected: ["answer-detail"] }] },
+      ],
+      ["search", "web_search", { query: "fixture" }, null],
+    ] as const) {
+      sm.appendMessage(
+        fauxAssistantMessage(fauxToolCall(name, args, { id }), { stopReason: "toolUse" }),
+      );
+      sm.appendMessage({
+        role: "toolResult",
+        toolName: name,
+        toolCallId: id,
+        timestamp: 1,
+        isError: name === "web_search",
+        content: [{ type: "text", text: "web-detail" }],
+        details,
+      });
+    }
+    sm.appendCustomMessageEntry("bash-job:notification", "failed", false, {
+      ...background,
+      outcome: "failed",
+      exitCode: 1,
+      tail: "second-detail",
+    });
+    sm.appendMessage(fauxAssistantMessage("Work finished"));
+    const { terminal, output, clear } = createCaptureTerminal(144, 80);
+    initTheme("dark");
+    const mode = new InteractiveMode(runtime, { terminal, tuiMode, verbose: false });
+    await mode.init();
+    t.after(() => mode.stop());
+    const ui = session.extensionRunner.getUIContext();
+    const folded = () => {
+      const basic = "├ edit · web_search failed";
+      const updates =
+        "└ background ×2 (1 failed) · subagent (1 result · 1 message) · swarm (2 posts) · subagent_list";
+      // Fullscreen positions rows with cursor moves rather than newlines.
+      if (tuiMode === "fullscreen") {
+        assert.ok(output().includes(basic) && output().includes(updates), output());
+      } else {
+        const rows = output()
+          .split("\n")
+          .map((row) => row.trim());
+        const start = rows.indexOf(basic);
+        assert.deepEqual(rows.slice(start, start + 4), [basic, updates, "", "Work finished"]);
+      }
+      assert.doesNotMatch(output(), /-detail|ask cancelled|unit-123/u);
+    };
+    await t.waitFor(folded);
+    clear();
+    await session.sendCustomMessage(
+      {
+        customType: "bash-job:notification",
+        content: "timeout",
+        display: true,
+        details: { ...background, outcome: "timeout", tail: "late-detail" },
+      },
+      { triggerTurn: false },
+    );
+    const leaf = sm.getLeafId();
+    await t.waitFor(() => assert.match(output(), /└ background failed/u));
+    const toggle = async (ctx: typeof ui) => {
+      clear();
+      ctx.setToolsExpanded(true);
+      await t.waitFor(() => assert.match(output(), /late-detail/u));
+      for (const detail of [
+        "job-detail",
+        "agent-detail",
+        "message-detail",
+        "board-detail-1",
+        "board-detail-2",
+        "question-detail",
+        "answer-detail",
+        "web-detail",
+        "no subagents running",
+        "second-detail",
+      ])
+        assert.ok(output().includes(detail), `${detail}: ${output()}`);
+      clear();
+      ctx.setToolsExpanded(false);
+      await t.waitFor(folded);
+      assert.match(output(), /└ background failed/u);
+    };
+    await toggle(ui);
+    await session.extensionRunner.createCommandContext().reload();
+    await toggle(session.extensionRunner.getUIContext());
+    assert.equal(sm.getLeafId(), leaf);
+  });
+}
+
+test("live background batches share a tool or a single notification row without losing delivery", async (t) => {
+  const runtime = await createUiRuntime(t, undefined, undefined, ["background"]);
+  const { session } = runtime;
+  const faux = fauxProvider();
+  session.modelRuntime.registerNativeProvider(faux.provider);
+  await session.setModel(faux.getModel());
+  const { terminal, output, clear } = createCaptureTerminal(140, 60);
   initTheme("dark");
   const mode = new InteractiveMode(runtime, { terminal, tuiMode: "regular", verbose: false });
   await mode.init();
   t.after(() => mode.stop());
-  const ui = session.extensionRunner.getUIContext();
-  const folded = () => {
-    const rows = output()
-      .split("\n")
-      .map((row) => row.trim());
-    const start = rows.indexOf("└ edit · subagent_list · web_search failed");
-    assert.notEqual(start, -1, output());
-    // Each notification replaces the gap that would be left by a hidden message.
-    const previews = [
-      "✓ background unit-123 · exit 0",
-      "✓ subagent child-12",
-      "→ subagent child",
-      "→ swarm board 2 posts",
-      "└ ask cancelled",
-    ];
-    let index = start;
-    for (const prefix of previews) {
-      assert.equal(rows[++index], "");
-      assert.ok(rows[++index]?.startsWith(prefix), output());
-    }
+  const tool = session.getToolDefinition("bash");
+  assert.ok(tool);
+  const launch = async (batch: string, exit: number) => {
+    const id = `${batch}-${exit}`;
+    const signal = AbortSignal.timeout(10_000);
+    const ctx = session.extensionRunner.createToolContext(id, signal);
+    await tool.execute(
+      id,
+      { command: `echo detail-${id}; exit ${exit}`, background: true },
+      signal,
+      undefined,
+      ctx,
+    );
   };
-  await t.waitFor(folded);
-  assert.doesNotMatch(output(), /job-detail|agent-detail|question-detail|web-detail/u);
-  clear();
-  await session.sendCustomMessage(
-    {
-      customType: "bash-job:notification",
-      content: "failed",
-      display: true,
-      details: { ...background, outcome: "failed", exitCode: 1, tail: "second-detail" },
+  const finishBatch = async (batch: string) => {
+    clear();
+    for (const exit of [0, 1]) await launch(batch, exit);
+    await t.waitFor(() => assert.match(output(), /background: 1 done · 1 failed/u), {
+      timeout: 5000,
+    });
+  };
+  const requests: string[] = [];
+  faux.setResponses([
+    async () => {
+      await finishBatch("tool");
+      return fauxAssistantMessage(fauxToolCall("bash", { command: "echo foreground" }), {
+        stopReason: "toolUse",
+      });
     },
-    { triggerTurn: false },
-  );
-  const leaf = sm.getLeafId();
-  const updated = /✗ background unit-123 · exit 1/u;
-  await t.waitFor(() => assert.match(output(), updated));
+    async (context) => {
+      requests.push(JSON.stringify(context.messages));
+      await t.waitFor(() => assert.match(output(), /├ bash\s+└ background ×2 \(1 failed\)/u));
+      await finishBatch("prose");
+      return fauxAssistantMessage("Progress report");
+    },
+    (context) => {
+      requests.push(JSON.stringify(context.messages));
+      return fauxAssistantMessage("All done");
+    },
+  ]);
+  await session.prompt("Run two batches");
+  const displays = () =>
+    session.sessionManager
+      .getBranch()
+      .filter((entry) => entry.type === "custom_message")
+      .map((entry) => entry.display);
+  assert.deepEqual(displays(), [false, false, true, false], output());
+  for (const exit of [0, 1]) {
+    assert.ok(requests[0]?.includes(`detail-tool-${exit}`));
+    assert.ok(requests[1]?.includes(`detail-prose-${exit}`));
+  }
+  const ui = session.extensionRunner.getUIContext();
   clear();
   ui.setToolsExpanded(true);
-  await t.waitFor(() => assert.match(output(), /second-detail/u));
-  for (const detail of [
-    "job-detail",
-    "agent-detail",
-    "message-detail",
-    "board-detail-1",
-    "board-detail-2",
-    "question-detail",
-    "web-detail",
-    "no subagents running",
-  ])
-    assert.ok(output().includes(detail), detail);
+  await t.waitFor(() => assert.match(output(), /detail-tool-[01][\s\S]*detail-prose-[01]/u));
   clear();
   ui.setToolsExpanded(false);
-  await t.waitFor(folded);
-  assert.match(output(), updated);
-  await session.extensionRunner.createCommandContext().reload();
+  await t.waitFor(() =>
+    assert.match(
+      output(),
+      /├ bash\s+└ background ×2 \(1 failed\)\s+Progress report\s+└ background ×2 \(1 failed\)\s+All done/u,
+    ),
+  );
+  assert.doesNotMatch(output(), /detail-|bg_/u);
+
+  // An idle wake after prose needs a row; thinking alone keeps that row open.
+  faux.setResponses([0, 1].map(() => fauxAssistantMessage([fauxThinking("waiting")])));
   clear();
-  const rebound = session.extensionRunner.getUIContext();
-  rebound.setToolsExpanded(true);
-  await t.waitFor(() => assert.match(output(), /second-detail/u));
+  for (const exit of [0, 1]) {
+    await launch("idle", exit);
+    await t.waitFor(
+      () => {
+        assert.equal(session.isIdle, true);
+        assert.equal(displays().length, 5 + exit);
+      },
+      { timeout: 5000 },
+    );
+  }
+  assert.deepEqual(displays().slice(-2), [true, false]);
+  await t.waitFor(() => assert.match(output(), /└ background ×2 \(1 failed\)/u));
   clear();
-  rebound.setToolsExpanded(false);
-  await t.waitFor(folded);
-  assert.match(output(), updated);
-  assert.equal(sm.getLeafId(), leaf);
+  ui.setToolsExpanded(true);
+  await t.waitFor(() => assert.match(output(), /detail-idle-0[\s\S]*detail-idle-1/u));
+});
+
+test("independent producers share a starting row and place deferred wakes at delivery", async (t) => {
+  const producers: ExtensionFactory = (pi) => {
+    const pending: (() => void)[] = [];
+    for (const name of ["background", "subagent"] as const) {
+      const queue: RootSessionUpdate[] = [];
+      const enqueue = (content: string) => queue.push({ customType: name, content, details: {} });
+      enqueue(`start-${name}`);
+      pending.push(() => enqueue(`wake-${name}`));
+      const notifications = createNotifications(pi);
+      notifications.register(
+        name,
+        (message) => new Text(String(message.content), 0, 0),
+        () => [
+          {
+            name,
+            notice: name === "background" ? "background" : "result",
+            status: "error",
+          },
+        ],
+      );
+      const delivery = createRootDelivery(pi, {
+        display: notifications.display,
+        isIdle: () => true,
+        takeWakeUpdate: () => queue.shift(),
+        drainBoundaryUpdates: () => queue.splice(0),
+      });
+      pi.on("before_agent_start", delivery.beforeStart);
+      pi.on("agent_settled", delivery.onSettled);
+    }
+    pi.on("agent_before_settle", () => {
+      for (const finish of pending.splice(0)) finish();
+    });
+  };
+  const runtime = await createUiRuntime(t, undefined, undefined, ["background"], [producers]);
+  const { session } = runtime;
+  const faux = fauxProvider();
+  session.modelRuntime.registerNativeProvider(faux.provider);
+  await session.setModel(faux.getModel());
+  const { terminal, output, clear } = createCaptureTerminal(140, 60);
+  initTheme("dark");
+  const mode = new InteractiveMode(runtime, { terminal, tuiMode: "regular", verbose: false });
+  await mode.init();
+  t.after(() => mode.stop());
+  faux.setResponses([
+    fauxAssistantMessage(fauxToolCall("bash", { command: "true" }), { stopReason: "toolUse" }),
+    fauxAssistantMessage([fauxThinking("waiting")]),
+    fauxAssistantMessage("First wake complete"),
+    fauxAssistantMessage("Second wake complete"),
+  ]);
+  await session.prompt("Run");
+  await t.waitFor(() => assert.match(output(), /Second wake complete/u));
+  assert.deepEqual(
+    session.sessionManager
+      .getBranch()
+      .filter((entry) => entry.type === "custom_message")
+      .map((entry) => entry.display),
+    [true, false, false, true],
+  );
+  const ui = session.extensionRunner.getUIContext();
+  clear();
+  ui.setToolsExpanded(true);
+  await t.waitFor(() =>
+    assert.match(
+      output(),
+      /start-background[\s\S]*start-subagent[\s\S]*wake-background[\s\S]*wake-subagent/u,
+    ),
+  );
+  clear();
+  ui.setToolsExpanded(false);
+  await t.waitFor(() =>
+    assert.match(
+      output(),
+      /├ bash\s+└ background ×2 \(2 failed\) · subagent \(1 result · 1 failed\)\s+First wake complete\s+└ subagent \(1 result · 1 failed\)/u,
+    ),
+  );
 });
 
 test("session UI stays TUI-only even with an available UI", async (t) => {
@@ -1003,7 +1190,8 @@ test("conversation counts nested and direct operations once and preserves the sc
   const sm = runtime.session.sessionManager;
   for (const [id, names] of [
     ["empty", []],
-    ["nested", ["edit", "bash"]],
+    ["failed", []],
+    ["nested", ["edit", "ask", "bash"]],
   ] as const) {
     sm.appendMessage(
       fauxAssistantMessage(fauxToolCall("codemode", { code: `store("${id}", 42)` }, { id }), {
@@ -1016,7 +1204,7 @@ test("conversation counts nested and direct operations once and preserves the sc
       toolCallId: id,
       timestamp: 1,
       content: [{ type: "text", text: "private output" }],
-      isError: false,
+      isError: id === "failed",
       details: {
         calls: names.map((name, index) => ({
           id: `${id}/${index}`,
@@ -1033,11 +1221,64 @@ test("conversation counts nested and direct operations once and preserves the sc
   const mode = new InteractiveMode(runtime, { terminal, tuiMode: "regular", verbose: false });
   await mode.init();
   t.after(() => mode.stop());
-  await t.waitFor(() => assert.match(output(), /└ edit ×2 · bash failed/u));
-  assert.doesNotMatch(output(), /store\(|private output|truncated|script failed/u);
+  await t.waitFor(() => assert.match(output(), /└ edit ×2 · codemode failed · bash failed/u));
+  assert.doesNotMatch(output(), /store\(|private output|truncated|script failed|· ask/u);
   clear();
   runtime.session.extensionRunner.getUIContext().setToolsExpanded(true);
-  await t.waitFor(() => assert.match(output(), /store\("empty"[\s\S]*store\("nested"/u));
+  await t.waitFor(() =>
+    assert.match(output(), /store\("empty"[\s\S]*store\("failed"[\s\S]*store\("nested"/u),
+  );
+});
+
+test("an interrupted response contributes one outcome, not executions of unfinished tools", async (t) => {
+  const runtime = await createUiRuntime(t);
+  const { session } = runtime;
+  const faux = fauxProvider();
+  session.modelRuntime.registerNativeProvider(faux.provider);
+  await session.setModel(faux.getModel());
+  const { terminal, output, clear } = createCaptureTerminal();
+  initTheme("dark");
+  const mode = new InteractiveMode(runtime, { terminal, tuiMode: "regular", verbose: false });
+  await mode.init();
+  t.after(() => mode.stop());
+  for (const reason of ["aborted", "error"] as const) {
+    const code = `const neverRan = "${reason}";`;
+    const reply = fauxAssistantMessage(
+      [
+        fauxToolCall("codemode", { code }, { id: `${reason}-script` }),
+        fauxToolCall("read", { path: "never-read" }, { id: `${reason}-read` }),
+      ],
+      { stopReason: reason, errorMessage: "Interrupted generation" },
+    );
+    faux.setResponses([reply]);
+    clear();
+    await session.prompt(`Simulate ${reason}`);
+    const label = reason === "aborted" ? "response cancelled" : "response failed";
+    await t.waitFor(() => assert.ok(output().includes(`└ ${label}`), output()));
+    assert.doesNotMatch(output(), /neverRan|never-read|Script failed|codemode failed|read failed/u);
+  }
+  clear();
+  faux.setResponses([
+    fauxAssistantMessage(fauxToolCall("codemode", { code: "truncatedCall()" }), {
+      stopReason: "length",
+    }),
+    fauxAssistantMessage("Recovered"),
+  ]);
+  await session.prompt("Stop at the token limit");
+  await t.waitFor(() => assert.match(output(), /Response was truncated[\s\S]*Recovered/u));
+  assert.doesNotMatch(output(), /truncatedCall|codemode failed|Script failed/u);
+
+  await session.extensionRunner.createCommandContext().reload();
+  const ui = session.extensionRunner.getUIContext();
+  clear();
+  ui.setToolsExpanded(true);
+  await t.waitFor(() =>
+    assert.match(output(), /neverRan[\s\S]*never-read[\s\S]*Interrupted generation/u),
+  );
+  clear();
+  ui.setToolsExpanded(false);
+  await t.waitFor(() => assert.match(output(), /└ response cancelled[\s\S]*└ response failed/u));
+  assert.doesNotMatch(output(), /neverRan|never-read|truncatedCall|Script failed|codemode failed/u);
 });
 
 test("ui groups tool activity, hides thinking and reuses statusline stats", async (t) => {

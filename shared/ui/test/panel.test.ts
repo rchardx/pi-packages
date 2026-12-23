@@ -1,8 +1,40 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { stripVTControlCharacters } from "node:util";
-import { ansiTheme, assertPanel } from "../../../scripts/card-assertions.ts";
-import { panelItem, renderPanel } from "../panel.ts";
+import { ansiTheme, assertPanel, cardKeybindings } from "../../../scripts/card-assertions.ts";
+import { panelItem, panelList, renderPanel } from "../panel.ts";
+
+test("multiline lists scroll at the edges and leave exactly one gap between whole items", () => {
+  const picker = panelList(cardKeybindings(), 3, "wrap");
+  function body(index: number, rows = 33) {
+    const lines = renderPanel(ansiTheme, 40, rows, (width, height) => ({
+      title: "Jobs",
+      lines: picker.render(["A", "B", "C", "D", "E"], index, height, (name, selected) => [
+        panelItem(ansiTheme, width, selected, name, ""),
+        "Task",
+        "Running",
+      ]).lines,
+      hints: ["escape close"],
+    }));
+    const text = assertPanel(lines, 40, rows).split("\n");
+    if (rows === 1) return text;
+    if (index === 0) {
+      assert.ok(lines[1]?.includes(ansiTheme.bold("A")));
+      assert.ok(lines[5]?.includes(ansiTheme.bold("B")));
+    }
+    return text.slice(1, -1);
+  }
+  const item = (title: string) => [title, "    Task", "    Running"];
+  assert.deepEqual(body(0), [...item("› A"), "", ...item("  B"), "", ...item("  C")]);
+  assert.deepEqual(body(2), [...item("  A"), "", ...item("  B"), "", ...item("› C")]);
+  assert.deepEqual(body(3), [...item("  B"), "", ...item("  C"), "", ...item("› D")]);
+  assert.deepEqual(body(1), [...item("› B"), "", ...item("  C"), "", ...item("  D")]);
+  assert.deepEqual(body(0), [...item("› A"), "", ...item("  B"), "", ...item("  C")]);
+  assert.deepEqual(body(2, 30), [...item("  B"), "", ...item("› C")]);
+  assert.deepEqual(body(2, 20), item("› C"));
+  assert.deepEqual(body(3, 10), ["› D", "    Task"]);
+  assert.deepEqual(body(4, 1), ["› E"]);
+});
 
 test("inline panels use full width and bound their height across blank, styled and wide rows", () => {
   const theme = ansiTheme;

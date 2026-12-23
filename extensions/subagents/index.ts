@@ -15,6 +15,7 @@ import {
 } from "../../shared/agents/session.ts";
 import { formatDuration, singleLine } from "../../shared/agents/text.ts";
 import { sanitizeToolText } from "../../shared/ui/inline.ts";
+import { createNotifications } from "../../shared/ui/notification.ts";
 import {
   CHILD_ENV,
   COMMUNICATION_TOOLS,
@@ -327,7 +328,9 @@ export default function subagents(pi: ExtensionAPI) {
     return config ? formatRolesPrompt(config.roles) : undefined;
   }
 
+  const notifications = createNotifications(pi);
   const delivery = createRootDelivery(pi, {
+    display: notifications.display,
     isIdle: () => currentCtx?.isIdle(),
     takeWakeUpdate: () => mailbox.take(),
     drainBoundaryUpdates: () => mailbox.drain(),
@@ -342,8 +345,7 @@ export default function subagents(pi: ExtensionAPI) {
       const rolesSection = await getRolesPrompt();
       if (rolesSection) opts.sections.subagent_roles = rolesSection;
     }
-    const message = delivery.takeForRunStart();
-    if (message) return { message };
+    return delivery.beforeStart(event);
   });
 
   function deliverToMain(envelope: MessageEnvelope): DeliveryAck {
@@ -472,8 +474,16 @@ export default function subagents(pi: ExtensionAPI) {
     }
   });
 
-  pi.registerMessageRenderer<ResultDetails>(NOTIFICATION_TYPE, renderNotification);
-  pi.registerMessageRenderer<MessageEnvelope>(MESSAGE_TYPE, renderMessageNotification);
+  notifications.register<ResultDetails>(NOTIFICATION_TYPE, renderNotification, ({ status }) => [
+    {
+      name: "subagent",
+      notice: "result",
+      status: status === "completed" ? "ok" : status === "cancelled" ? "cancelled" : "error",
+    },
+  ]);
+  notifications.register(MESSAGE_TYPE, renderMessageNotification, () => [
+    { name: "subagent", notice: "message", status: "ok" },
+  ]);
 
   pi.registerCommand("subagents", {
     description: "Show running subagents (or stop <id>)",

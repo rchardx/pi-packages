@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { stripVTControlCharacters } from "node:util";
 import { fauxAssistantMessage, fauxThinking, fauxToolCall } from "@earendil-works/pi-ai";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
-import type { Component } from "@earendil-works/pi-tui";
+import { type Component, Text } from "@earendil-works/pi-tui";
 import { ansiTheme } from "../../../scripts/card-assertions.ts";
 import { Conversation } from "../src/conversation.ts";
 
@@ -20,7 +20,7 @@ function render(...views: Component[]) {
   return views.flatMap((v) => v.render(80)).map(stripVTControlCharacters);
 }
 
-test("one line repaints in call order as parallel results arrive, change or expand", (t) => {
+test("the summary repaints in call order as parallel results arrive, change or expand", (t) => {
   const history = SessionManager.inMemory();
   const scan = t.mock.method(history, "buildContextEntries");
   calls(history, "a", "b");
@@ -34,7 +34,7 @@ test("one line repaints in call order as parallel results arrive, change or expa
   a.update([{ name: "edit", status: "ok" }]);
   b.update([{ name: "read", status: "error" }]);
   assert.deepEqual(render(...rows), [" └ edit · read failed"]);
-  a.update([]);
+  a.update(undefined);
   assert.deepEqual(render(...rows), [" └ read failed"]);
   a.update([{ name: "edit", status: "ok" }]);
   history.appendCustomEntry("hidden", {});
@@ -51,12 +51,24 @@ test("one line repaints in call order as parallel results arrive, change or expa
 
 test("branch changes discard abandoned slots and compaction separates retained activity", () => {
   const history = SessionManager.inMemory();
-  const view = new Conversation(history);
+  const view = new Conversation(
+    history,
+    new Map([
+      [
+        "update",
+        {
+          activity: () => [{ name: "subagent", notice: "message", status: "ok" }],
+          render: (message) => new Text(String(message.content), 0, 0),
+        },
+      ],
+    ]),
+  );
   const first = calls(history, "a");
-  const kept = calls(history, "b");
+  const kept = history.appendCustomMessageEntry("update", "before", false, {});
+  const last = calls(history, "b");
   calls(history, "lost");
   assert.ok(view.tool("lost"));
-  history.branch(kept);
+  history.branch(last);
   assert.equal(view.tool("lost"), undefined);
   assert.ok(view.tool("a"));
   history.appendCompaction("summary", kept, 2000);
@@ -70,7 +82,24 @@ test("branch changes discard abandoned slots and compaction separates retained a
   };
   const before = read("b");
   const after = read("c");
-  assert.deepEqual(render(before, after), ["└ read", "└ read"]);
+  assert.deepEqual(render(before, after), ["├ read", "└ subagent (1 message)", "└ read"]);
+  history.appendCustomMessageEntry("update", "while folded", false, {});
+  assert.deepEqual(render(after), ["├ read", "└ subagent (1 message)"]);
+  const current = view.tool("c");
+  assert.ok(current);
+  const expanded = current.expanded(
+    { expanded: true, outputPad: 0, keyText: () => "", keyHint: () => "" },
+    ansiTheme,
+  );
+  assert.deepEqual(
+    render(expanded).map((line) => line.trim()),
+    ["while folded"],
+  );
+  history.appendCustomMessageEntry("update", "while expanded", false, {});
+  assert.deepEqual(
+    render(expanded).map((line) => line.trim()),
+    ["while folded", "", "while expanded"],
+  );
   history.branch(first);
   assert.equal(view.tool("c"), undefined);
   assert.deepEqual(render(read("a")), ["└ read"]);
