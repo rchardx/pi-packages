@@ -274,6 +274,16 @@ test("reserves failing operations within and across families before counts and n
     assert.deepEqual(lines(items, width), [focused]);
   }
   assert.deepEqual(lines(items, visibleWidth(expanded)), [expanded]);
+  const cancelled: Activity[] = [
+    { name: "background", notice: "background", status: "cancelled" },
+    { name: "bash_cancel", status: "error" },
+    { name: "subagent_wait", status: "error" },
+  ];
+  const all = "└ background cancelled (cancel failed) · subagent (wait failed)";
+  for (let width = visibleWidth(focused); width < visibleWidth(all); width++) {
+    assert.deepEqual(lines(cancelled, width), [focused]);
+  }
+  assert.deepEqual(lines(cancelled, visibleWidth(all)), [all]);
 });
 
 test("keeps failures visible before wide labels and notice counts on either row", () => {

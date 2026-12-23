@@ -99,7 +99,7 @@ function describe(
   theme: Theme,
   width: number,
   canClip: boolean,
-  level: "outcome" | "operation" | "full",
+  level: "outcome" | "failures" | "problems" | "full",
 ): string {
   const { name, calls, details } = group;
   let label = toolLabel(name);
@@ -112,12 +112,13 @@ function describe(
         : isChange(group) && calls.ok
           ? "accent"
           : "muted";
-  if (level === "operation") {
+  if (level === "failures" || level === "problems") {
     let head = calls.error ? `${label} failed` : label;
     let remaining = width - visibleWidth(`${head} ()`);
     const selected = new Map<string, string>();
     let single = "";
     for (const status of ["error", "cancelled"] as const) {
+      if (level === "failures" && status === "cancelled") break;
       const outcome = status === "error" ? "failed" : "cancelled";
       if (status === "cancelled" && calls.cancelled && !calls.error) {
         if (remaining < visibleWidth(" cancelled")) break;
@@ -182,11 +183,17 @@ function row(groups: Map<string, Group>, theme: Theme, remaining: number): strin
   const ordered = Array.from(groups.values(), standalone);
   const visible = new Map<Group, string>();
   const ranked = ordered.toSorted((a, b) => priority(a) - priority(b));
-  // Reserve outcomes across the row, then affected operations, then counts.
+  // Reserve group outcomes, then failing operations across the entire row
+  // before adding cancellation details or counts to any one group.
   const gap = visibleWidth(separator);
-  for (const level of ["outcome", "operation", "full"] as const) {
-    for (const group of ranked) {
-      if (level !== "full" && !issue(group)) break;
+  const problems = ranked.filter(issue);
+  for (const [level, candidates] of [
+    ["outcome", problems],
+    ["failures", problems.filter((group) => issue(group) === "failed")],
+    ["problems", problems],
+    ["full", ranked],
+  ] as const) {
+    for (const group of candidates) {
       const reserved = visible.get(group);
       // A reserved label can grow into the final separator's unused space.
       const budget = remaining + (reserved ? visibleWidth(reserved) + gap : 0);
