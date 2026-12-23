@@ -60,6 +60,12 @@ jobs:
       - run: npm run check
       - run: npm test
       - run: git diff --check
+      - name: Pack the private Pi package
+        env:
+          NIGHTLY_SHA: ${{ github.sha }}
+        run: node --experimental-strip-types scripts/nightly-pack.ts "$RUNNER_TEMP/archives"
+      - name: Verify the installed package outside the checkout
+        run: node --import tsx scripts/nightly-smoke.ts "$RUNNER_TEMP/archives"
 
   check:
     name: check

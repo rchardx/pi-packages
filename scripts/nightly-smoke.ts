@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { startMockModel, waitFor } from "./mock-model.ts";
-import { assetName, loadPackages } from "./nightly-pack.ts";
+import { loadManifest, NIGHTLY_ASSET } from "./nightly-pack.ts";
 
 const workerReport = "Installed worker ready";
 const scriptPath = fileURLToPath(import.meta.url);
@@ -19,16 +19,9 @@ async function verifyInstalled(
 ): Promise<void> {
   const cwd = join(root, "work");
   const agentDir = join(root, "agent");
-  const packages = await loadPackages(repoRoot);
-  const sources = packages.map((pkg) => join(root, "node_modules", ...pkg.name.split("/")));
-  const extensionSources = packages
-    .filter(
-      (pkg) =>
-        typeof pkg.manifest.pi === "object" &&
-        pkg.manifest.pi !== null &&
-        "extensions" in pkg.manifest.pi,
-    )
-    .map((pkg) => join(root, "node_modules", ...pkg.name.split("/")));
+  const { name, pi } = loadManifest(repoRoot);
+  const source = join(root, "node_modules", name);
+  const entrypoints = pi.extensions.map((entry) => join(source, entry));
   const fetch = globalThis.fetch;
   let blocked = 0;
   let allowMock = false;
@@ -50,7 +43,7 @@ async function verifyInstalled(
     SettingsManager,
     VERSION,
   } = await import("@earendil-works/pi-coding-agent");
-  await writeFile(join(agentDir, "settings.json"), JSON.stringify({ packages: sources }));
+  await writeFile(join(agentDir, "settings.json"), JSON.stringify({ packages: [source] }));
   await writeFile(join(agentDir, "models.json"), mock.modelsJson);
   const runtime = await createAgentSessionRuntime(
     async ({ cwd: targetCwd, agentDir: targetAgentDir, sessionManager }) => {
@@ -93,7 +86,7 @@ async function verifyInstalled(
         .filter((extension) => extension.sourceInfo.origin === "package")
         .map((extension) => extension.resolvedPath)
         .sort(),
-      extensionSources.map((source) => join(source, "index.ts")).sort(),
+      entrypoints.sort(),
       "Pi must discover all installed package entrypoints through settings.packages",
     );
     const loadedSkills = loader.getSkills();
@@ -103,14 +96,11 @@ async function verifyInstalled(
       [],
       "Installed skills must load without diagnostics",
     );
-    assert.equal(skillCount, 2, "Installed skills package must expose two workflow skills");
+    assert.equal(skillCount, 2, "Installed package must expose two workflow skills");
     for (const skillName of ["design-review", "review-and-resolve"]) {
       const discovered = loadedSkills.skills.find((skill) => skill.name === skillName);
       assert.ok(discovered, `Pi must discover installed ${skillName} skill`);
-      assert.equal(
-        discovered.filePath,
-        join(root, "node_modules", "@rchardx", "pi-skills", "skills", skillName, "SKILL.md"),
-      );
+      assert.equal(discovered.filePath, join(source, "skills", skillName, "SKILL.md"));
     }
 
     const { session } = runtime;
@@ -122,16 +112,16 @@ async function verifyInstalled(
       ["bash_cancel", "background"],
       ["subagent", "subagents"],
       ["subagent_cancel", "subagents"],
+      ["subagent_list", "subagents"],
+      ["subagent_send", "subagents"],
+      ["subagent_wait", "subagents"],
       ["swarm", "swarm"],
       ["web_search", "web-access"],
       ["web_fetch", "web-access"],
-    ]) {
+    ] as const) {
       const info = session.getAllTools().find((tool) => tool.name === name);
       assert.ok(info, `Missing installed tool: ${name}`);
-      assert.equal(
-        info.sourceInfo.path,
-        join(root, "node_modules", "@rchardx", `pi-${owner}`, "index.ts"),
-      );
+      assert.equal(info.sourceInfo.path, join(source, "extensions", owner, "index.ts"));
     }
     const gatedTools = ["swarm", "web_search", "web_fetch"] as const;
     for (const name of gatedTools) assert.ok(!session.getActiveToolNames().includes(name));
@@ -209,7 +199,7 @@ async function verifyInstalled(
   assert.deepEqual(runtimeErrors, [], "Installed extension lifecycle handlers must not fail");
   assert.equal(blocked, 0, "Unexpected network requests");
   console.log(
-    `Installed smoke passed with Pi ${VERSION} on Node ${process.version}: ${extensionSources.length} package extensions and ${skillCount} skill(s) discovered/loaded; ` +
+    `Installed smoke passed with Pi ${VERSION} on Node ${process.version}: ${entrypoints.length} package extensions and ${skillCount} skill(s) discovered/loaded; ` +
       "foreground bash; ask/background/subagent/swarm mode guards; empty subagent cancellation; " +
       "web search/fetch consent guards; RPC swarm worker and board delivery with a loopback model. UI loading only.",
   );
@@ -242,12 +232,8 @@ async function main(args: string[]): Promise<void> {
     args.length === 1 && archivesDir && isAbsolute(archivesDir),
     "Usage: node --import tsx scripts/nightly-smoke.ts <absolute-archives-directory>",
   );
-  const archives = (await loadPackages(repoRoot)).map((pkg) =>
-    join(archivesDir, assetName(pkg.name)),
-  );
-  for (const archive of archives) {
-    assert.ok((await stat(archive)).isFile(), `Archive is not a regular file: ${archive}`);
-  }
+  const archive = join(archivesDir, NIGHTLY_ASSET);
+  assert.ok((await stat(archive)).isFile(), `Archive is not a regular file: ${archive}`);
   const root = await mkdtemp(join(tmpdir(), "pi-nightly-smoke-"));
   try {
     const location = relative(await realpath(repoRoot), await realpath(root));
@@ -266,7 +252,8 @@ async function main(args: string[]): Promise<void> {
         "--ignore-scripts",
         "--no-audit",
         "--no-fund",
-        ...archives,
+        "--offline",
+        archive,
       ],
       root,
       120_000,
@@ -297,6 +284,7 @@ try {
   if (args[0] === "--installed" && args.length === 2 && args[1]) {
     const mock = await startMockModel(({ tools, results }) => {
       if (tools.includes("swarm_post") && results.length === 0) {
+        assert.ok(!tools.includes("swarm"), "Workers must not inherit the coordinator tool");
         return [{ name: "swarm_post", args: { to: ["coordinator"], message: workerReport } }];
       }
       return "Done";

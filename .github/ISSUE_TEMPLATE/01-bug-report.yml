@@ -1,5 +1,5 @@
 name: Bug report
-description: Report reproducible incorrect behavior in a package or repository workflow.
+description: Report a reproducible problem with an extension, skill, or repository workflow.
 labels:
   - bug
 body:
@@ -9,10 +9,10 @@ body:
         Write in English and use a concise title describing the observed problem.
         Never include API keys, tokens, private URLs, or sensitive logs.
   - type: dropdown
-    id: package
+    id: area
     attributes:
-      label: Affected package
-      description: Select the package or repository area where the bug occurs.
+      label: Affected area
+      description: Select the extension, skill, or repository area where the bug occurs.
       options:
         - ask
         - background
@@ -30,8 +30,9 @@ body:
       label: Installation method
       description: How is the package loaded in Pi?
       options:
-        - Local checkout (pi -e ./packages/...)
-        - Local checkout (pi install ./packages/...)
+        - Local checkout (pi install .)
+        - Temporary package (pi -e .)
+        - Individual extension (pi -e ./extensions/.../index.ts)
         - Nightly tarball
         - Local packed tarball
         - Other / not applicable
@@ -68,12 +69,12 @@ body:
     id: environment
     attributes:
       label: Environment
-      description: Include Pi, Node.js, OS, and commit SHA or nightly tag (plus provider if relevant).
+      description: Include Pi, Node.js, OS, and commit SHA or nightly version (plus provider if relevant).
       placeholder: |
         - Pi: <output of pi --version>
         - Node.js: 22.19.0
         - OS: Linux / macOS / Windows
-        - Package revision: main (<sha>) or nightly (<tag>)
+        - Package revision: main (<sha>) or nightly (<version>)
     validations:
       required: true
   - type: textarea
