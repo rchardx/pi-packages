@@ -1,9 +1,8 @@
 import { type Static, Type } from "typebox";
-import { MAX_MESSAGE_BYTES, MAX_TASK_BYTES } from "../../subagents/src/protocol.ts";
+import { MAX_MESSAGE_BYTES, MAX_TASK_BYTES } from "../../subagents/src/bridge.ts";
 
 export const SWARM_WORKER_ENV = "PI_SWARM_WORKER";
 
-export const SWARM_TOOL_NAME = "swarm";
 export const SWARM_POST_TOOL_NAME = "swarm_post";
 export const SWARM_NOTIFICATION_TYPE = "swarm:board";
 

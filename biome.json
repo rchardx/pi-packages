@@ -41,7 +41,7 @@
       }
     },
     {
-      "includes": ["extensions/*/index.ts", "extensions/*/src/**/*.ts"],
+      "includes": ["extensions/**/*.ts"],
       "linter": {
         "rules": {
           "style": {
@@ -52,6 +52,14 @@
                   {
                     "group": ["**/../ui/**", "**/extensions/ui/**"],
                     "message": "Import presentation helpers from shared/ui, not the UI extension."
+                  },
+                  {
+                    "group": ["**/subagents/**", "!**/subagents/src/bridge.ts"],
+                    "message": "Use only the Subagents worker contract in subagents/src/bridge.ts."
+                  },
+                  {
+                    "group": ["**/swarm/**"],
+                    "message": "Swarm owns worker orchestration; other extensions must not import it."
                   }
                 ]
               }

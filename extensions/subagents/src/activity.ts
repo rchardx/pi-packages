@@ -2,18 +2,51 @@ import type {
   ToolExecutionEndEvent,
   ToolExecutionStartEvent,
 } from "@earendil-works/pi-coding-agent";
-import {
-  type ActivityEntry,
-  activitySummary,
-  boundedUtf8,
-  MAX_ACTIVITY_ENTRIES,
-  MAX_PARTIAL_TEXT_BYTES,
-  type Progress,
-  record,
-  sanitizeDisplayText,
-  singleLine,
-  type ToolActivity,
-} from "./protocol.ts";
+import { boundedUtf8, record } from "../../../shared/agents/payload.ts";
+import { singleLine } from "../../../shared/agents/text.ts";
+import { sanitizeToolText } from "../../../shared/ui/inline.ts";
+
+export const MAX_REPORT_BYTES = 32 * 1024;
+const MAX_PARTIAL_TEXT_BYTES = 8 * 1024;
+/** Room for the last assistant message plus the recent tool activity lines. */
+export const MAX_PROGRESS_BYTES = 16 * 1024;
+export const MAX_HEADLINE_BYTES = 8 * 1024;
+export const MAX_ACTIVITY_ENTRIES = 8;
+export const MAX_ACTIVITY_SUMMARY_BYTES = 768;
+
+interface ActivityEntry {
+  summary: string;
+  state: "running" | "ok" | "error";
+}
+
+export interface ToolActivity {
+  total: number;
+  running: number;
+  /** Bounded, oldest event first. Tool call IDs never leave the child. */
+  entries: readonly ActivityEntry[];
+}
+
+export interface Progress {
+  requests: number;
+  tokens: number;
+  /** Opaque report text; tool lines are rendered from activity only on interruption. */
+  partial?: string;
+  activity?: ToolActivity;
+}
+
+export function activitySummary(text: string): string {
+  return boundedUtf8(
+    singleLine(text, Infinity).replace(/[\p{Cs}\p{Bidi_Control}]/gu, "\uFFFD"),
+    MAX_ACTIVITY_SUMMARY_BYTES,
+    "…",
+  );
+}
+
+/** With progress, each part has its own allowance, so a long error cannot crowd it out. */
+export function formatIncompleteReport(headline: string, partial?: string): string {
+  if (!partial) return boundedUtf8(headline, MAX_REPORT_BYTES);
+  return `${boundedUtf8(headline, MAX_HEADLINE_BYTES)}\n\n${boundedUtf8(partial, MAX_PROGRESS_BYTES)}`;
+}
 
 const PATH_TOOLS = new Set(["read", "write", "edit", "ls"]);
 const SEARCH_TOOLS = new Set(["grep", "find"]);
@@ -75,7 +108,7 @@ export class ActivityWindow {
 /** Reserve half the IPC budget for activity, including on quote-heavy JSON lines. */
 export function partialText(text: string): string {
   const clean = boundedUtf8(
-    sanitizeDisplayText(text).replace(/\p{Cs}/gu, "\uFFFD"),
+    sanitizeToolText(text).replace(/\p{Cs}/gu, "\uFFFD"),
     MAX_PARTIAL_TEXT_BYTES,
   );
   const escaped = Buffer.byteLength(JSON.stringify(clean)) - 2;

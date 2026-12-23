@@ -1,26 +1,39 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { getAgentDir } from "@earendil-works/pi-coding-agent";
-import {
-  DEADLINE_MS,
-  isRoleName,
-  MANAGEMENT_TOOLS,
-  MAX_CONCURRENT,
-  MAX_REQUESTS,
-  MAX_ROLE_DESCRIPTION_BYTES,
-  MAX_ROLE_INSTRUCTIONS_BYTES,
-  MAX_ROLE_TOOLS,
-  record,
-  THINKING_LEVELS,
-  type ThinkingLevel,
-} from "./protocol.ts";
+import { type ExtensionAPI, getAgentDir } from "@earendil-works/pi-coding-agent";
+import { record } from "../../../shared/agents/payload.ts";
+import { MANAGEMENT_TOOLS } from "./bridge.ts";
+
+const ROLE_NAME_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/u;
+const RESERVED_OBJECT_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+export const MAX_ROLE_DESCRIPTION_BYTES = 512;
+export const MAX_ROLE_INSTRUCTIONS_BYTES = 16 * 1024;
+export const MAX_ROLE_TOOLS = 128;
+export const MAX_CONCURRENT = 8;
+export const MAX_REQUESTS = 64;
+export const DEADLINE_MS = 30 * 60_000;
+
+export type RoleThinkingLevel = ReturnType<ExtensionAPI["getThinkingLevel"]>;
+const THINKING_LEVELS = [
+  "off",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+] as const satisfies readonly RoleThinkingLevel[];
 
 /** setTimeout's maximum delay in seconds; larger deadlines cannot be represented. */
 export const MAX_DEADLINE_SECONDS = 2_147_483;
 
-export { THINKING_LEVELS };
-export type RoleThinkingLevel = ThinkingLevel;
 const THINKING_LEVEL_SET: ReadonlySet<string> = new Set(THINKING_LEVELS);
+
+function isRoleName(value: unknown): value is string {
+  return (
+    typeof value === "string" && ROLE_NAME_PATTERN.test(value) && !RESERVED_OBJECT_KEYS.has(value)
+  );
+}
 
 function isRoleThinkingLevel(value: unknown): value is RoleThinkingLevel {
   return typeof value === "string" && THINKING_LEVEL_SET.has(value);

@@ -6,35 +6,71 @@ import type {
   ToolExecutionStartEvent,
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { ActivityWindow, formatPartialProgress, partialText } from "./activity.ts";
+import { boundedUtf8, record } from "../../../shared/agents/payload.ts";
+import { isToolReachable } from "../../../shared/agents/session.ts";
+import {
+  ActivityWindow,
+  formatIncompleteReport,
+  formatPartialProgress,
+  MAX_REPORT_BYTES,
+  type Progress,
+  partialText,
+} from "./activity.ts";
+import { CHILD_ENV, type DeliveryAck, type Result, subagentChildBridge } from "./bridge.ts";
 import {
   AgentInbox,
   formatWaitOutcome,
+  MAX_INBOX_MESSAGES,
+  MAX_WAIT_SECONDS,
   messageParameter,
   SubagentSendOutputSchema,
   waitTimeoutParameter,
 } from "./inbox.ts";
-import { formatMessage } from "./notify.ts";
+import { formatMessage, MESSAGE_TYPE } from "./notify.ts";
 import {
-  boundedUtf8,
-  CHILD_ENV,
   type ChildConfig,
-  childInstructions,
-  type DeliveryAck,
-  formatIncompleteReport,
   hasNonZeroUsage,
-  isToolReachable,
   MAIN_AGENT_ID,
-  MAX_INBOX_MESSAGES,
-  MAX_WAIT_SECONDS,
-  MESSAGE_TYPE,
   type MessageEnvelope,
   type ParentToChildMessage,
-  type Progress,
-  type Result,
-  record,
-  subagentChildBridge,
 } from "./protocol.ts";
+
+const SHARED_CHILD_INSTRUCTIONS = [
+  "Operate strictly within your assigned scope; the working directory is shared with other agents and changes are not rolled back, so preserve unrelated work.",
+  "Report blockers or out-of-scope decisions rather than guessing beyond your assignment.",
+];
+
+const CHILD_INSTRUCTIONS = [
+  "You are a subagent executing a delegated responsibility.",
+  ...SHARED_CHILD_INSTRUCTIONS,
+  'Messages from the parent ("main") refine or redirect your assignment.',
+  "Finish with a concise report covering work completed, files changed, verification results, and remaining risks.",
+].join("\n");
+
+export function childInstructions(
+  communication: { canSend: boolean; canWait: boolean },
+  role?: string,
+  roleInstructions?: string,
+  managed = false,
+): string {
+  const lines = managed ? [...SHARED_CHILD_INSTRUCTIONS] : [CHILD_INSTRUCTIONS];
+  if (role) lines.push(`Your assigned role is ${role}.`);
+  if (!managed) {
+    if (communication.canSend) {
+      lines.push("Use subagent_send to message the parent.");
+    }
+    if (communication.canWait) {
+      lines.push(
+        "If you need a reply from the parent, call subagent_wait instead of giving a final answer. A final answer ends your task unless a message is already queued.",
+      );
+    }
+  }
+  const base = lines.join("\n");
+  const extra = roleInstructions?.trim();
+  if (!extra) return base;
+  const heading = role ? `Role instructions (${role}):` : "Role instructions:";
+  return `${base}\n\n${heading}\n${extra}`;
+}
 
 /** Loaded only in the managed CLI process; IPC is separate from extension stdout. */
 export default async function child(pi: ExtensionAPI) {
@@ -199,9 +235,8 @@ export default async function child(pi: ExtensionAPI) {
   };
 
   if (config.managed) {
-    subagentChildBridge.register(pi, {
-      callParent: (payload: unknown, signal?: AbortSignal) =>
-        sendIpcRequest({ type: "extension_call", payload }, signal),
+    subagentChildBridge.register(pi.events, {
+      callParent: (payload, signal) => sendIpcRequest({ type: "extension_call", payload }, signal),
     });
   } else {
     // A child runs headless, so these tools carry no renderers.
@@ -431,7 +466,7 @@ export default async function child(pi: ExtensionAPI) {
       lastAssistantText = partialText(trimmedText);
     }
     if (message.stopReason === "stop" && trimmedText.length > 0) {
-      lastOutcome = { status: "completed", report: boundedUtf8(text) };
+      lastOutcome = { status: "completed", report: boundedUtf8(text, MAX_REPORT_BYTES) };
     } else if (message.stopReason === "length") {
       lastOutcome = {
         status: "limit_reached",

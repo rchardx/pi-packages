@@ -1,24 +1,21 @@
 import assert from "node:assert/strict";
-import { test, type TestContext } from "node:test";
+import { type TestContext, test } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { stripVTControlCharacters } from "node:util";
-import {
-  type ExtensionContext,
-  type ExtensionToolContext,
-  initTheme,
-  type Theme,
-} from "@earendil-works/pi-coding-agent";
+import { type ExtensionContext, initTheme, type Theme } from "@earendil-works/pi-coding-agent";
 import {
   type Component,
   CURSOR_MARKER,
   KeybindingsManager,
   TUI_KEYBINDINGS,
 } from "@earendil-works/pi-tui";
-import type {
-  ManagedChildHandle,
-  ManagedSpawnRequest,
-  SubagentHostBridge,
-} from "../../subagents/src/protocol.ts";
+import {
+  ansiTheme,
+  assertCardLines,
+  assertCompactRow,
+  mockInspector,
+} from "../../../scripts/card-assertions.ts";
+import type { ManagedChildHandle, ManagedSpawnRequest } from "../../subagents/src/bridge.ts";
 import { completeSwarmArgs } from "../index.ts";
 import { formatRosterSection, formatStatusReport, SwarmBoard } from "../src/board.ts";
 import { inspectSwarm, type SwarmViewer } from "../src/inspector.ts";
@@ -35,13 +32,6 @@ import {
   validateWorkerName,
 } from "../src/protocol.ts";
 import { formatStatusBarText, renderBoardNotification, swarmRenderer } from "../src/render.ts";
-
-import {
-  ansiTheme,
-  assertCardLines,
-  assertCompactRow,
-  mockInspector,
-} from "../../../scripts/card-assertions.ts";
 
 function gate() {
   let release!: () => void;
@@ -94,22 +84,15 @@ function fixture() {
         return { status: "cancelled", report: "Cancelled.", requests: 0, tokens: 0 };
       },
     };
-    const bridge: SubagentHostBridge = {
-      async getRolesPrompt() {
-        return undefined;
-      },
-      async spawn(req, _ctx, combinedSignal) {
+    const result = await board.add(
+      async (req, combinedSignal) => {
         request = req;
         assert.equal(req.env?.[SWARM_WORKER_ENV], name);
         if (startup) await startup;
-        if (!ignoreSpawnAbort) combinedSignal?.throwIfAborted();
+        if (!ignoreSpawnAbort) combinedSignal.throwIfAborted();
         return handle;
       },
-    };
-    const result = await board.add(
-      bridge,
       { name, brief, ...(role !== undefined ? { role } : {}) },
-      {} as ExtensionToolContext,
       signal,
     );
     return {
@@ -179,6 +162,8 @@ test("routing isolates targeted posts from unrelated workers, deduplicates broad
   const parser = await add("parser", { role: "explorer" });
   const validator = await add("validator");
   const reviewer = await add("reviewer");
+  assert.equal(parser.request.role, "explorer");
+  assert.deepEqual(parser.request.includeTools, ["swarm_post"]);
   assert.deepEqual(parser.request.omitTools, ["swarm"]);
   assert.match(validator.request.task, /#2 \[coordinator -> @validator\]/u);
   assert.doesNotMatch(validator.request.task, /#1 \[coordinator -> @parser\]/u);

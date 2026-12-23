@@ -4,20 +4,18 @@ import {
   type Theme,
 } from "@earendil-works/pi-coding-agent";
 import { Markdown, Text } from "@earendil-works/pi-tui";
+import { formatDuration } from "../../../shared/agents/text.ts";
 import {
   type CompactContext,
   type CompactResult,
   compactTool,
 } from "../../../shared/ui/compact.ts";
+import { sanitizeToolText } from "../../../shared/ui/inline.ts";
+import type { Result } from "./bridge.ts";
 import type { WaitOutcome } from "./inbox.ts";
 import { statusPhrase } from "./notify.ts";
-import {
-  formatDuration,
-  MAIN_AGENT_ID,
-  type Result,
-  type RunningAgent,
-  sanitizeDisplayText,
-} from "./protocol.ts";
+import { MAIN_AGENT_ID } from "./protocol.ts";
+import type { RunningAgent } from "./tasks.ts";
 
 export type WaitDetails = WaitOutcome & { ids?: string[] };
 type LaunchArgs = { task?: string; role?: string };
@@ -25,7 +23,7 @@ type SendArgs = { to?: string; message?: string };
 type WaitArgs = { timeoutSeconds?: number; all?: boolean; ids?: string[] };
 
 function clean(value: unknown): string {
-  return typeof value === "string" ? sanitizeDisplayText(value).trim() : "";
+  return typeof value === "string" ? sanitizeToolText(value).trim() : "";
 }
 
 function shortId(value: unknown): string {

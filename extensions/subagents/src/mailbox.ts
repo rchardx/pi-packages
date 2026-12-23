@@ -1,12 +1,5 @@
-import { Waitable, type WaitOutcome } from "./inbox.ts";
-import { MAX_INBOX_MESSAGES, MAX_ROOT_WAIT_SECONDS } from "./protocol.ts";
-
-/** A session message the root agent has not been shown yet. */
-export interface Update {
-  customType: string;
-  content: string;
-  details: unknown;
-}
+import type { RootSessionUpdate } from "../../../shared/agents/session.ts";
+import { MAX_INBOX_MESSAGES, MAX_ROOT_WAIT_SECONDS, Waitable, type WaitOutcome } from "./inbox.ts";
 
 /**
  * Root-session updates owned by the extension until they are handed to Pi.
@@ -14,7 +7,8 @@ export interface Update {
  * telling extensions, so the pending count here is exact.
  */
 export class Mailbox extends Waitable {
-  private readonly updates: { update: Update; bounded: boolean; agentId?: string }[] = [];
+  private readonly updates: { update: RootSessionUpdate; bounded: boolean; agentId?: string }[] =
+    [];
   private readonly maxMessages: number;
   protected override readonly maxWaitSeconds = MAX_ROOT_WAIT_SECONDS;
 
@@ -24,7 +18,7 @@ export class Mailbox extends Waitable {
   }
 
   /** Messages from subagents are bounded; a full mailbox rejects instead of dropping. */
-  offerMessage(update: Update, agentId?: string): boolean {
+  offerMessage(update: RootSessionUpdate, agentId?: string): boolean {
     if (this.updates.filter((entry) => entry.bounded).length >= this.maxMessages) return false;
     this.updates.push({ update, bounded: true, ...(agentId !== undefined ? { agentId } : {}) });
     this.wake();
@@ -32,7 +26,7 @@ export class Mailbox extends Waitable {
   }
 
   /** Completion results are limited by the concurrency limit, not the message bound. */
-  addResult(update: Update, agentId?: string): void {
+  addResult(update: RootSessionUpdate, agentId?: string): void {
     this.updates.push({ update, bounded: false, ...(agentId !== undefined ? { agentId } : {}) });
     this.wake();
   }
@@ -70,11 +64,11 @@ export class Mailbox extends Waitable {
     return all && result.outcome === "timeout" ? { ...result, unsettled: unsettled() } : result;
   }
 
-  take(): Update | undefined {
+  take(): RootSessionUpdate | undefined {
     return this.updates.shift()?.update;
   }
 
-  drain(): Update[] {
+  drain(): RootSessionUpdate[] {
     return this.updates.splice(0).map((entry) => entry.update);
   }
 

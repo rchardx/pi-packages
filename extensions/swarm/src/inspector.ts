@@ -1,7 +1,8 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { matchesKey, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { formatDuration, singleLine } from "../../../shared/agents/text.ts";
+import { sanitizeToolText } from "../../../shared/ui/inline.ts";
 import { panelItem, renderPanel, showPanel } from "../../../shared/ui/panel.ts";
-import { formatDuration, sanitizeDisplayText, singleLine } from "../../subagents/src/protocol.ts";
 import type { SwarmBoard } from "./board.ts";
 import type { BoardPost } from "./protocol.ts";
 import { postHeading, postMarkdown } from "./render.ts";
@@ -91,7 +92,7 @@ export function inspectSwarm(
           const content = [
             heading(selected),
             theme.fg("accent", "Brief"),
-            sanitizeDisplayText(selected.brief.message).replaceAll("\t", "   "),
+            sanitizeToolText(selected.brief.message).replaceAll("\t", "   "),
           ];
           // A departed name may already belong to a different assignment.
           const posts = selected === departed ? [] : (getBoard()?.recentPosts() ?? []);

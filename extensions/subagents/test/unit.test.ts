@@ -17,18 +17,38 @@ import { completeSubagentArgs } from "../index.ts";
 import {
   ActivityWindow,
   formatActivity,
+  formatIncompleteReport,
   formatPartialProgress,
+  MAX_ACTIVITY_ENTRIES,
+  MAX_HEADLINE_BYTES,
+  MAX_PROGRESS_BYTES,
+  MAX_REPORT_BYTES,
   partialText,
 } from "../src/activity.ts";
+import { MAX_MESSAGE_BYTES, type Result } from "../src/bridge.ts";
+import { childInstructions } from "../src/child.ts";
 import { parentOptions } from "../src/cli.ts";
 import {
+  DEADLINE_MS,
   formatRolesPrompt,
   loadConfig,
+  MAX_CONCURRENT,
   MAX_DEADLINE_SECONDS,
+  MAX_REQUESTS,
+  MAX_ROLE_DESCRIPTION_BYTES,
+  MAX_ROLE_INSTRUCTIONS_BYTES,
+  MAX_ROLE_TOOLS,
   parseConfig,
   resolveRole,
 } from "../src/config.ts";
-import { AgentInbox, formatAgentList, formatWaitOutcome } from "../src/inbox.ts";
+import {
+  AgentInbox,
+  formatAgentList,
+  formatWaitOutcome,
+  MAX_ROOT_WAIT_SECONDS,
+  MAX_WAIT_SECONDS,
+  WAIT_COALESCE_MS,
+} from "../src/inbox.ts";
 import { Mailbox } from "../src/mailbox.ts";
 import {
   buildNotification,
@@ -38,34 +58,7 @@ import {
   renderMessageNotification,
   renderNotification,
 } from "../src/notify.ts";
-import {
-  boundedUtf8,
-  childInstructions,
-  DEADLINE_MS,
-  formatDuration,
-  formatIncompleteReport,
-  isPersistentHostMode,
-  isProgress,
-  isToolReachable,
-  type Launch,
-  MAX_ACTIVITY_ENTRIES,
-  MAX_CONCURRENT,
-  MAX_HEADLINE_BYTES,
-  MAX_MESSAGE_BYTES,
-  MAX_PROGRESS_BYTES,
-  MAX_REPORT_BYTES,
-  MAX_REQUESTS,
-  MAX_ROLE_DESCRIPTION_BYTES,
-  MAX_ROLE_INSTRUCTIONS_BYTES,
-  MAX_ROLE_TOOLS,
-  MAX_ROOT_WAIT_SECONDS,
-  MAX_WAIT_SECONDS,
-  type MessageEnvelope,
-  type Result,
-  sanitizeDisplayText,
-  singleLine,
-  WAIT_COALESCE_MS,
-} from "../src/protocol.ts";
+import { isProgress, type MessageEnvelope } from "../src/protocol.ts";
 import {
   cancelRenderer,
   listRenderer,
@@ -73,7 +66,7 @@ import {
   subagentRenderer,
   waitRenderer,
 } from "../src/render.ts";
-import type { Execution } from "../src/runner.ts";
+import type { Execution, Launch } from "../src/runner.ts";
 import { Tasks } from "../src/tasks.ts";
 
 const ESC = "\u001B";
@@ -278,20 +271,7 @@ test("parseConfig, resolveRole, formatRolesPrompt, and loadConfig enforce role a
   await assert.rejects(loadConfig(cfgPath), /Invalid subagents configuration/u);
 });
 
-test("child instructions respect direct, indirect and hidden communication tools", () => {
-  const reachable = (selectedTools: string[], hiddenTools: string[]) =>
-    isToolReachable("subagent", { selectedTools, hiddenTools }, true);
-  assert.ok(reachable(["subagent"], []));
-  assert.ok(reachable(["subagent", "codemode"], ["subagent"]));
-  assert.ok(!reachable(["subagent", "swarm"], ["subagent"]));
-  assert.ok(
-    !isToolReachable(
-      "subagent_wait",
-      { selectedTools: ["subagent_wait", "codemode"], hiddenTools: ["subagent_wait"] },
-      false,
-    ),
-  );
-
+test("child instructions reflect available parent messaging and the assigned role", () => {
   const readOnly = childInstructions({ canSend: false, canWait: false }, "explorer");
   assert.match(
     readOnly,
@@ -320,7 +300,7 @@ test("child instructions respect direct, indirect and hidden communication tools
   assert.match(managed, /Role instructions \(worker\):\nStay scoped\./u);
 });
 
-test("command completion exposes running IDs only in persistent modes", () => {
+test("command completion exposes running IDs", () => {
   assert.equal(completeSubagentArgs("stop ", []), null);
   const running = [
     { id: CHILD_ID, role: "explorer", startedAt: 1_000, task: "Inspect auth" },
@@ -342,27 +322,6 @@ test("command completion exposes running IDs only in persistent modes", () => {
     },
   ]);
   assert.equal(completeSubagentArgs("unknown ", running, 13_000), null);
-
-  assert.equal(isPersistentHostMode("tui"), true);
-  assert.equal(isPersistentHostMode("rpc"), true);
-  assert.equal(isPersistentHostMode("print"), false);
-  assert.equal(isPersistentHostMode("json"), false);
-});
-
-test("display helpers bound UTF-8 and strip terminal escapes", () => {
-  assert.equal(
-    sanitizeDisplayText(
-      `${ESC}[31mred${ESC}[0m\r\n${ESC}[1Anext\u0007${ESC}_Gf=100;graphics${ESC}\\ok`,
-    ),
-    "red\nnextok",
-  );
-  const emojiSummary = singleLine(`Task ${"🚀".repeat(20)}`, 10);
-  assert.equal([...emojiSummary].length, 10);
-  assert.equal(/\p{Cs}/u.test(emojiSummary), false);
-  assert.equal(formatDuration(259_200_000), "72h0m");
-
-  const utf8Cap = boundedUtf8("中文😀".repeat(200), 100);
-  assert.ok(Buffer.byteLength(utf8Cap) <= 100 && !utf8Cap.includes("\uFFFD"));
 });
 
 test("one activity window drives concurrent live summaries and interrupted reports", () => {

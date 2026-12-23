@@ -4,29 +4,55 @@ import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { getPackageDir } from "@earendil-works/pi-coding-agent";
-import { formatPartialProgress } from "./activity.ts";
+import { boundedUtf8, record } from "../../../shared/agents/payload.ts";
 import {
-  boundedUtf8,
-  CHILD_ENV,
-  type ChildConfig,
-  DEADLINE_MS,
-  type DeliveryAck,
   formatIncompleteReport,
+  formatPartialProgress,
+  MAX_REPORT_BYTES,
+  type Progress,
+} from "./activity.ts";
+import { CHILD_ENV, type DeliveryAck, type Result, type Status } from "./bridge.ts";
+import { DEADLINE_MS, MAX_REQUESTS, type RoleThinkingLevel } from "./config.ts";
+import {
+  type ChildConfig,
   isModelUsage,
   isProgress,
   isResult,
-  type Launch,
-  MAX_REQUESTS,
   type MessageEnvelope,
   type ModelUsage,
   type ParentToChildMessage,
-  type Progress,
-  type Result,
-  record,
-  STARTUP_MS,
-  STOP_GRACE_MS,
-  type Status,
 } from "./protocol.ts";
+
+const STARTUP_MS = 90_000;
+const STOP_GRACE_MS = 2_000;
+
+export interface Launch {
+  role?: string;
+  instructions?: string;
+  cwd: string;
+  provider: string;
+  model: string;
+  modelConfig?: { api: string; baseUrl: string };
+  thinking?: RoleThinkingLevel;
+  trusted: boolean;
+  extensions: string[];
+  /** Direct model exposure, restored after the CLI registers the allowed tools. */
+  activeTools: string[];
+  /** Active and indirectly callable tools that must be registered before the first prompt. */
+  requiredTools: string[];
+  /**
+   * CLI `--tools` allowlist entries (`[]` passes `--no-tools`; `undefined` omits `--tools` so Pi
+   * registers all non-excluded tools, including pending namespaces).
+   */
+  allowedTools?: string[];
+  cliFlags?: string[];
+  maxRequests?: number;
+  deadlineMs?: number;
+  keepAlive?: boolean;
+  managed?: boolean;
+  env?: Record<string, string>;
+  task: string;
+}
 
 const GROUP_POLL_MS = 20;
 const POST_KILL_POLLS = 10;
@@ -294,7 +320,10 @@ export function startChild(launch: Launch, options: RunnerOptions = {}): Executi
       case "startup_error":
         stop(
           "failed",
-          boundedUtf8(typeof message.error === "string" ? message.error : "Child startup failed."),
+          boundedUtf8(
+            typeof message.error === "string" ? message.error : "Child startup failed.",
+            MAX_REPORT_BYTES,
+          ),
         );
         break;
       case "delivery_ack":
@@ -339,7 +368,7 @@ export function startChild(launch: Launch, options: RunnerOptions = {}): Executi
   });
   child.stdin?.on("error", () => stop("failed", "Child input pipe closed."));
   child.on("error", (error) => {
-    reason ??= { status: "failed", report: boundedUtf8(error.message) };
+    reason ??= { status: "failed", report: boundedUtf8(error.message, MAX_REPORT_BYTES) };
   });
   child.on("exit", () => {
     exited = true;
@@ -361,6 +390,7 @@ export function startChild(launch: Launch, options: RunnerOptions = {}): Executi
             detail
               ? `Child exited before startup (exit ${code}).\n${detail}`
               : `Child exited before startup (exit ${code}).`,
+            MAX_REPORT_BYTES,
           ),
       ),
     );
