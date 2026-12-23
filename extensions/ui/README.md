@@ -10,17 +10,23 @@ two-line footer with inline extension statuses.
 Between messages the transcript groups activity into at most two live rows:
 
 ```text
-  ├ bash ×20 (1 failed) · read ×32 · edit ×9 · write ×2
-  └ background ×7 (1 failed) · subagent ×3 (2 results · 2 messages)
+  ├ bash ×20 (1 failed) · read ×32 · web (search ×2 · fetch) · edit ×9
+  └ background ×7 (cancel ×2) · subagent ×3 (wait ×2 · 2 results · 2 messages)
 ```
 
 - The first row shows regular operations. The second groups background
   completions, `bash_cancel`, subagent and Swarm tools, received messages,
   results and board posts. Either row can appear alone with `└`.
+- Web calls share a label when both operations appear. Distinct MCP methods
+  on one server group the same way, e.g. `docs (search ×2 · get)`. A single
+  operation keeps its usual label, e.g. `web_search ×2` or `docs/search ×2`.
+  MCP names with ambiguous separators or at the 64-character limit stay separate.
 - Counts include failed attempts, not streaming updates. A `subagent` count
-  measures launch calls, not completed children. Results and messages can
-  arrive in a later group, even if it contains no launches. When calls and
-  updates share a label, `×1` distinguishes one call from updates alone.
+  measures launches only. Management calls always appear in parentheses, as
+  in `subagent (list ×4 · wait ×3)`. Results and messages can arrive without
+  launches. `×1` distinguishes one launch from updates alone.
+- `background` counts completion notifications. Stop requests appear as
+  `cancel` beside completions or as `bash_cancel` on their own.
 - Each row follows first appearance, even for parallel calls. Narrow displays
   prioritize failures, then cancellations, then file changes. A trailing `+N` counts
   omitted groups on that row, not calls.

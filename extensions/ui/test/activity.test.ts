@@ -43,6 +43,51 @@ test("counts calls and notifications in first appearance order within each row",
   ]);
 });
 
+test("keeps a lone operation's name and groups distinct operations in first appearance order", () => {
+  const items = [
+    ...repeat(2, { name: "web_fetch", status: "ok" }),
+    ...repeat(3, { name: "mcp__docs__search", status: "ok" }),
+    ...repeat(2, { name: "bash_cancel", status: "ok" }),
+  ];
+  assert.deepEqual(lines(items), ["├ web_fetch ×2 · docs/search ×3", "└ bash_cancel ×2"]);
+  assert.deepEqual(
+    lines([
+      ...items,
+      { name: "bash", status: "ok" },
+      { name: "mcp__other__search", status: "ok" },
+      { name: "mcp__docs__get_page", status: "running" },
+      { name: "web_search", status: "ok" },
+      { name: "background", notice: "background", status: "ok" },
+    ]),
+    [
+      "├ web (fetch ×2 · search) · docs (search ×3 · get_page) · bash · other/search",
+      "└ background ×1 (cancel ×2)",
+    ],
+  );
+});
+
+test("keeps MCP servers distinct from tools, families and ambiguous names", () => {
+  const method = `${"x".repeat(44)}_1234abcd`;
+  assert.deepEqual(
+    lines(
+      [
+        "web_search",
+        "mcp__web__search",
+        "web_fetch",
+        "mcp__web__post",
+        "mcp__docs__get",
+        "mcp__docs__team__get",
+        "mcp__docs___list",
+        `mcp__docs__${method}`,
+      ].map((name) => ({ name, status: "ok" })),
+      200,
+    ),
+    [
+      `└ web (search · fetch) · mcp:web (search · post) · docs/get · docs/team__get · docs/_list · docs/${method}`,
+    ],
+  );
+});
+
 test("does not infer launches from notices or management calls", () => {
   const updates = [
     ...repeat(2, { name: "subagent", notice: "result", status: "ok" }),
@@ -66,6 +111,15 @@ test("does not infer launches from notices or management calls", () => {
     ["└ subagent ×1 (2 results · 2 messages) · swarm ×1 (1 post)"],
   );
   const starts = repeat(3, { name: "subagent", status: "ok" });
+  const actions = [
+    ...repeat(4, { name: "subagent_list", status: "ok" }),
+    ...repeat(3, { name: "subagent_wait", status: "ok" }),
+  ];
+  assert.deepEqual(lines([{ name: "subagent_list", status: "ok" }]), ["└ subagent (list)"]);
+  assert.deepEqual(lines(actions), ["└ subagent (list ×4 · wait ×3)"]);
+  assert.deepEqual(lines([...starts, ...actions, ...updates]), [
+    "└ subagent ×3 (list ×4 · wait ×3 · 2 results · 2 messages)",
+  ]);
   assert.deepEqual(lines(updates, 16), ["└ subagent…"]);
   assert.deepEqual(lines([...starts, ...updates], 16), ["└ subagent ×3"]);
   assert.deepEqual(
@@ -77,11 +131,25 @@ test("does not infer launches from notices or management calls", () => {
       { name: "subagent_cancel", status: "ok" },
       { name: "bash_cancel", status: "error" },
     ]),
-    ["└ subagent_list · subagent_wait ×2 · subagent_send · subagent_cancel · bash_cancel failed"],
+    ["└ subagent (list · wait ×2 · send · cancel) · bash_cancel failed"],
   );
 });
 
 test("attributes failures and cancellations to their calls or results", () => {
+  assert.deepEqual(
+    lines([
+      { name: "web_search", status: "cancelled" },
+      { name: "web_fetch", status: "ok" },
+      { name: "web_fetch", status: "error" },
+      { name: "background", notice: "background", status: "ok" },
+      { name: "background", notice: "background", status: "error" },
+      { name: "bash_cancel", status: "error" },
+    ]),
+    [
+      "├ web (search cancelled · fetch ×2 (1 failed))",
+      "└ background ×2 (1 failed · cancel failed)",
+    ],
+  );
   assert.deepEqual(
     lines([
       { name: "codemode", status: "error" },
@@ -173,7 +241,7 @@ test("keeps failures visible before wide labels and notice counts on either row"
       { name: "ls", status: "ok" },
       { name: "mcp__検索__very_long_tool_name", status },
       ...repeat(3, { name: "swarm", status: "ok" }),
-      { name: "subagent", notice: "result", status },
+      { name: "subagent_wait", status },
       { name: "subagent", notice: "message", status: "ok" },
     ];
     for (let width = 0; width <= 60; width++) {
@@ -185,7 +253,17 @@ test("keeps failures visible before wide labels and notice counts on either row"
     }
     const expected = `├ 検索… ${issue}`;
     assert.deepEqual(lines(items, visibleWidth(expected)), [expected, `└ suba… ${issue}`]);
-    const summary = `└ subagent (1 result · 1 ${issue} · 1 message) · +1`;
+    const focused = `└ subagent (wait ${issue})`;
+    assert.equal(lines(items, visibleWidth(focused))[1], focused);
+    const summary = `└ subagent (wait ${issue} · 1 message) · +1`;
     assert.equal(lines(items, visibleWidth(summary))[1], summary);
+    const mixed: Activity[] = [
+      { name: "mcp__docs__search", status: "ok" },
+      { name: "mcp__docs__get", status },
+      { name: "background", notice: "background", status: "ok" },
+      { name: "bash_cancel", status },
+    ];
+    const compact = `└ bash_cancel ${issue}`;
+    assert.deepEqual(lines(mixed, visibleWidth(compact)), [`├ docs/get ${issue}`, compact]);
   }
 });

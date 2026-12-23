@@ -32,8 +32,9 @@ its notification. The model receives the results at the next turn boundary,
 without interrupting the current request.
 
 In the TUI transcript, `bash` calls count as regular operations. The
-asynchronous activity row groups `bash_cancel` calls and completions such as
-`background ×7 (1 failed)`. Press `Ctrl+O` (`app.tools.expand`) to see
+asynchronous activity row shows `bash_cancel` on its own or beside completions:
+`background ×7 (cancel ×2)` means seven completion notifications and two
+stop requests. Press `Ctrl+O` (`app.tools.expand`) to see
 each job ID, outcome, command summary, elapsed time, error and captured tail.
 A cancellation measures the stop request; a completion measures the job's
 lifetime.

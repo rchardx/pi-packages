@@ -107,7 +107,7 @@ emitting `subagent:result` or waking an idle parent (an active `subagent_wait`
 resolves once no targeted children remain active).
 
 The TUI transcript groups calls and updates on the asynchronous activity
-row, for example `subagent ×3 (2 results · 2 messages)`. A successful
+row, for example `subagent ×3 (wait ×2 · 2 results · 2 messages)`. A successful
 `subagent` call means the child started, not that it finished. Incoming
 messages and results count separately from launch and management calls.
 
