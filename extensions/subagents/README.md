@@ -53,19 +53,21 @@ starting a model turn. In the TUI the live list opens above the editor
 without covering the conversation:
 
 ```text
-── Subagents ───────────────────────────────────── 2 running ──
-› 550e8400                                 8/64 turns · 1m12s
-  Implement config validation and run tests.
-  … bash npm test (+1 more)
-  explorer · 6ba7b810                        2/16 turns · 18s
-  Review documentation changes.
-  ✓ read README.md
+── Subagents ────────────────────────────────────── 2 running ──
+› 550e8400                                    8/64 turns · 1m12s
+    Implement config validation and run tests.
+    … bash npm test (+1 more)
+
+  explorer · 6ba7b810                           2/16 turns · 18s
+    Review documentation changes.
+    ✓ read README.md
 ── escape close · enter view · up/down select ──────────────────
 ```
 
-Each row shows admitted model turns against the child's `maxRequests` and
-elapsed time, including startup. Use Up/Down to select a child and Enter to see
-its budgets, token count, full UUID, task preview, and up to eight recent tool
+Each heading shows admitted model turns against the child's `maxRequests` and
+elapsed time, including startup. Up/Down selects a child and scrolls as
+needed. Page Up/Down and Home/End navigate longer lists. Press Enter to see
+budgets, token count, full UUID, task preview, and up to eight recent tool
 calls. The bars show how much of each budget has been used (`█`) or remains
 (`░`), with role overrides applied at launch:
 
@@ -104,9 +106,10 @@ records `cancelled` status, updates the status indicator, and confirms without
 emitting `subagent:result` or waking an idle parent (an active `subagent_wait`
 resolves once no targeted children remain active).
 
-In the TUI transcript, Conversation groups subagent calls with nearby tools.
-A successful `subagent` call means the child started, not that it finished.
-Each incoming message and each child result has its own line.
+The TUI transcript groups calls and updates on the asynchronous activity
+row, for example `subagent ×3 (2 results · 2 messages)`. A successful
+`subagent` call means the child started, not that it finished. Incoming
+messages and results count separately from launch and management calls.
 
 Press `Ctrl+O` (`app.tools.expand`) to see full UUIDs, tasks, wait targets and
 outcomes. A `subagent:message` shows both endpoints and the Markdown body.

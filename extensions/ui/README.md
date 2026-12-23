@@ -7,31 +7,36 @@ two-line footer with inline extension statuses.
 
 ### Conversation view
 
-By default the transcript shows one live activity line between your messages
-and the assistant's prose, rather than one row for every tool call:
+Between messages the transcript groups activity into at most two live rows:
 
 ```text
-  └ read ×4 · bash ×3 (1 failed) · edit
+  ├ bash ×20 (1 failed) · read ×32 · edit ×9 · write ×2
+  └ background ×7 (1 failed) · subagent ×3 (2 results · 2 messages)
 ```
 
-- The line updates in place. Counts include failed attempts; streaming updates
-  do not count as new calls. A failed tool does not mean the task failed.
-- The order follows first appearance, even for parallel calls. Narrow displays
-  favor failures, cancellations and file changes. A trailing
-  `+N` counts omitted groups, not calls.
-- Assistant text starts a new segment; thinking and tool-only replies do not.
-  Aborted or failed replies, user shell commands and compaction break groups.
-  Temporary Pi notices are not conversation boundaries. Pi still owns inline
-  images, the working indicator and the original messages.
-- Built-in, MCP, Codemode and bundled tools participate. Ask has its own
-  summary and keeps its live form. Other tools keep their registered renderers.
-  The summary omits arguments, output, truncation notices and timings.
-- Background completions, subagent results, incoming messages and Swarm
-  board updates each occupy one line. They do not count as tool calls.
-- Expand with `Ctrl+O` for the original calls, syntax-highlighted file
-  content, edit diffs, command output and recovery paths. Collapse to resume
-  the summary. Fullscreen left-click toggles the individual tool that hosts
-  the line; other collapsed calls remain summarized.
+- The first row shows regular operations. The second groups background
+  completions, `bash_cancel`, subagent and Swarm tools, received messages,
+  results and board posts. Either row can appear alone with `└`.
+- Counts include failed attempts, not streaming updates. A `subagent` count
+  measures launch calls, not completed children. Results and messages can
+  arrive in a later group, even if it contains no launches.
+- Each row follows first appearance, even for parallel calls. Narrow displays
+  favor failures, cancellations and file changes. A trailing `+N` counts
+  omitted groups on that row, not calls.
+- User messages, shell commands, assistant prose and compaction separate
+  groups. Thinking and tool-only replies do not. Ask keeps its live form;
+  submitting or cancelling it adds no row and does not split the group.
+  A tool error still shows as `ask failed`.
+- Press `Ctrl+O` for the original calls, answers, diffs, command output,
+  recovery paths and full notifications. Collapse to resume the summary.
+  Fullscreen left-click toggles the tool hosting the summary; other
+  collapsed calls remain summarized. Unrelated tools and messages keep
+  their own renderers.
+
+A folded notification stays in the session and model context. It borrows
+the preceding tool or notification row instead of allocating an empty line.
+Pi still mounts separate rows for notifications saved with `display: true`
+in older sessions. Conversation does not rewrite history.
 
 ### Codemode activity
 
@@ -39,9 +44,15 @@ A script contributes its actual nested calls, not an extra `codemode` count.
 A direct read and two reads in a script show as `read ×3`. Each update replaces
 that script's snapshot. Successful scripts with no reported calls (including
 pure store operations) add no row. Nested failures and cancellations count even
-when handled. An outer failure adds `script failed` only if no nested failure
-already accounts for it; Pi does not identify the cause. Expanding restores
-the individual scripts, arguments, results and diagnostics.
+when handled. An outer failure adds `codemode failed` only if no nested
+failure already accounts for it. Expanding restores the individual scripts,
+arguments, results and diagnostics.
+
+When a reply fails or is cancelled during generation, Pi can report errors
+for unfinished calls that never ran. The summary shows `response failed`
+or `response cancelled` once instead of counting them as failed tools.
+For replies cut short by a token limit, Pi already displays a truncation
+notice.
 
 ### Rendering helpers
 
@@ -59,19 +70,25 @@ or building unpadded expanded components.
 
 ### Inspector panels
 
-The `/background`, `/subagents`, `/context` and `/trace` inspectors open above the
-editor. They span the terminal width without covering the conversation or
+The `/background`, `/subagents`, `/swarm`, `/context` and `/trace` inspectors open
+above the editor. They span the terminal width without covering the conversation or
 replacing the draft. The panel takes at most 40% of the rows (minimum one).
 The title and shortcuts sit in horizontal rules when space allows. A `›`
 marks the selection without a background highlight.
+
+Job, agent and Swarm lists separate entries with a blank line and indent
+details under bold headings. Up/Down moves the selection, scrolling only
+at the viewport edges. Page Up/Down moves by a page of entries; Home/End
+jumps to either end. When the list scrolls, the shortcut bar shows the
+position (for example `3/5`) if it fits.
 
 The panel owns navigation until closed. A blocking question temporarily
 takes its place; the panel resumes when focus returns to the editor.
 Closing the panel returns keyboard input to the unchanged draft.
 
 The [shared panel module](../../shared/ui/panel.ts) provides `showPanel` for mounting and
-focus, `renderPanel` for layout and `panelItem` for selectable rows.
-Callers own selection, scrolling and updates.
+focus, `renderPanel` for layout, `panelItem` for headings and `panelList` for
+multi-line list navigation. Callers own selection and updates.
 
 ### Request trace
 

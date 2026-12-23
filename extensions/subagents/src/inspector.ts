@@ -1,7 +1,7 @@
 import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import { matchesKey, ScrollView, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { formatDuration } from "../../../shared/agents/text.ts";
-import { panelItem, renderPanel, showPanel } from "../../../shared/ui/panel.ts";
+import { panelItem, panelList, renderPanel, showPanel } from "../../../shared/ui/panel.ts";
 import { activitySummary, formatActivity } from "./activity.ts";
 import { statusPhrase } from "./notify.ts";
 import type { Task, Tasks } from "./tasks.ts";
@@ -70,6 +70,7 @@ export async function inspectSubagents(ctx: ExtensionContext, tasks: Tasks, firs
       const up = keys.getKeys("tui.select.up")[0];
       const down = keys.getKeys("tui.select.down")[0];
       const arrows = [up, down].filter(Boolean).join("/");
+      const picker = panelList(keys, 3, "wrap");
       let selected = first;
       let detail = false;
       const view = new ScrollView(
@@ -113,30 +114,28 @@ export async function inspectSubagents(ctx: ExtensionContext, tasks: Tasks, firs
 
       function renderList(width: number, height: number) {
         const { rows, index, running } = list();
-        const size = Math.max(1, Math.floor(height / 3));
-        const start = Math.max(0, Math.min(index - Math.floor(size / 2), rows.length - size));
-        const lines = [];
-        for (const task of rows.slice(start, start + size)) {
+        const { lines, position } = picker.render(rows, index, height, (task, current) => {
           const info = describe(task);
           const id = task.id.slice(0, 8);
           const label = task.role ? `${activitySummary(task.role)} · ${id}` : id;
           const metadata = `${info.turns} turns · ${info.elapsed}`;
           const compact = width < metadata.length + 20;
-          lines.push(
+          return [
             panelItem(
               theme,
               width,
-              task.id === selected.id,
+              current,
               compact ? `${info.turns} · ${info.elapsed}  ${id}` : label,
               compact ? "" : metadata,
             ),
-            `  ${info.task}`,
-            theme.fg("muted", `  ${info.status ?? formatActivity(info.activity)}`),
-          );
-        }
+            info.task,
+            theme.fg("muted", info.status ?? formatActivity(info.activity)),
+          ];
+        });
         const hints = [`${cancel ?? "escape"} close`];
         if (confirm) hints.push(`${confirm} view`);
         if (arrows) hints.push(`${arrows} select`);
+        if (position) hints.push(position);
         return { title: "Subagents", status: `${running} running`, lines, hints };
       }
 
@@ -144,14 +143,12 @@ export async function inspectSubagents(ctx: ExtensionContext, tasks: Tasks, firs
         dispose: unwatch,
         invalidate: () => view.invalidate(),
         handleInput(data) {
-          const previous = keys.matches(data, "tui.select.up");
-          const next = keys.matches(data, "tui.select.down");
           if (keys.matches(data, "tui.select.cancel") || (!cancel && matchesKey(data, "escape"))) {
             if (!detail) return close();
             detail = false;
           } else if (detail) {
-            if (previous) view.scrollBy(-1);
-            else if (next) view.scrollBy(1);
+            if (keys.matches(data, "tui.select.up")) view.scrollBy(-1);
+            else if (keys.matches(data, "tui.select.down")) view.scrollBy(1);
             else if (keys.matches(data, "tui.select.pageUp")) view.scrollBy(-view.viewportHeight);
             else if (keys.matches(data, "tui.select.pageDown")) view.scrollBy(view.viewportHeight);
             else if (matchesKey(data, "home")) view.scrollToStart();
@@ -160,10 +157,12 @@ export async function inspectSubagents(ctx: ExtensionContext, tasks: Tasks, firs
           } else if (keys.matches(data, "tui.select.confirm")) {
             detail = true;
             view.scrollToStart();
-          } else if (previous || next) {
+          } else {
             const { rows, index } = list();
-            selected = rows[(index + (previous ? -1 : 1) + rows.length) % rows.length] ?? selected;
-          } else return;
+            const next = picker.select(data, index, rows.length);
+            if (next === undefined) return;
+            selected = rows[next] ?? selected;
+          }
           tui.requestRender();
         },
         render(width) {

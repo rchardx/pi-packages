@@ -473,7 +473,7 @@ test("turn start and status consume one shared cursor, but read-only inspection 
   view.key("\t");
   assert.match(
     view.render(),
-    /\[Board\][\s\S]*Peer detail\n› #4 \[b → @a\]\s+Peer report Details/u,
+    /\[Board\][\s\S]*Peer detail\n\n› #4 \[b → @a\]\s+Peer report Details/u,
   );
   view.key("\r");
   assert.match(view.render(), /#4 \[b → @a\]\nPeer report[\s\S]*Details/u);
@@ -602,7 +602,7 @@ test("Board tracks post IDs through late startup, remapped navigation and live u
   assert.match(view.render(), /\[Workers\].*Board[\s\S]*b Board/u);
   view.key("j");
   view.key("b");
-  view.terminal.rows = 15;
+  view.terminal.rows = 18;
   assert.match(view.render(18), /Board[\s\S]*› #3/u);
   assert.match(
     view.render(),
@@ -614,10 +614,11 @@ test("Board tracks post IDs through late startup, remapped navigation and live u
   startup.release();
   await pending;
   assert.ok(view.renders() > renders);
-  assert.match(view.render(), /#2 .*\n.*Task second\n› #3/u);
+  assert.match(view.render(), /\n {2}#2 .*\n {4}Task second\n\n› #3[\s\S]*k\/j select · 3\/3/u);
   view.key("\r");
   assert.match(view.render(), /› #3/u);
   view.key("v");
+  view.terminal.rows = 15;
   for (const width of [1, 18, 80]) view.render(width);
   const raw = view.panel()?.render(80).join("") ?? "";
   for (const seq of unsafe) assert.ok(!raw.includes(seq));
@@ -630,6 +631,7 @@ test("Board tracks post IDs through late startup, remapped navigation and live u
   view.key("u");
   assert.match(view.render(), /Ready Inspect/u);
   view.key("q");
+  view.terminal.rows = 18;
   assert.match(view.render(), /› #3/u);
   view.key("d");
   assert.match(view.render(), /› #4/u);
@@ -638,8 +640,11 @@ test("Board tracks post IDs through late startup, remapped navigation and live u
   view.key("\u001b[H");
   assert.match(view.render(), /› #1/u);
   view.key("j");
+  assert.match(view.render(), /\n {2}#1 .*\n {4}Task first\n\n› #2/u);
+  view.key("j");
+  assert.match(view.render(), /\n {2}#2 .*\n {4}Task second\n\n› #3/u);
   view.key("k");
-  assert.match(view.render(), /› #1/u);
+  assert.match(view.render(), /› #2 .*\n {4}Task second\n\n {2}#3/u);
   view.key("b");
   assert.match(view.render(), /› @second/u);
   view.key("q");
@@ -694,7 +699,7 @@ test("Workers follows the selected assignment across roster changes, eviction an
   assert.ok(view.renders() > 0);
   assert.match(view.render(), /q close · tab Board · v view · k\/j select/u);
   view.key("j");
-  assert.match(view.render(), /› @second · starting · explorer/u);
+  assert.match(view.render(), /\n {4}Task first\n\n› @second · starting · explorer/u);
   startup.release();
   const second = await pending;
   await board.kill("first");

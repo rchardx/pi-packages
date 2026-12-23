@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import type { BeforeAgentStartEvent } from "@earendil-works/pi-coding-agent";
 import { boundedUtf8 } from "../payload.ts";
 import {
   createRootDelivery,
@@ -43,6 +44,10 @@ test("each root delivery owns its wake, boundary drafts, abort and shutdown", ()
         },
       },
       {
+        display: (position) =>
+          Array.isArray(position)
+            ? !position.some((entry) => entry.type === "custom_message")
+            : position.messageType === "user",
         isIdle: () => idle,
         takeWakeUpdate: () => queue.shift(),
         drainBoundaryUpdates: () => queue.splice(0),
@@ -59,20 +64,25 @@ test("each root delivery owns its wake, boundary drafts, abort and shutdown", ()
     ["wake", true],
     ["other", true],
   ]);
-  assert.deepEqual(first.takeForRunStart(), { ...update("start"), display: true });
+  const wake = { messageType: "custom" } as BeforeAgentStartEvent;
+  assert.deepEqual(first.beforeStart(wake), { message: { ...update("start"), display: false } });
   first.close();
-  assert.equal(first.takeForRunStart(), undefined);
+  assert.equal(first.beforeStart(wake), undefined);
   assert.equal(first.atBoundary({ entries: [] }), undefined);
   first.onSettled({ type: "agent_settled", aborted: true });
   assert.equal(sent.length, 2);
 
   idle = false;
-  const queue = [update("during")];
+  const queue = [update("during"), update("next")];
   const active = delivery(queue);
   active.wakeIdle();
   const prior = { type: "custom" as const, customType: "prior" };
   assert.deepEqual(active.atBoundary({ entries: [prior] }), {
-    entries: [prior, { type: "custom_message", ...update("during"), display: true }],
+    entries: [
+      prior,
+      { type: "custom_message", ...update("during"), display: true },
+      { type: "custom_message", ...update("next"), display: false },
+    ],
     continue: true,
   });
   assert.equal(active.atBoundary({ entries: [] }), undefined);
@@ -81,7 +91,7 @@ test("each root delivery owns its wake, boundary drafts, abort and shutdown", ()
   idle = true;
   active.onSettled({ type: "agent_settled", aborted: true });
   assert.deepEqual(sent.slice(2), [["after-abort", false]]);
-  assert.equal(active.takeForRunStart(), undefined);
+  assert.equal(active.beforeStart(wake), undefined);
 });
 
 test("agent summaries strip terminal controls and keep character and byte limits separate", () => {

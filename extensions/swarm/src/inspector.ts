@@ -2,7 +2,7 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { matchesKey, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { formatDuration, singleLine } from "../../../shared/agents/text.ts";
 import { sanitizeToolText } from "../../../shared/ui/inline.ts";
-import { panelItem, renderPanel, showPanel } from "../../../shared/ui/panel.ts";
+import { panelItem, panelList, renderPanel, showPanel } from "../../../shared/ui/panel.ts";
 import type { SwarmBoard } from "./board.ts";
 import type { BoardPost } from "./protocol.ts";
 import { postHeading, postMarkdown } from "./render.ts";
@@ -25,7 +25,10 @@ export function inspectSwarm(
     const arrows = [keys.getKeys("tui.select.up")[0], keys.getKeys("tui.select.down")[0]]
       .filter(Boolean)
       .join("/");
+    const workerList = panelList(keys, 2, "clamp");
+    const postList = panelList(keys, 2, "clamp");
     let boardTab = false;
+    const picker = () => (boardTab ? postList : workerList);
     let worker: Worker | undefined;
     let postId: number | undefined;
     let detail = false;
@@ -130,20 +133,19 @@ export function inspectSwarm(
         };
       }
 
-      const lines = [];
-      page = Math.max(1, Math.floor(height / 2));
-      const start = Math.max(0, Math.min(index - Math.floor(page / 2), rows.length - page));
-      for (const row of rows.slice(start, start + page)) {
-        if (typeof row === "number") {
-          lines.push(panelItem(theme, width, true, expired(row), ""));
-        } else if ("brief" in row) {
-          lines.push(panelItem(theme, width, row === selected, heading(row), elapsed(row)));
-          lines.push(theme.fg("muted", `  ${row.briefSummary}`));
-        } else {
-          lines.push(panelItem(theme, width, row === selected, postHeading(row), ""));
-          lines.push(theme.fg("muted", `  ${singleLine(row.message, 120)}`));
+      const { lines, position } = picker().render(rows, index, height, (row, current) => {
+        if (typeof row === "number") return [panelItem(theme, width, current, expired(row), "")];
+        if ("brief" in row) {
+          return [
+            panelItem(theme, width, current, heading(row), elapsed(row)),
+            theme.fg("muted", row.briefSummary),
+          ];
         }
-      }
+        return [
+          panelItem(theme, width, current, postHeading(row), ""),
+          theme.fg("muted", singleLine(row.message, 120)),
+        ];
+      });
       if (!rows.length) {
         lines.push(
           boardTab
@@ -156,6 +158,7 @@ export function inspectSwarm(
       if (tab) hints.push(`${tab} ${boardTab ? "Workers" : "Board"}`);
       if (confirm && selected && typeof selected !== "number") hints.push(`${confirm} view`);
       if (arrows && rows.length > 1) hints.push(`${arrows} select`);
+      if (position) hints.push(position);
       const active = boardTab ? "Board" : "Workers";
       const tabs = boardTab ? "Swarm · Workers  [Board]" : "Swarm · [Workers]  Board";
       // Keep the current tab visible when the count and both tabs won't fit.
@@ -186,27 +189,25 @@ export function inspectSwarm(
           if (!rows.length || typeof rows[index] === "number") return;
           detail = true;
           top = 0;
+        } else if (keys.matches(data, "tui.input.tab")) {
+          boardTab = !boardTab;
+          detail = false;
+        } else if (detail) {
+          if (keys.matches(data, "tui.select.up")) top--;
+          else if (keys.matches(data, "tui.select.down")) top++;
+          else if (keys.matches(data, "tui.select.pageUp")) top -= page;
+          else if (keys.matches(data, "tui.select.pageDown")) top += page;
+          else if (matchesKey(data, "home")) top = 0;
+          else if (matchesKey(data, "end")) top = Infinity;
+          else return;
         } else {
-          let by: number;
-          if (keys.matches(data, "tui.select.up")) by = -1;
-          else if (keys.matches(data, "tui.select.down")) by = 1;
-          else if (keys.matches(data, "tui.select.pageUp")) by = -page;
-          else if (keys.matches(data, "tui.select.pageDown")) by = page;
-          else if (matchesKey(data, "home")) by = -Infinity;
-          else if (matchesKey(data, "end")) by = Infinity;
-          else if (keys.matches(data, "tui.input.tab")) {
-            boardTab = !boardTab;
-            detail = false;
-            return tui.requestRender();
-          } else return;
-          if (detail) top = Number.isFinite(by) ? top + by : by;
-          else {
-            const { rows, index } = list();
-            const row = rows[Math.max(0, Math.min(rows.length - 1, index + by))];
-            if (row && typeof row !== "number") {
-              if ("brief" in row) worker = row;
-              else postId = row.id;
-            }
+          const { rows, index } = list();
+          const next = picker().select(data, index, rows.length);
+          if (next === undefined) return;
+          const row = rows[next];
+          if (row && typeof row !== "number") {
+            if ("brief" in row) worker = row;
+            else postId = row.id;
           }
         }
         tui.requestRender();
