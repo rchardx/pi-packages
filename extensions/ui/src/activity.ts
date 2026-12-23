@@ -113,28 +113,37 @@ function describe(
           ? "accent"
           : "muted";
   if (level === "operation") {
-    const status = problem === "failed" ? "error" : "cancelled";
-    const head = calls[status] ? `${label} ${problem}` : label;
-    const actions: string[] = [];
+    let head = calls.error ? `${label} failed` : label;
     let remaining = width - visibleWidth(`${head} ()`);
+    const selected = new Map<string, string>();
     let single = "";
-    for (const [tool, counts] of details) {
-      if (!counts[status]) continue;
-      const action = stripVtSequences(counts.action ?? tool, { collapseSpaces: true });
-      const note = `${action} ${problem}`;
-      const cells = visibleWidth(note) + (actions.length ? 3 : 0);
-      if (!actions.length && counts.action && !management.has(tool)) {
-        const short = `${toolLabel(tool)} ${problem}`;
-        if (visibleWidth(short) <= width) single = short;
+    for (const status of ["error", "cancelled"] as const) {
+      const outcome = status === "error" ? "failed" : "cancelled";
+      if (status === "cancelled" && calls.cancelled && !calls.error) {
+        if (remaining < visibleWidth(" cancelled")) break;
+        head += " cancelled";
+        remaining -= visibleWidth(" cancelled");
       }
-      if (cells > remaining) continue;
-      actions.push(note);
-      remaining -= cells;
+      for (const [tool, counts] of details) {
+        if (!counts[status] || selected.has(tool)) continue;
+        const action = stripVtSequences(counts.action ?? tool, { collapseSpaces: true });
+        const note = `${action} ${outcome}`;
+        const cells = visibleWidth(note) + (selected.size ? 3 : 0);
+        if (!selected.size && counts.action && !management.has(tool) && outcome === problem) {
+          const short = `${toolLabel(tool)} ${outcome}`;
+          if (visibleWidth(short) <= width) single = short;
+        }
+        if (cells > remaining) continue;
+        selected.set(tool, note);
+        remaining -= cells;
+      }
+      if (outcome === problem && !selected.size && !calls[status]) break;
     }
-    if (single && (!actions.length || (actions.length === 1 && !calls[status]))) {
+    if (single && (!selected.size || (selected.size === 1 && head === label))) {
       return theme.fg(color, single);
     }
-    return actions.length ? theme.fg(color, `${head} (${actions.join(" · ")})`) : "";
+    const notes = Array.from(details.keys()).flatMap((key) => selected.get(key) ?? []);
+    return notes.length ? theme.fg(color, `${head} (${notes.join(" · ")})`) : "";
   }
   const notes = [];
   for (const [kind, counts] of details) {
