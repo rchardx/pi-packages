@@ -5,20 +5,9 @@ import type {
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import type { Terminal } from "@earendil-works/pi-tui";
+import { ASK_FORM } from "../../../shared/ui/ask-form.ts";
 import { sanitizePlainText } from "./footer.ts";
 import { type NotificationBody, notificationFormatter } from "./notifications.ts";
-
-const ASK_FORM = "pi-ask:form";
-
-/** Only the blocking ask form, never passive custom viewers. No question or answer data. */
-export async function withAskForm<T>(pi: ExtensionAPI, show: () => Promise<T>): Promise<T> {
-  pi.events.emit(ASK_FORM, true);
-  try {
-    return await show();
-  } finally {
-    pi.events.emit(ASK_FORM, false);
-  }
-}
 
 function titlePart(text: string): string {
   return sanitizePlainText(text)

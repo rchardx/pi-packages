@@ -19,15 +19,19 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import {
   CURSOR_MARKER,
-  KeybindingsManager,
+  getKeybindings,
   setKeybindings,
   type Terminal,
-  TUI_KEYBINDINGS,
   TuiAltScreen,
   TuiMainScreen,
 } from "@earendil-works/pi-tui";
 import { Check } from "typebox/value";
-import { ansiTheme, assertCardLines, assertCompactRow } from "../../../scripts/card-assertions.ts";
+import {
+  ansiTheme,
+  assertCardLines,
+  assertCompactRow,
+  cardKeybindings,
+} from "../../../scripts/card-assertions.ts";
 import {
   DEEPSEEK_API_ORIGIN,
   EXA_API_ORIGIN,
@@ -738,12 +742,9 @@ test("web transcript renderers", async (t) => {
   t.after(() => ui.stop());
   t.after(() => fullscreen.stop());
   initTheme("dark");
-  setKeybindings(
-    new KeybindingsManager(
-      { ...TUI_KEYBINDINGS, "app.tools.expand": { defaultKeys: "ctrl+o" } },
-      { "app.tools.expand": "ctrl+g" },
-    ),
-  );
+  const original = getKeybindings();
+  t.after(() => setKeybindings(original));
+  setKeybindings(cardKeybindings("ctrl+g"));
 
   const url = "https://example.test/article";
   const dsAuth = () => new Headers({ Authorization: "Bearer render-fixture" });

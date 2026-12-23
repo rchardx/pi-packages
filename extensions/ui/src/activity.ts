@@ -1,6 +1,6 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { sliceByColumn, visibleWidth } from "@earendil-works/pi-tui";
-import { stripVtSequences } from "./inline.ts";
+import { stripVtSequences } from "../../../shared/ui/inline.ts";
 import { formatMcpLabel } from "./tools.ts";
 
 export interface Activity {

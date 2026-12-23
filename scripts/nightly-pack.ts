@@ -68,6 +68,7 @@ export function inspectPack(output: string, pi: Manifest["pi"]) {
     if (
       !metadata.includes(path) &&
       path !== "extensions/README.md" &&
+      !/^shared\/ui\/[\w-]+\.ts$/u.test(path) &&
       path !== "skills/README.md" &&
       !/^skills\/[a-z0-9]+(?:-[a-z0-9]+)*\/SKILL\.md$/u.test(path) &&
       !(extension && entries.includes(`${extension[1]}/index.ts`))
@@ -83,6 +84,9 @@ export function inspectPack(output: string, pi: Manifest["pi"]) {
     if (!paths.some((file) => file.startsWith(`${dirname(entry)}/src/`))) {
       throw new Error(`Tarball missing runtime modules for ${entry}`);
     }
+  }
+  if (!paths.some((path) => path.startsWith("shared/ui/"))) {
+    throw new Error("Tarball missing shared UI modules");
   }
   if (!pi.skills.includes("./skills") || !paths.some((path) => path.endsWith("/SKILL.md"))) {
     throw new Error("Tarball missing skills");

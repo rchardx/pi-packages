@@ -13,8 +13,8 @@ import {
   type Theme,
 } from "@earendil-works/pi-coding-agent";
 import { Container, matchesKey, ScrollView, Text, truncateToWidth } from "@earendil-works/pi-tui";
+import { renderPanel, showPanel } from "../../../shared/ui/panel.ts";
 import { formatTokens } from "./footer.ts";
-import { renderPanel, showPanel } from "./panel.ts";
 
 interface TokenRow {
   label: string;

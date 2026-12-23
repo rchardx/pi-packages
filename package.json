@@ -17,6 +17,7 @@
     "extensions/*/README.md",
     "extensions/*/index.ts",
     "extensions/*/src/**/*.ts",
+    "shared/ui/*.ts",
     "skills/README.md",
     "skills/*/SKILL.md"
   ],
@@ -43,7 +44,7 @@
     "lint:docs": "markdownlint-cli2",
     "typecheck": "tsc --noEmit",
     "check": "npm run lint && npm run format:check && npm run lint:docs && npm run typecheck",
-    "test": "node --import tsx --test \"{scripts,extensions}/**/*.test.ts\"",
+    "test": "node --import tsx --test \"{scripts,extensions,shared}/**/*.test.ts\"",
     "check:commit": "node --import tsx scripts/check-commit-message.ts",
     "hooks:install": "git config --local core.hooksPath .githooks && git lfs install --local"
   },

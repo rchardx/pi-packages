@@ -17,6 +17,7 @@ import {
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 import type { ProgramStatus, Terminal } from "@earendil-works/pi-tui";
+import { ASK_FORM } from "../../../shared/ui/ask-form.ts";
 import type { AskInput } from "../src/schema.ts";
 
 const askPath = fileURLToPath(new URL("../index.ts", import.meta.url));
@@ -26,7 +27,7 @@ const ENV_KEYS = ["HOME", "USERPROFILE", "PI_OFFLINE", "PI_CODING_AGENT_DIR"] as
 async function createAskRuntime(
   t: TestContext,
   options: {
-    bind?: boolean;
+    loadUi?: boolean;
     directory?: string;
     mode?: "tui" | "rpc" | "print" | "json";
     sessionManager?: SessionManager;
@@ -49,6 +50,7 @@ async function createAskRuntime(
     }
   });
 
+  const formEvents: unknown[] = [];
   let boundCtx: ExtensionContext | undefined;
   const runtime = await createAgentSessionRuntime(
     async ({ cwd, agentDir, sessionManager, sessionStartEvent }) => {
@@ -66,9 +68,10 @@ async function createAskRuntime(
         settingsManager,
         modelRuntime,
         resourceLoaderOptions: {
-          additionalExtensionPaths: [askPath, uiPath],
+          additionalExtensionPaths: options.loadUi ? [askPath, uiPath] : [askPath],
           extensionFactories: [
             (pi) => {
+              pi.events.on(ASK_FORM, (open) => formEvents.push(open));
               pi.on("session_start", (_event, ctx) => {
                 boundCtx = ctx;
               });
@@ -99,8 +102,9 @@ async function createAskRuntime(
   assert.deepEqual(runtime.diagnostics, []);
   assert.deepEqual(runtime.services.resourceLoader.getExtensions().errors, []);
 
-  if (options.bind !== false) {
-    const mode = options.mode ?? "tui";
+  // InteractiveMode binds its own UI; other tests supply the mode directly.
+  if (options.mode) {
+    const mode = options.mode;
     await runtime.session.bindExtensions({ mode });
     if (options.uiOverrides && boundCtx) {
       await runtime.session.bindExtensions({
@@ -122,7 +126,7 @@ async function createAskRuntime(
     });
   };
 
-  return { runtime, session: runtime.session, executeAsk };
+  return { runtime, session: runtime.session, executeAsk, formEvents };
 }
 
 const sampleQuestion = {
@@ -135,7 +139,7 @@ const sampleQuestion = {
 for (const tuiMode of ["regular", "fullscreen"] as const) {
   test(`only the ${tuiMode} ask form signals a waiting title and blocked question status`, async (t) => {
     initTheme("dark");
-    const tui = await createAskRuntime(t, { bind: false });
+    const tui = await createAskRuntime(t, { loadUi: true });
 
     let sendInput: ((data: string) => void) | undefined;
     const programStatuses: Array<ProgramStatus | undefined> = [];
@@ -225,6 +229,25 @@ for (const tuiMode of ["regular", "fullscreen"] as const) {
   });
 }
 
+test("standalone Ask closes a failed form without taking over the title or footer", async (t) => {
+  const setTitle = t.mock.fn();
+  const setFooter = t.mock.fn();
+  const tui = await createAskRuntime(t, {
+    mode: "tui",
+    uiOverrides: {
+      setTitle,
+      setFooter,
+      async custom() {
+        throw new Error("form failed");
+      },
+    },
+  });
+  await assert.rejects(tui.executeAsk("failed", { questions: [sampleQuestion] }), /form failed/u);
+  assert.deepEqual(tui.formEvents, [true, false]);
+  assert.equal(setTitle.mock.callCount(), 0);
+  assert.equal(setFooter.mock.callCount(), 0);
+});
+
 test("ask dispatches RPC dialogs without the TUI", async (t) => {
   const rpc = await createAskRuntime(t, {
     mode: "rpc",
@@ -232,6 +255,7 @@ test("ask dispatches RPC dialogs without the TUI", async (t) => {
   });
   const rpcOutcome = await rpc.executeAsk("call-rpc", { questions: [sampleQuestion] });
   assert.deepEqual(rpcOutcome.content, [{ type: "text", text: "Answer (auth): Localhost" }]);
+  assert.deepEqual(rpc.formEvents, []);
 });
 
 test("ask hides declarations in headless modes while preserving active selection across session resume", async (t) => {

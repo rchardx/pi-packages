@@ -14,6 +14,7 @@ const files = [
   "LICENSE",
   "extensions/example/index.ts",
   "extensions/example/src/runtime.ts",
+  "shared/ui/ask-form.ts",
   "skills/example/SKILL.md",
 ];
 const packEntry = (paths: string[], filename = "fixture.tgz") => ({
@@ -21,7 +22,7 @@ const packEntry = (paths: string[], filename = "fixture.tgz") => ({
   files: paths.map((path) => ({ path })),
 });
 
-async function fixture(t: TestContext, include = ["extensions", "skills"]) {
+async function fixture(t: TestContext, include = ["extensions", "shared/ui/*.ts", "skills"]) {
   const root = await mkdtemp(join(tmpdir(), "pi-nightly-test-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const manifest = {
@@ -84,6 +85,9 @@ test("the archive contains declared entrypoints, runtime modules and skills, not
     "extensions/example/src/.secret.ts",
     "extensions/example/src/../config.ts",
     "extensions/example/src/key.json",
+    "shared/other/runtime.ts",
+    "shared/ui/test/unit.ts",
+    "shared/ui/unit.test.ts",
     "skills/BadName/SKILL.md",
     "skills/example/extra.txt",
   ]) {

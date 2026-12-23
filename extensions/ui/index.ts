@@ -6,8 +6,6 @@ import { trackSessionTitle } from "./src/title.ts";
 import { inspectTrace, type StreamTiming, trackTimings } from "./src/trace.ts";
 import { trackWorkingPhase } from "./src/working.ts";
 
-export { withAskForm } from "./src/title.ts";
-
 export default function ui(pi: ExtensionAPI) {
   registerConversation(pi);
   pi.registerCommand("context", {

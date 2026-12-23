@@ -45,7 +45,7 @@ the individual scripts, arguments, results and diagnostics.
 
 ### Rendering helpers
 
-[`src/compact.ts`](src/compact.ts) exports presentation helpers without
+The extensions share [compact renderers](../../shared/ui/compact.ts) without
 loading the UI entrypoint. Spread `compactTool({ call, result, expandedCall })` into
 a tool definition: `call` supplies a label and optional target, path, preview, or
 suffix; `result` supplies a summary, optional secondary metadata and expanded
@@ -53,8 +53,9 @@ body. Use `expandedCall` only when the full arguments need a different view.
 For a standalone notification, `compactMessage(message, options, theme)` accepts
 the same fields together with status and optional duration. It supports `→`
 for messages, `!` for warnings and `-` with a cancelled or skipped summary.
-The label and path are plain text. Sanitize untrusted values with `sanitizeToolText`
-before styling other fields or building unpadded expanded components.
+The label and path are plain text. Sanitize untrusted values with
+[`sanitizeToolText`](../../shared/ui/inline.ts) before styling other fields
+or building unpadded expanded components.
 
 ### Inspector panels
 
@@ -68,7 +69,7 @@ The panel owns navigation until closed. A blocking question temporarily
 takes its place; the panel resumes when focus returns to the editor.
 Closing the panel returns keyboard input to the unchanged draft.
 
-[`src/panel.ts`](src/panel.ts) provides `showPanel` for mounting and
+The [shared panel module](../../shared/ui/panel.ts) provides `showPanel` for mounting and
 focus, `renderPanel` for layout and `panelItem` for selectable rows.
 Callers own selection, scrolling and updates.
 

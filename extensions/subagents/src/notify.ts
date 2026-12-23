@@ -1,6 +1,6 @@
 import { getMarkdownTheme, type MessageRenderer } from "@earendil-works/pi-coding-agent";
 import { Markdown } from "@earendil-works/pi-tui";
-import { compactMessage } from "../../ui/src/compact.ts";
+import { compactMessage } from "../../../shared/ui/compact.ts";
 import {
   boundedUtf8,
   MAIN_AGENT_ID,

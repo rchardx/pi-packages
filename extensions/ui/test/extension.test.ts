@@ -25,6 +25,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import type { Terminal } from "@earendil-works/pi-tui";
 import { mockInspector } from "../../../scripts/card-assertions.ts";
+import { ASK_FORM } from "../../../shared/ui/ask-form.ts";
 import { notificationFormatter } from "../src/notifications.ts";
 
 const extensionsRoot = fileURLToPath(new URL("../../", import.meta.url));
@@ -481,7 +482,7 @@ test("/context snapshots the active window without sending a prompt or consuming
   assert.deepEqual(uiCtx.setTheme("light"), { success: true });
   await t.waitFor(() => {
     const lightBar = bar();
-    assert.ok(lightBar && lightBar !== darkBar);
+    assert.ok(lightBar && lightBar !== darkBar, "Waiting for the light theme to repaint the bar");
   });
   assert.deepEqual(uiCtx.setTheme("dark"), { success: true });
   clear();
@@ -715,7 +716,7 @@ test("/trace times the first nonempty delta per response and clears observations
   const leaf = session.sessionManager.getLeafId();
   async function snapshot() {
     const prompt = session.prompt("/trace");
-    await t.waitFor(() => assert.ok(panel.panel()));
+    await t.waitFor(() => assert.ok(panel.panel(), "Waiting for the trace panel to open"));
     const text = panel.render();
     panel.key("\u001b");
     await prompt;
@@ -959,7 +960,7 @@ test("ask reminders respect focus, form lifetime and session teardown", async (t
   await session.bindExtensions({ mode: "tui" });
   session.setSessionName("private session");
   await runner.emit({ type: "agent_start" });
-  const ask = (open: boolean) => bus.emit("pi-ask:form", open);
+  const ask = (open: boolean) => bus.emit(ASK_FORM, open);
   t.mock.timers.enable({ apis: ["setTimeout"] });
 
   ask(true);

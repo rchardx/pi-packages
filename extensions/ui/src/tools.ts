@@ -22,9 +22,8 @@ import {
   type CompactContext,
   type CompactResult,
   compactTool,
-  sanitizeToolText,
-} from "./compact.ts";
-import { INLINE_SGR_RESET } from "./inline.ts";
+} from "../../../shared/ui/compact.ts";
+import { INLINE_SGR_RESET, sanitizeToolText } from "../../../shared/ui/inline.ts";
 
 const CODEMODE_SCRIPT_HEADER = /^Script (?:completed|failed)\nWall time [\d.]+ seconds\nOutput:\n$/;
 

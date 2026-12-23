@@ -1,5 +1,5 @@
 import { type Static, Type } from "typebox";
-import { sanitizeToolText } from "../../ui/src/compact.ts";
+import { sanitizeToolText } from "../../../shared/ui/inline.ts";
 
 export const MIN_QUESTIONS = 1;
 export const MAX_QUESTIONS = 4;
