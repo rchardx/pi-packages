@@ -17,6 +17,7 @@ import {
   createAgentSessionRuntime,
   createAgentSessionServices,
   createEventBus,
+  type ExtensionFactory,
   InteractiveMode,
   initTheme,
   ModelRuntime,
@@ -24,8 +25,11 @@ import {
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 import type { Terminal } from "@earendil-works/pi-tui";
+import { Text } from "@earendil-works/pi-tui";
 import { mockInspector } from "../../../scripts/card-assertions.ts";
+import { createRootDelivery, type RootSessionUpdate } from "../../../shared/agents/session.ts";
 import { ASK_FORM } from "../../../shared/ui/ask-form.ts";
+import { createNotifications } from "../../../shared/ui/notification.ts";
 import { notificationFormatter } from "../src/notifications.ts";
 
 const extensionsRoot = fileURLToPath(new URL("../../", import.meta.url));
@@ -99,6 +103,7 @@ async function createUiRuntime(
   eventBus = createEventBus(),
   bindings?: Record<string, string>,
   siblings: string[] = [],
+  extensionFactories: ExtensionFactory[] = [],
 ) {
   const root = await mkdtemp(join(tmpdir(), "pi-ui-"));
   const cwd = join(root, "projects", "pi-packages");
@@ -186,6 +191,7 @@ async function createUiRuntime(
         modelRuntime,
         resourceLoaderOptions: {
           eventBus,
+          extensionFactories,
           noSkills: true,
           noPromptTemplates: true,
           noThemes: true,
@@ -436,6 +442,83 @@ test("live background batches share a tool or a single notification row without 
   clear();
   ui.setToolsExpanded(true);
   await t.waitFor(() => assert.match(output(), /detail-idle-0[\s\S]*detail-idle-1/u));
+});
+
+test("independent producers share a starting row and place deferred wakes at delivery", async (t) => {
+  const producers: ExtensionFactory = (pi) => {
+    const pending: (() => void)[] = [];
+    for (const name of ["background", "subagent"] as const) {
+      const queue: RootSessionUpdate[] = [];
+      const enqueue = (content: string) => queue.push({ customType: name, content, details: {} });
+      enqueue(`start-${name}`);
+      pending.push(() => enqueue(`wake-${name}`));
+      const notifications = createNotifications(pi);
+      notifications.register(
+        name,
+        (message) => new Text(String(message.content), 0, 0),
+        () => [
+          {
+            name,
+            notice: name === "background" ? "background" : "result",
+            status: "error",
+          },
+        ],
+      );
+      const delivery = createRootDelivery(pi, {
+        display: notifications.display,
+        isIdle: () => true,
+        takeWakeUpdate: () => queue.shift(),
+        drainBoundaryUpdates: () => queue.splice(0),
+      });
+      pi.on("before_agent_start", delivery.beforeStart);
+      pi.on("agent_settled", delivery.onSettled);
+    }
+    pi.on("agent_before_settle", () => {
+      for (const finish of pending.splice(0)) finish();
+    });
+  };
+  const runtime = await createUiRuntime(t, undefined, undefined, ["background"], [producers]);
+  const { session } = runtime;
+  const faux = fauxProvider();
+  session.modelRuntime.registerNativeProvider(faux.provider);
+  await session.setModel(faux.getModel());
+  const { terminal, output, clear } = createCaptureTerminal(140, 60);
+  initTheme("dark");
+  const mode = new InteractiveMode(runtime, { terminal, tuiMode: "regular", verbose: false });
+  await mode.init();
+  t.after(() => mode.stop());
+  faux.setResponses([
+    fauxAssistantMessage(fauxToolCall("bash", { command: "true" }), { stopReason: "toolUse" }),
+    fauxAssistantMessage([fauxThinking("waiting")]),
+    fauxAssistantMessage("First wake complete"),
+    fauxAssistantMessage("Second wake complete"),
+  ]);
+  await session.prompt("Run");
+  await t.waitFor(() => assert.match(output(), /Second wake complete/u));
+  assert.deepEqual(
+    session.sessionManager
+      .getBranch()
+      .filter((entry) => entry.type === "custom_message")
+      .map((entry) => entry.display),
+    [true, false, false, true],
+  );
+  const ui = session.extensionRunner.getUIContext();
+  clear();
+  ui.setToolsExpanded(true);
+  await t.waitFor(() =>
+    assert.match(
+      output(),
+      /start-background[\s\S]*start-subagent[\s\S]*wake-background[\s\S]*wake-subagent/u,
+    ),
+  );
+  clear();
+  ui.setToolsExpanded(false);
+  await t.waitFor(() =>
+    assert.match(
+      output(),
+      /├ bash\s+└ background ×2 \(2 failed\) · subagent \(1 result · 1 failed\)\s+First wake complete\s+└ subagent \(1 result · 1 failed\)/u,
+    ),
+  );
 });
 
 test("session UI stays TUI-only even with an available UI", async (t) => {

@@ -69,7 +69,8 @@ export function createRootDelivery(
     const update = options.takeWakeUpdate();
     if (!update) return;
     wakeRequested = true;
-    pi.sendMessage({ ...update, display: options.display([]) }, { triggerTurn: true });
+    // Pi can defer a wake past other turns. The TUI decides placement at run start.
+    pi.sendMessage({ ...update, display: true }, { triggerTurn: true });
   };
 
   return {

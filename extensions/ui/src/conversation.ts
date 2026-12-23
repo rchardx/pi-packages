@@ -1,5 +1,6 @@
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import {
+  type BeforeAgentStartEvent,
   type ExtensionAPI,
   type ExtensionContext,
   type MessageRenderer,
@@ -17,6 +18,7 @@ import { type Activity, activityLines, secondaryTools } from "./activity.ts";
 import { codemodeActivity } from "./codemode-activity.ts";
 import { isCompactTool, resolveCompactToolRenderer } from "./tools.ts";
 
+const startingRow = Symbol("notification row");
 const empty = new Container();
 const hidden: string[] = [];
 const suiteTools = new Set(["ask", "web_fetch", "web_search", ...secondaryTools]);
@@ -173,11 +175,22 @@ export class Conversation {
     this.renderers = renderers;
   }
 
-  // Even an empty custom renderer leaves Pi's leading spacer. Only the first
-  // update after prose needs a new row. Never change the model-visible payload.
+  // Pi serializes deferred wakes. Only now is the preceding transcript known.
+  beforeStart(event: BeforeAgentStartEvent) {
+    if (event.messageType === "custom" && this.renderers.has(event.message.customType)) {
+      event.message.display = this.display([]);
+    }
+  }
+
   display(position: UpdatePosition) {
     if (!Array.isArray(position)) {
-      return position.messageType === "user" || !this.renderers.has(position.message.customType);
+      if (position.messageType === "custom" && this.renderers.has(position.message.customType))
+        return false;
+      // Starting messages have no shared draft list. Scope the row reservation
+      // to Pi's mutable run options, not a producer or a previous run.
+      if (startingRow in position.systemPromptOptions) return false;
+      Object.defineProperty(position.systemPromptOptions, startingRow, { value: true });
+      return true;
     }
     // Earlier extensions may already have proposed a row at this boundary.
     for (let i = position.length - 1; i >= 0; i--) {
@@ -202,7 +215,6 @@ export class Conversation {
     const activity = renderer.activity(details);
     if (!activity.length) return;
     if (message.display) {
-      if (this.segment.last) this.segment = new Segment(this);
       this.slots.set(details, this.segment.add());
     }
     this.segment.notify({ message, render: renderer.render, activity });
@@ -365,6 +377,7 @@ export function registerConversation(pi: ExtensionAPI) {
     if (binding.current) for (const refresh of binding.pending) refresh();
     binding.pending.clear();
   });
+  pi.on("before_agent_start", (event) => binding.current?.beforeStart(event));
   pi.on("message_end", ({ message }) => {
     if (message.role === "assistant") binding.current?.messageEnd(message);
   });
