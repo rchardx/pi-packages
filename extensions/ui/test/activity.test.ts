@@ -56,6 +56,15 @@ test("does not infer launches from notices or management calls", () => {
     ]),
     ["└ subagent (2 results · 2 messages) · swarm (1 post · 1 notice)"],
   );
+  assert.deepEqual(
+    lines([
+      ...updates,
+      { name: "subagent", status: "ok" },
+      { name: "swarm", status: "ok" },
+      { name: "swarm", notice: "post", status: "ok" },
+    ]),
+    ["└ subagent ×1 (2 results · 2 messages) · swarm ×1 (1 post)"],
+  );
   const starts = repeat(3, { name: "subagent", status: "ok" });
   assert.deepEqual(lines(updates, 16), ["└ subagent…"]);
   assert.deepEqual(lines([...starts, ...updates], 16), ["└ subagent ×3"]);
@@ -93,7 +102,7 @@ test("attributes failures and cancellations to their calls or results", () => {
       { name: "swarm", status: "error" },
       { name: "swarm", notice: "post", status: "ok" },
     ]),
-    ["└ subagent (2 results · 1 failed, 1 cancelled · 1 message) · swarm failed (1 post)"],
+    ["└ subagent ×1 (2 results · 1 failed, 1 cancelled · 1 message) · swarm failed (1 post)"],
   );
 });
 
@@ -132,10 +141,21 @@ test("prioritizes problems and changes without reordering or counting hidden cal
     "└ write · grep cancelled · bash failed · +3",
     "└ grep cancelled · bash failed · +4",
     "└ grep cancelled · bash failed",
-    "└ grep cancelled",
+    "└ bash failed",
   ]) {
     assert.deepEqual(lines(items, visibleWidth(expected)), [expected]);
   }
+  assert.deepEqual(
+    lines(
+      [
+        { name: "background", notice: "background", status: "cancelled" },
+        { name: "background", notice: "background", status: "ok" },
+        { name: "subagent", notice: "result", status: "error" },
+      ],
+      44,
+    ),
+    ["└ background cancelled · subagent failed"],
+  );
   const secondary: Activity[] = [
     { name: "background", notice: "background", status: "error" },
     { name: "swarm", status: "ok" },

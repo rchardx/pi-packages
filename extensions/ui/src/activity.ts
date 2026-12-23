@@ -44,7 +44,8 @@ function isChange({ name }: Group): boolean {
 }
 
 function priority(group: Group): number {
-  return issue(group) ? 0 : isChange(group) ? 1 : 2;
+  const problem = issue(group);
+  return problem === "failed" ? 0 : problem ? 1 : isChange(group) ? 2 : 3;
 }
 
 function problems({ error, cancelled }: Counts, theme: Theme): string {
@@ -54,7 +55,13 @@ function problems({ error, cancelled }: Counts, theme: Theme): string {
   return notes.join(", ");
 }
 
-function describe(group: Group, theme: Theme, width: number, canClip: boolean): string {
+function describe(
+  group: Group,
+  theme: Theme,
+  width: number,
+  canClip: boolean,
+  compact = false,
+): string {
   const { name, calls, notices } = group;
   let label = formatMcpLabel(stripVtSequences(name, { collapseSpaces: true }));
   const problem = issue(group);
@@ -67,12 +74,12 @@ function describe(group: Group, theme: Theme, width: number, canClip: boolean): 
           ? "accent"
           : "muted";
   const count = total(calls);
-  const multiplier = count > 1 ? ` ×${count}` : "";
+  const updates = Object.entries(notices);
+  const multiplier = count > 1 || (count && updates.length) ? ` ×${count}` : "";
   let suffix = multiplier;
   const notes = [];
-  if (count === 1) suffix = calls.error ? " failed" : calls.cancelled ? " cancelled" : "";
+  if (count === 1) suffix = calls.error ? " failed" : calls.cancelled ? " cancelled" : multiplier;
   else if (calls.error || calls.cancelled) notes.push(problems(calls, theme));
-  const updates = Object.entries(notices);
   for (const [kind, counts] of updates) {
     const n = total(counts);
     notes.push(`${n} ${kind}${n === 1 ? "" : "s"}`);
@@ -81,9 +88,10 @@ function describe(group: Group, theme: Theme, width: number, canClip: boolean): 
   if (notes.length) suffix += ` (${notes.join(" · ")})`;
 
   // Drop optional details before clipping a launch count or the tool name.
-  if (updates.length && visibleWidth(label + suffix) > width) {
-    suffix = problem ? ` ${problem}` : multiplier;
-    if (!count && !problem) label += "…";
+  if (problem && (compact || visibleWidth(label + suffix) > width)) suffix = ` ${problem}`;
+  else if (updates.length && visibleWidth(label + suffix) > width) {
+    suffix = multiplier;
+    if (!count) label += "…";
   }
   if (!canClip) return theme.fg(color, label + suffix);
 
@@ -101,13 +109,20 @@ function row(groups: Map<string, Group>, theme: Theme, remaining: number): strin
   // Allocate space by priority, but render in first appearance order.
   const ordered = [...groups.values()];
   const visible = new Map<Group, string>();
-  for (const group of ordered.toSorted((a, b) => priority(a) - priority(b))) {
-    const text = describe(group, theme, remaining, visible.size === 0);
-    const cells = visibleWidth(text);
-    if (cells > remaining) continue;
-    visible.set(group, text);
-    remaining -= cells + visibleWidth(separator);
-    if (remaining <= 0) break;
+  const ranked = ordered.toSorted((a, b) => priority(a) - priority(b));
+  // Reserve the short outcome of each problem before spending space on counts.
+  const gap = visibleWidth(separator);
+  for (const compact of [true, false]) {
+    for (const group of ranked) {
+      if (remaining <= 0 || (compact && !issue(group))) break;
+      const reserved = visible.get(group);
+      const budget = remaining + (reserved ? visibleWidth(reserved) + gap : 0);
+      const text = describe(group, theme, budget, visible.size === 0, compact);
+      const cells = visibleWidth(text);
+      if (cells > budget) continue;
+      visible.set(group, text);
+      remaining = budget - cells - gap;
+    }
   }
   const parts = ordered.flatMap((group) => visible.get(group) ?? []);
   const omitted = groups.size - visible.size;

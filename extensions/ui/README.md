@@ -19,9 +19,10 @@ Between messages the transcript groups activity into at most two live rows:
   results and board posts. Either row can appear alone with `└`.
 - Counts include failed attempts, not streaming updates. A `subagent` count
   measures launch calls, not completed children. Results and messages can
-  arrive in a later group, even if it contains no launches.
+  arrive in a later group, even if it contains no launches. When calls and
+  updates share a label, `×1` distinguishes one call from updates alone.
 - Each row follows first appearance, even for parallel calls. Narrow displays
-  favor failures, cancellations and file changes. A trailing `+N` counts
+  prioritize failures, then cancellations, then file changes. A trailing `+N` counts
   omitted groups on that row, not calls.
 - User messages, shell commands, assistant prose and compaction separate
   groups. Thinking and tool-only replies do not. Ask keeps its live form;
