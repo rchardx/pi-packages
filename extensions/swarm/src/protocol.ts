@@ -1,5 +1,5 @@
 import { type Static, Type } from "typebox";
-import { MAX_MESSAGE_BYTES, MAX_TASK_BYTES } from "../../subagents/src/bridge.ts";
+import { MAX_MESSAGE_BYTES, MAX_TASK_BYTES, type Status } from "../../subagents/src/bridge.ts";
 
 export const SWARM_WORKER_ENV = "PI_SWARM_WORKER";
 
@@ -36,6 +36,7 @@ export interface BoardPost {
   from: string;
   to: string[];
   kind: "brief" | "post" | "notice";
+  exitStatus?: Status;
   message: string;
   timestamp: number;
 }

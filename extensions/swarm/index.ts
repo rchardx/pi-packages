@@ -24,7 +24,6 @@ import {
 } from "./src/board.ts";
 import { inspectSwarm, type SwarmViewer } from "./src/inspector.ts";
 import {
-  type BoardUpdateDetails,
   normalizeTargetName,
   SWARM_NOTIFICATION_TYPE,
   SWARM_POST_TOOL_NAME,
@@ -37,7 +36,12 @@ import {
   validateWorkerName,
   type WorkerSnapshot,
 } from "./src/protocol.ts";
-import { formatStatusBarText, renderBoardNotification, swarmRenderer } from "./src/render.ts";
+import {
+  boardActivity,
+  formatStatusBarText,
+  renderBoardNotification,
+  swarmRenderer,
+} from "./src/render.ts";
 
 const SWARM_EXTENSION_PATH = fileURLToPath(import.meta.url);
 
@@ -257,16 +261,7 @@ export default function swarm(pi: ExtensionAPI) {
     }
   });
 
-  notifications.register<BoardUpdateDetails>(
-    SWARM_NOTIFICATION_TYPE,
-    renderBoardNotification,
-    ({ posts = [] }) =>
-      posts.map((post) => ({
-        name: "swarm",
-        notice: post.kind === "notice" ? "notice" : "post",
-        status: "ok",
-      })),
-  );
+  notifications.register(SWARM_NOTIFICATION_TYPE, renderBoardNotification, boardActivity);
 
   pi.registerCommand("swarm", {
     description:

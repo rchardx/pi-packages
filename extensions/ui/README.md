@@ -36,7 +36,10 @@ Between messages the transcript groups activity into at most two live rows:
 A folded notification stays in the session and model context. It borrows
 the preceding tool or notification row instead of allocating an empty line.
 Pi still mounts separate rows for notifications saved with `display: true`
-in older sessions. Conversation does not rewrite history.
+in older sessions. Conversation does not rewrite history. If compaction
+keeps a folded notification but removes its host, replay can show it only
+if another grouped call follows before the next message boundary. Otherwise
+it remains in session history but is absent even from the expanded transcript.
 
 ### Codemode activity
 

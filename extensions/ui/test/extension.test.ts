@@ -355,20 +355,21 @@ test("live background batches share a tool or a single notification row without 
   t.after(() => mode.stop());
   const tool = session.getToolDefinition("bash");
   assert.ok(tool);
+  const launch = async (batch: string, exit: number) => {
+    const id = `${batch}-${exit}`;
+    const signal = AbortSignal.timeout(10_000);
+    const ctx = session.extensionRunner.createToolContext(id, signal);
+    await tool.execute(
+      id,
+      { command: `echo detail-${id}; exit ${exit}`, background: true },
+      signal,
+      undefined,
+      ctx,
+    );
+  };
   const finishBatch = async (batch: string) => {
     clear();
-    for (const exit of [0, 1]) {
-      const id = `${batch}-${exit}`;
-      const signal = AbortSignal.timeout(10_000);
-      const ctx = session.extensionRunner.createToolContext(id, signal);
-      await tool.execute(
-        id,
-        { command: `echo detail-${id}; exit ${exit}`, background: true },
-        signal,
-        undefined,
-        ctx,
-      );
-    }
+    for (const exit of [0, 1]) await launch(batch, exit);
     await t.waitFor(() => assert.match(output(), /background: 1 done · 1 failed/u), {
       timeout: 5000,
     });
@@ -393,14 +394,12 @@ test("live background batches share a tool or a single notification row without 
     },
   ]);
   await session.prompt("Run two batches");
-  const entries = session.sessionManager
-    .getBranch()
-    .filter((entry) => entry.type === "custom_message");
-  assert.deepEqual(
-    entries.map((entry) => entry.display),
-    [false, false, true, false],
-    output(),
-  );
+  const displays = () =>
+    session.sessionManager
+      .getBranch()
+      .filter((entry) => entry.type === "custom_message")
+      .map((entry) => entry.display);
+  assert.deepEqual(displays(), [false, false, true, false], output());
   for (const exit of [0, 1]) {
     assert.ok(requests[0]?.includes(`detail-tool-${exit}`));
     assert.ok(requests[1]?.includes(`detail-prose-${exit}`));
@@ -418,6 +417,25 @@ test("live background batches share a tool or a single notification row without 
     ),
   );
   assert.doesNotMatch(output(), /detail-|bg_/u);
+
+  // An idle wake after prose needs a row; thinking alone keeps that row open.
+  faux.setResponses([0, 1].map(() => fauxAssistantMessage([fauxThinking("waiting")])));
+  clear();
+  for (const exit of [0, 1]) {
+    await launch("idle", exit);
+    await t.waitFor(
+      () => {
+        assert.equal(session.isIdle, true);
+        assert.equal(displays().length, 5 + exit);
+      },
+      { timeout: 5000 },
+    );
+  }
+  assert.deepEqual(displays().slice(-2), [true, false]);
+  await t.waitFor(() => assert.match(output(), /└ background ×2 \(1 failed\)/u));
+  clear();
+  ui.setToolsExpanded(true);
+  await t.waitFor(() => assert.match(output(), /detail-idle-0[\s\S]*detail-idle-1/u));
 });
 
 test("session UI stays TUI-only even with an available UI", async (t) => {

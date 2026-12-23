@@ -177,11 +177,7 @@ export class Conversation {
   // update after prose needs a new row. Never change the model-visible payload.
   display(position: UpdatePosition) {
     if (!Array.isArray(position)) {
-      return (
-        position.messageType === "user" ||
-        !position.message.display ||
-        !this.renderers.has(position.message.customType)
-      );
+      return position.messageType === "user" || !this.renderers.has(position.message.customType);
     }
     // Earlier extensions may already have proposed a row at this boundary.
     for (let i = position.length - 1; i >= 0; i--) {

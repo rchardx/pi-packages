@@ -31,7 +31,12 @@ import {
   type SwarmPostOutput,
   validateWorkerName,
 } from "../src/protocol.ts";
-import { formatStatusBarText, renderBoardNotification, swarmRenderer } from "../src/render.ts";
+import {
+  boardActivity,
+  formatStatusBarText,
+  renderBoardNotification,
+  swarmRenderer,
+} from "../src/render.ts";
 
 function gate() {
   let release!: () => void;
@@ -406,7 +411,13 @@ test("only peer posts count toward the hop cap; coordinator input resumes all pa
   assert.equal(board.hasPendingCoordinatorUpdate(), false);
   a.settle("A idle while paused");
   b.settle("B idle while paused");
-  const pausedReview = board.takePendingCoordinatorUpdate()?.content ?? "";
+  const update = board.takePendingCoordinatorUpdate();
+  assert.ok(update);
+  assert.deepEqual(
+    boardActivity(update.details).filter(({ notice }) => notice === "notice"),
+    [{ name: "swarm", notice: "notice", status: "ok" }],
+  );
+  const pausedReview = update.content;
   assert.match(pausedReview, /autonomous board posts without coordinator input/u);
   assert.match(pausedReview, /Hop 1[\s\S]*Held hop/u);
   // The coordinator has read every update, but the paused peer still needs its post.
@@ -887,6 +898,33 @@ test("pending and streaming calls, errors and HTML's separate result slot preser
     checkView([result("", details)], 0, true),
     /swarm post @one[\s\S]*Posted #3[\s\S]*END_MARKER/u,
   );
+});
+
+test("board activity distinguishes worker exits from ordinary posts in a mixed batch", async () => {
+  const { board, add } = fixture();
+  const worker = await add("one");
+  await worker.post(["coordinator"], 'Worker "one" exited (failed):');
+  for (const status of [
+    "failed",
+    "timed_out",
+    "limit_reached",
+    "cancelled",
+    "completed",
+  ] as const) {
+    const exiting = await add(status);
+    exiting.request.onExit?.({ status, report: "Done", requests: 1, tokens: 0 });
+  }
+  worker.settle("Done");
+  const update = board.takePendingCoordinatorUpdate();
+  assert.ok(update);
+  assert.deepEqual(boardActivity(update.details), [
+    { name: "swarm", notice: "post", status: "ok" },
+    { name: "swarm", notice: "notice", status: "error" },
+    { name: "swarm", notice: "notice", status: "error" },
+    { name: "swarm", notice: "notice", status: "error" },
+    { name: "swarm", notice: "notice", status: "cancelled" },
+    { name: "swarm", notice: "notice", status: "ok" },
+  ]);
 });
 
 test("board batches preview only the latest post, flag notices and isolate Markdown across addressed messages", async () => {

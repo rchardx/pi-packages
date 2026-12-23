@@ -69,7 +69,7 @@ export function createRootDelivery(
     const update = options.takeWakeUpdate();
     if (!update) return;
     wakeRequested = true;
-    pi.sendMessage({ ...update, display: true }, { triggerTurn: true });
+    pi.sendMessage({ ...update, display: options.display([]) }, { triggerTurn: true });
   };
 
   return {
