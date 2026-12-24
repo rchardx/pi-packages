@@ -12,6 +12,7 @@ import type { SwarmBoard } from "./board.ts";
 import {
   type BoardPost,
   type BoardUpdateDetails,
+  isWorkerFailure,
   normalizeTargetName,
   type SwarmInput,
   type SwarmOutput,
@@ -149,15 +150,10 @@ export const swarmRenderer = compactTool<CallArgs, SwarmOutput | undefined>({
 });
 
 export function boardActivity({ posts = [] }: BoardUpdateDetails): NotificationActivity[] {
-  return posts.map(({ kind, exitStatus }) => ({
+  return posts.map((post) => ({
     name: "swarm",
-    notice: kind === "notice" ? "notice" : "post",
-    status:
-      !exitStatus || exitStatus === "completed"
-        ? "ok"
-        : exitStatus === "cancelled"
-          ? "cancelled"
-          : "error",
+    notice: post.kind === "notice" ? "notice" : "post",
+    status: isWorkerFailure(post) ? "error" : post.exitStatus === "cancelled" ? "cancelled" : "ok",
   }));
 }
 

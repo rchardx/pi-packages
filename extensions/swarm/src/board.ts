@@ -10,6 +10,7 @@ import {
 import {
   type BoardPost,
   type BoardUpdateDetails,
+  isWorkerFailure,
   MAX_AUTONOMOUS_POSTS,
   MAX_BOARD_POSTS,
   MAX_BRIEF_INPUT_BYTES,
@@ -284,7 +285,7 @@ export class SwarmBoard {
       if (this.workers.get(name) === worker) {
         this.workers.delete(name);
       }
-      this.checkQuiescence();
+      this.wakeCoordinatorIfReady();
       this.options.onUpdate();
       throw error;
     } finally {
@@ -346,7 +347,7 @@ export class SwarmBoard {
     }
     if (normalized === "all") {
       const killed = await this.stopAll();
-      this.checkQuiescence();
+      this.wakeCoordinatorIfReady();
       return killed;
     }
     if (RESERVED_WORKER_NAMES.has(normalized)) {
@@ -360,7 +361,7 @@ export class SwarmBoard {
     try {
       await stopping;
     } finally {
-      this.checkQuiescence();
+      this.wakeCoordinatorIfReady();
     }
     return [name];
   }
@@ -373,13 +374,15 @@ export class SwarmBoard {
     return this.closePromise;
   }
 
-  hasPendingCoordinatorUpdate(options?: { requireQuiescence?: boolean }): boolean {
+  hasPendingCoordinatorUpdate(options?: { includeProgress?: boolean }): boolean {
     if (this.closed) return false;
-    if ((options?.requireQuiescence ?? true) && this.isAnyWorkerBusy()) return false;
-    return this.hasUnseenForCoordinator();
+    const includeProgress = options?.includeProgress || !this.isAnyWorkerBusy();
+    return this.posts.some(
+      (post) => this.isUnreadForCoordinator(post) && (includeProgress || isWorkerFailure(post)),
+    );
   }
 
-  takePendingCoordinatorUpdate(options?: { requireQuiescence?: boolean }):
+  takePendingCoordinatorUpdate(options?: { includeProgress?: boolean }):
     | {
         customType: string;
         content: string;
@@ -389,8 +392,8 @@ export class SwarmBoard {
     if (!this.hasPendingCoordinatorUpdate(options)) {
       return undefined;
     }
+    // A failure changes when the batch is delivered, not which posts it contains.
     const unseen = this.consumeUnseenForCoordinator();
-    if (unseen.length === 0) return undefined;
 
     const workers = this.snapshots().map(({ name, role, state }) => ({
       name,
@@ -429,10 +432,12 @@ export class SwarmBoard {
     return { workers, posts, text };
   }
 
+  private isUnreadForCoordinator(post: BoardPost): boolean {
+    return post.id > this.coordinatorLastSeenId && post.from !== "coordinator";
+  }
+
   private consumeUnseenForCoordinator(): BoardPost[] {
-    const unseen = this.posts.filter(
-      (post) => post.id > this.coordinatorLastSeenId && post.from !== "coordinator",
-    );
+    const unseen = this.posts.filter((post) => this.isUnreadForCoordinator(post));
     const latestId = this.posts.at(-1)?.id ?? this.coordinatorLastSeenId;
     this.coordinatorLastSeenId = Math.max(this.coordinatorLastSeenId, latestId);
     return unseen;
@@ -566,7 +571,7 @@ export class SwarmBoard {
     if (!this.peerWakePaused && (worker.pendingWake || this.hasUnseenTargetedPosts(worker))) {
       void this.flushToWorker(worker);
     } else {
-      this.checkQuiescence();
+      this.wakeCoordinatorIfReady();
     }
     this.options.onUpdate();
   }
@@ -591,7 +596,7 @@ export class SwarmBoard {
       ),
       exitStatus: result.status,
     });
-    this.checkQuiescence();
+    this.wakeCoordinatorIfReady();
     this.options.onUpdate();
   }
 
@@ -607,12 +612,6 @@ export class SwarmBoard {
     return this.posts.some((post) => this.isUnreadForWorker(worker, post));
   }
 
-  private hasUnseenForCoordinator(): boolean {
-    return this.posts.some(
-      (post) => post.id > this.coordinatorLastSeenId && post.from !== "coordinator",
-    );
-  }
-
   private isAnyWorkerBusy(): boolean {
     for (const worker of this.workers.values()) {
       if (worker.state === "starting" || worker.state === "working" || worker.flushing) {
@@ -622,8 +621,8 @@ export class SwarmBoard {
     return false;
   }
 
-  private checkQuiescence(): void {
-    if (!this.closed && !this.isAnyWorkerBusy() && this.hasUnseenForCoordinator()) {
+  private wakeCoordinatorIfReady(): void {
+    if (this.hasPendingCoordinatorUpdate()) {
       this.options.onCoordinatorWake();
     }
   }
@@ -685,9 +684,7 @@ export class SwarmBoard {
       }
     } finally {
       worker.flushing = false;
-      if (!this.closed) {
-        this.checkQuiescence();
-      }
+      this.wakeCoordinatorIfReady();
     }
   }
 }

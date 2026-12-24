@@ -46,7 +46,7 @@ function gate() {
   return { ready, release };
 }
 
-function fixture() {
+function fixture(onCoordinatorWake = () => {}) {
   let viewer: SwarmViewer | undefined;
   let footer: string | undefined;
   const board = new SwarmBoard({
@@ -55,7 +55,7 @@ function fixture() {
       footer = formatStatusBarText(board, true);
       viewer?.("update");
     },
-    onCoordinatorWake() {},
+    onCoordinatorWake,
   });
 
   async function add(
@@ -161,8 +161,9 @@ test("worker identifiers and UTF-8 limits apply to assignments, posts and silent
   assert.match(report, /^🚀+\n\[truncated\]$/u);
 });
 
-test("routing isolates targeted posts from unrelated workers, deduplicates broadcasts and consolidates wave wakeups", async () => {
-  const { board, add } = fixture();
+test("routing isolates peer messages and batches coordinator updates until failure or wave completion", async (t) => {
+  const wake = t.mock.fn();
+  const { board, add } = fixture(wake);
   assert.throws(() => board.postFromCoordinator(["parser"], "hello"), /No active swarm workers/u);
   const parser = await add("parser", { role: "explorer" });
   const validator = await add("validator");
@@ -228,6 +229,7 @@ test("routing isolates targeted posts from unrelated workers, deduplicates broad
   ]);
   await setImmediate();
 
+  assert.equal(wake.mock.callCount(), 0);
   validator.request.onExit?.({
     status: "failed",
     report: "Out of memory",
@@ -235,18 +237,28 @@ test("routing isolates targeted posts from unrelated workers, deduplicates broad
     tokens: 10,
   });
   assert.deepEqual(board.counts(), { working: 2, waiting: 0 });
-  assert.equal(board.hasPendingCoordinatorUpdate(), false);
+  assert.equal(wake.mock.callCount(), 1);
+  const early = board.takePendingCoordinatorUpdate();
+  assert.deepEqual(
+    early?.details.posts.map((post) => post.exitStatus ?? post.message),
+    [body, "broadcast", "failed"],
+  );
+  assert.match(early?.content ?? "", /Worker "validator" exited \(failed\):\nOut of memory/u);
+
+  await parser.post(["coordinator"], "Parser done");
   parser.settle("Parser done");
   assert.equal(board.hasPendingCoordinatorUpdate(), false);
   reviewer.settle("Reviewer done");
+  assert.equal(wake.mock.callCount(), 2);
   const update = board.takePendingCoordinatorUpdate();
   assert.deepEqual(update?.details.workers, [
     { name: "parser", state: "waiting", role: "explorer" },
     { name: "reviewer", state: "waiting" },
   ]);
-  assert.ok(update?.details.posts.some((post) => post.kind === "notice"));
-  assert.match(update?.content ?? "", /Worker "validator" exited \(failed\):\nOut of memory/u);
-  assert.match(update?.content ?? "", /Reviewer done/u);
+  assert.deepEqual(
+    update?.details.posts.map((post) => post.message),
+    ["Parser done", "Reviewer done"],
+  );
   assert.throws(
     () => board.postFromCoordinator(["validator"], "after crash"),
     /Unknown or inactive worker/u,
@@ -401,7 +413,7 @@ test("only peer posts count toward the hop cap; coordinator input resumes all pa
   const a = await add("a");
   const b = await add("b");
   for (let i = 0; i < MAX_AUTONOMOUS_POSTS; i++) await b.post(["coordinator"], `Progress ${i}`);
-  board.takePendingCoordinatorUpdate({ requireQuiescence: false });
+  board.takePendingCoordinatorUpdate({ includeProgress: true });
   for (let i = 1; i <= MAX_AUTONOMOUS_POSTS; i++) await b.post(["a"], `Hop ${i}`);
   assert.ok(a.deliveries.at(-1)?.includes(`Hop ${MAX_AUTONOMOUS_POSTS}`));
   assert.doesNotMatch(view.render(), pause);
@@ -424,7 +436,7 @@ test("only peer posts count toward the hop cap; coordinator input resumes all pa
   for (let i = 0; i < MAX_BOARD_POSTS; i++) {
     await b.post(["coordinator"], "Still paused");
     assert.match(
-      board.takePendingCoordinatorUpdate({ requireQuiescence: false })?.content ?? "",
+      board.takePendingCoordinatorUpdate({ includeProgress: true })?.content ?? "",
       /Still paused/u,
     );
   }
@@ -474,7 +486,7 @@ test("turn start and status consume one shared cursor, but read-only inspection 
   await a.post(["b"], "Peer detail");
   assert.equal(board.takePendingCoordinatorUpdate(), undefined);
   assert.match(
-    board.takePendingCoordinatorUpdate({ requireQuiescence: false })?.content ?? "",
+    board.takePendingCoordinatorUpdate({ includeProgress: true })?.content ?? "",
     /Peer detail/u,
   );
   await b.post(["a"], "Peer report\nDetails");
@@ -488,7 +500,7 @@ test("turn start and status consume one shared cursor, but read-only inspection 
   );
   view.key("\r");
   assert.match(view.render(), /#4 \[b → @a\]\nPeer report[\s\S]*Details/u);
-  assert.equal(board.hasPendingCoordinatorUpdate({ requireQuiescence: false }), true);
+  assert.equal(board.hasPendingCoordinatorUpdate({ includeProgress: true }), true);
   const status = board.consumeStatus();
   assert.deepEqual(status.posts, board.recentPosts());
   const [recent, unseen] = status.text.split("Unseen board posts:");
@@ -496,7 +508,7 @@ test("turn start and status consume one shared cursor, but read-only inspection 
   assert.doesNotMatch(recent ?? "", /Peer report/u);
   assert.match(unseen ?? "", /Peer report\nDetails/u);
   assert.doesNotMatch(unseen ?? "", /Peer detail/u);
-  assert.equal(board.hasPendingCoordinatorUpdate({ requireQuiescence: false }), false);
+  assert.equal(board.hasPendingCoordinatorUpdate({ includeProgress: true }), false);
 
   const updates = Array.from({ length: MAX_STATUS_POSTS + 1 }, (_, i) => `Update ${i}`);
   for (const [i, message] of updates.entries()) {
