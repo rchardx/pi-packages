@@ -134,7 +134,10 @@ directly. Children cannot message one another and no message is broadcast.
   `subagent_list` is unavailable.
 
 Delivery means the recipient accepted `subagent:message` for its next turn, not
-that it has already processed it.
+that it has already processed it. If a child (including a waiting Swarm worker)
+does not acknowledge a message from the parent within `30s`, the parent stops
+that child as `failed`. Unconfirmed messages may have arrived, so the parent
+does not resend them automatically.
 
 **Terminal finality:** a final answer with no queued messages completes the
 child and exits its process. Ordinary tool calls do not finish the task. If the

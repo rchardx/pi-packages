@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
+import { EventEmitter, once } from "node:events";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import type { Result } from "../src/bridge.ts";
 import { isModelUsage, type ModelUsage, type Usage } from "../src/protocol.ts";
 import { type Launch, startChild } from "../src/runner.ts";
 
@@ -140,7 +140,9 @@ test("startChild handles IPC handshake, stdout draining, timeouts, crashes, and 
     running: 1,
     entries: [{ summary: "bash", state: "running" }],
   });
+  const pending = stubborn.deliver({ id: "d", from: "main", to: "child", message: "wait" });
   const stopping = stubborn.cancel();
+  assert.deepEqual(await pending, { accepted: false, reason: "unconfirmed" });
   assert.deepEqual(stubborn.progress, { requests: 2, tokens: 45 });
   const cancelled = await stopping;
   assert.equal(cancelled.status, "cancelled");
@@ -238,7 +240,7 @@ if (process.platform !== "win32") {
   });
 }
 
-test("startChild handles IPC delivery acks, validated model usage streaming, and keepAlive cycles", async () => {
+test("keepAlive streams usage and times out only active cycles", { timeout: 5000 }, async (t) => {
   const mkUsage = (input: number, output: number, total: number): Usage => ({
     input,
     output,
@@ -259,18 +261,60 @@ test("startChild handles IPC delivery acks, validated model usage streaming, and
   );
   assert.equal(isModelUsage({ provider: "mock", model: "fast", usage: mkUsage(0, 0, 0) }), false);
 
-  const usages: ModelUsage[] = [];
-  const idleReports: Result[] = [];
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const events = new EventEmitter();
   const child = startChild(
     { ...launch, keepAlive: true, managed: true },
     {
-      deadlineMs: 80,
+      deadlineMs: 10_000,
       args: script(
-        `setTimeout(() => process.send({type:'ready'}), 100);
+        `process.send({type:'ready'});
          process.on('message', msg => {
            if (msg.type === 'run') {
-             process.send({type:'usage', usage:${JSON.stringify(validUsage)}});
              process.send({type:'progress', progress:{requests:1, tokens:10, activity:{total:1,running:0,entries:[{summary:'worker_post',state:'ok'}]}}});
+             process.send({type:'idle', result:${JSON.stringify(success)}});
+           } else if (msg.type === 'deliver') {
+             process.send({type:'delivery_ack', deliveryId:msg.deliveryId, accepted:true});
+             process.send({type:'active'});
+             process.send({type:'usage', usage:${JSON.stringify(validUsage)}});
+           }
+         });`,
+      ),
+      onUsage: (entry) => events.emit("usage", entry),
+      onIdle: (result) => events.emit("idle", result),
+    },
+  );
+  t.after(() => child.cancel());
+  t.mock.timers.tick(10_000);
+  await child.ready;
+  child.run();
+  assert.deepEqual(await once(events, "idle"), [success]);
+  assert.equal(child.progress, undefined);
+  t.mock.timers.tick(10_000);
+
+  const usage = once(events, "usage");
+  const wake = await child.deliver({ id: "d", from: "main", to: "child", message: "wake" });
+  assert.deepEqual(wake, { accepted: true });
+  assert.deepEqual(await usage, [validUsage]);
+  t.mock.timers.tick(10_000);
+  assert.deepEqual(await child.done, {
+    status: "timed_out",
+    requests: 0,
+    tokens: 0,
+    report: "Child execution deadline exceeded.",
+  });
+});
+
+test("missing IPC acknowledgements fail a waiting child", { timeout: 5000 }, async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const events = new EventEmitter();
+  const child = startChild(
+    { ...launch, keepAlive: true, managed: true },
+    {
+      args: script(
+        `process.send({type:'ready'});
+         process.on('message', msg => {
+           if (msg.type === 'run') {
              process.send({type:'idle', result:${JSON.stringify(success)}});
            } else if (msg.type === 'deliver') {
              if (msg.envelope.message === 'full') {
@@ -278,40 +322,38 @@ test("startChild handles IPC delivery acks, validated model usage streaming, and
              } else if (msg.envelope.message === 'call') {
                process.send({type:'delivery_ack', deliveryId:msg.deliveryId, accepted:true});
                process.send({type:'extension_call', requestId:'r1', payload:{ping:'board'}});
-             } else {
-               process.send({type:'delivery_ack', deliveryId:msg.deliveryId, accepted:true});
-               process.send({type:'active'});
              }
            } else if (msg.type === 'extension_result') {
              process.send({type:'idle', result:{...${JSON.stringify(success)}, report: JSON.stringify(msg)}});
            }
          });`,
       ),
-      onUsage: (entry) => usages.push(entry),
-      onIdle: (res) => idleReports.push(res),
+      onIdle: (result) => events.emit("idle", result),
       onExtensionCall: (payload) => ({ ok: true, payload }),
     },
   );
+  t.after(() => child.cancel());
+  const deliver = (message: string) =>
+    child.deliver({ id: message, from: "main", to: "child", message });
   await child.ready;
   child.run();
-  await new Promise((resolve) => setTimeout(resolve, 130));
-  assert.equal(idleReports.length, 1);
-  assert.equal(child.progress, undefined);
-  assert.deepEqual(usages, [validUsage]);
+  await once(events, "idle");
+  assert.deepEqual(await deliver("full"), { accepted: false, reason: "queue_full" });
+  const idle = once(events, "idle");
+  assert.deepEqual(await deliver("call"), { accepted: true });
+  assert.match((await idle)[0].report, /"ping":"board"/u);
+  t.mock.timers.tick(30_000);
 
-  assert.deepEqual(
-    await child.deliver({ id: "d0", from: "main", to: "child-1", message: "full" }),
-    { accepted: false, reason: "queue_full" },
-  );
-  await child.deliver({ id: "d1", from: "main", to: "child-1", message: "call" });
-  await new Promise((resolve) => setTimeout(resolve, 40));
-  assert.match(idleReports[1]?.report ?? "", /"ping":"board"/u);
-
-  await child.deliver({ id: "d2", from: "main", to: "child-1", message: "hang" });
-  assert.deepEqual(await child.done, {
-    status: "timed_out",
-    requests: 0,
-    tokens: 0,
-    report: "Child execution deadline exceeded.",
-  });
+  // A later ACK must not extend the oldest pending delivery's deadline.
+  const first = deliver("silent");
+  t.mock.timers.tick(15_000);
+  const second = deliver("also silent");
+  assert.deepEqual(await deliver("full"), { accepted: false, reason: "queue_full" });
+  t.mock.timers.tick(15_000);
+  assert.deepEqual(child.tryCancel(), { accepted: false, reason: "stopping" });
+  assert.deepEqual(await first, { accepted: false, reason: "unconfirmed" });
+  assert.deepEqual(await second, { accepted: false, reason: "unconfirmed" });
+  const result = await child.done;
+  assert.equal(result.status, "failed");
+  assert.match(result.report, /acknowledge/u);
 });

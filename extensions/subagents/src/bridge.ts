@@ -27,7 +27,7 @@ export interface Result {
 }
 
 export type DeliveryAck =
-  { accepted: true } | { accepted: false; reason: "finished" | "queue_full" };
+  { accepted: true } | { accepted: false; reason: "finished" | "queue_full" | "unconfirmed" };
 
 export interface ManagedSpawnRequest {
   task: string;
