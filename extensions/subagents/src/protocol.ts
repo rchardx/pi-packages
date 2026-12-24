@@ -21,7 +21,6 @@ export interface ChildConfig {
   provider: string;
   model: string;
   modelConfig?: { api: string; baseUrl: string };
-  maxRequests: number;
   keepAlive: boolean;
   managed: boolean;
 }

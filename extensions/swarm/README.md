@@ -186,7 +186,7 @@ model/thinking defaults, project trust decision, CLI restrictions
 `--no-context-files`, `--exclude-tools`, `--system-prompt`, and
 `--append-system-prompt`), reloadable tool extensions, and optional role presets
 from `~/.pi/agent/subagents.json` (`provider`, `model`, `thinking`, `tools`,
-`instructions`, `maxRequests`, and `deadlineSeconds`, with `swarm_post` kept
+`instructions`, and `deadlineSeconds`, with `swarm_post` kept
 available even on restricted read-only roles).
 
 - **Usage attribution:** assistant response usage and model-attributed child
@@ -209,8 +209,8 @@ declarations and direct tool or command execution fails closed.
   escalating to `SIGKILL` after `2s`). The subagent runner bounds its
   post-kill checks, so cleanup can finish while the OS still reports a
   descendant in the group.
-- Per-cycle execution deadlines run only while a worker is actively `working`,
-  not while idle in `waiting`, and per-cycle turn budgets reset on each wakeup.
+- Workers have no model turn cap. Each active cycle gets a fresh execution
+  deadline (`deadlineSeconds`); time in `waiting` does not count.
 
 | Limit | Value |
 | --- | --- |

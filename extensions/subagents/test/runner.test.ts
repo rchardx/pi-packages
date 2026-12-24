@@ -41,16 +41,12 @@ async function waitForFile(path: string, timeoutMs = 5_000): Promise<string> {
 
 test("startChild handles IPC handshake, stdout draining, timeouts, crashes, and SIGKILL escalation", async (t) => {
   // 1. Handshake + typed ChildConfig + large stdout drain.
-  const ok = startChild(
-    { ...launch, maxRequests: 12 },
-    {
-      args: script(
-        `if(m.config.maxRequests!==12||m.config.keepAlive!==false||m.config.managed!==false)process.exit(9);process.stdout.write('x'.repeat(100000));process.send({type:'ready'});process.on('message',msg=>{if(msg.type==='run'){process.send({type:'result',result:${JSON.stringify(success)}},()=>process.exit(0));}});`,
-      ),
-    },
-  );
+  const ok = startChild(launch, {
+    args: script(
+      `if(m.config.keepAlive!==false||m.config.managed!==false)process.exit(9);process.stdout.write('x'.repeat(100000));process.send({type:'ready'});process.on('message',msg=>{if(msg.type==='run'){process.send({type:'result',result:${JSON.stringify(success)}},()=>process.exit(0));}});`,
+    ),
+  });
   await ok.ready;
-  assert.equal(ok.budget.maxRequests, 12);
   ok.run();
   assert.deepEqual(await ok.done, success);
 

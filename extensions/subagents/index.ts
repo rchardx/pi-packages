@@ -426,7 +426,6 @@ export default function subagents(pi: ExtensionAPI) {
     const role = resolveRole(config, rawRole);
     const launch: Launch = {
       ...environment(pi, ctx, task, role, managed && { ...managed, managed: true }),
-      maxRequests: role?.config.maxRequests ?? config.maxRequests,
       deadlineMs: Math.round((role?.config.deadlineSeconds ?? config.deadlineSeconds) * 1000),
       ...(managed?.env ? { env: managed.env } : {}),
     };
