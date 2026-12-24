@@ -9,7 +9,8 @@
 
 `@rchardx/pi-packages` is one private [Pi coding agent](https://github.com/earendil-works/pi)
 package with six [extensions](extensions/README.md) and two [workflow skills](skills/README.md).
-Install it from a checkout or the rolling [Nightly prerelease](https://github.com/rchardx/pi-packages/releases/tag/nightly).
+Install it from Git with Pi, from a local checkout, or from the rolling
+[Nightly prerelease](https://github.com/rchardx/pi-packages/releases/tag/nightly).
 It is not published to npm.
 
 ## Extensions and skills
@@ -30,20 +31,19 @@ It is not published to npm.
 before registering the new source. Do not load old and new copies together.
 
 For a first install, put [Pi](https://github.com/earendil-works/pi) on your
-`PATH` and install Node.js (`>=22.19.0`), npm, and [Git LFS](https://git-lfs.com/).
-Register the checkout root once:
+`PATH` and install Git and Node.js (`>=22.19.0`). Install directly from Git:
 
 ```bash
-git clone https://github.com/rchardx/pi-packages.git
-cd pi-packages
-npm ci
-pi install .
+pi install git:github.com/rchardx/pi-packages
 pi list
 ```
 
-Keep the checkout in place. For a checkout-free installation,
-[install `pi-packages-nightly.tgz`](https://github.com/rchardx/pi-packages/blob/main/docs/installation.md#install-a-nightly-snapshot)
-and register the installed package directory.
+Update later with `pi update --extensions`, or pin a revision with
+`git:github.com/rchardx/pi-packages@<ref>`. For a
+[local checkout](https://github.com/rchardx/pi-packages/blob/main/docs/installation.md#install-from-a-local-checkout)
+or a
+[nightly snapshot](https://github.com/rchardx/pi-packages/blob/main/docs/installation.md#install-a-nightly-snapshot),
+see [Installation and Nightly Snapshots](https://github.com/rchardx/pi-packages/blob/main/docs/installation.md).
 
 ## Compatibility
 
