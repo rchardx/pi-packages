@@ -1,22 +1,40 @@
 # Installation and Nightly Snapshots
 
 `@rchardx/pi-packages` is a private Pi package, not published to npm. Register
-**one directory** for all six [extensions](../extensions/README.md) and both
-[skills](../skills/README.md). Pi loads that directory in place, so keep it
-where it is. If replacing an installation, follow
+**one source** for all six [extensions](../extensions/README.md) and both
+[skills](../skills/README.md): a Pi-managed Git source, a local checkout, or an
+extracted nightly snapshot. If replacing an installation, follow
 [Migration and rollback](#migration-and-rollback) before running `pi install`.
 
 ## Prerequisites
 
 Install Node.js (`>=22.19.0`), npm, and the [Pi CLI](https://github.com/earendil-works/pi)
-so `pi --version` works on your `PATH`. A checkout also requires Git and
-[Git LFS](https://git-lfs.com/).
+so `pi --version` works on your `PATH`. Git sources require Git; a local
+checkout also requires [Git LFS](https://git-lfs.com/).
 
-The examples register Pi sources for your user. For a project instead, run
-`pi install --local <absolute-package-root>` from the **target project**.
-Pi loads project sources only after you trust the project.
+The examples register Pi sources for your user. For a project instead, pass
+`--local` to `pi install` from the **target project** (for example,
+`pi install --local git:github.com/rchardx/pi-packages` or
+`pi install --local <absolute-package-root>`). Pi loads project sources only
+after you trust the project.
+
+## Install from Git
+
+Let Pi clone and manage the repository directly:
+
+```bash
+pi install git:github.com/rchardx/pi-packages
+pi list
+```
+
+Pi clones the repository into its managed Git directory and tracks the default
+branch. Append `@<ref>` (a tag or commit SHA) to pin a specific revision. To
+update an unpinned Git source, stop active Pi sessions, run
+`pi update --extensions`, and restart Pi.
 
 ## Install from a local checkout
+
+Pi loads a local checkout in place, so keep the directory where it is:
 
 ```bash
 git clone https://github.com/rchardx/pi-packages.git
@@ -65,22 +83,23 @@ pi list
    and `.pi/settings.json`). `pi list` shows scopes and paths but not the rules
    behind `(filtered)`. Keep the old checkout or install prefix for rollback.
    Stop background jobs, child agents, and affected Pi sessions.
-2. Prepare a separate checkout through `npm ci` or a fresh nightly prefix
-   through `npm install` as above. Do not register it yet.
+2. If installing from a local checkout or nightly snapshot, prepare a separate
+   checkout through `npm ci` or a fresh nightly prefix through `npm install` as
+   above. Do not register it yet.
 3. Remove the old sources in their original scopes. When migrating from the
    per-capability layout, remove **all seven** registrations, including skills.
    Never load old and new sources together.
-4. Register the new package root in the same scope. A fresh registration enables
-   all resources. Before restarting, reapply any selections with `pi config`
-   (or `pi config --local` for a project). Extension filters now refer to
-   `extensions/<capability>/index.ts` rather than `index.ts`.
+4. Register the new package source in the same scope. A fresh registration
+   enables all resources. Before restarting, reapply any selections with
+   `pi config` (or `pi config --local` for a project). Extension filters now
+   refer to `extensions/<capability>/index.ts` rather than `index.ts`.
 5. Run `pi list` to confirm one source for this package, then restart Pi.
    `/reload` does not update already-running child processes.
 
-| Scope | Remove a source | Register a root |
+| Scope | Remove a source | Register a source |
 | --- | --- | --- |
-| User | `pi remove <absolute-path>` | `pi install <absolute-path>` |
-| Project (run in that project) | `pi remove --local <absolute-path>` | `pi install --local <absolute-path>` |
+| User | `pi remove <source>` | `pi install <source>` |
+| Project (run in that project) | `pi remove --local <source>` | `pi install --local <source>` |
 
 **To roll back**, stop jobs and sessions again, remove the new source, then
 restore the saved `packages` entries in their original scopes, including any
