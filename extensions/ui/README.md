@@ -106,31 +106,17 @@ Run `/trace` in the TUI for the last 12 assistant responses recorded on the
 current branch, newest selected. This is a snapshot of history, including
 failed and aborted attempts, not a log of HTTP retries. It does not start a
 request or include separate usage records. Compactions and changes of the
-responding model separate rows. Times are local. Bars share the longest
-duration in the snapshot as their scale.
+responding model separate rows. Times are local.
 
 Use Up/Down, Page Up/Down or Home/End to navigate. Enter opens details; Esc
 returns or closes. Details include the responding provider and model,
-requested thinking level, stop reason, token counts and tool names, never
-arguments, response bodies or reasoning text. Prompt includes cache reads
-and writes. Reasoning tokens, when reported, are part of output. The tok/s
-column divides reported output by the full response duration, **including**
-initial wait time. Missing timing, failed or cancelled responses and
-unavailable rates show a dash rather than an inferred speed.
-
-For requests observed in this TUI, **TTFT** estimates the wait from Pi's
-request timestamp to the first nonblank text, thinking or tool argument
-delta. The bar separates this wait (`▒`) from the rest of the response
-(`█`). Unsampled durations stay unsegmented (`─`). Only timing observations
-for the latest 12 sampled responses are kept in memory, keyed to the
-assistant entries. Reloading or switching sessions clears them.
-
-Details estimate **TPOT** as remaining milliseconds divided by output tokens
-after the first, and generation speed as its reciprocal in tokens per second.
-These are client observations, not server decoding measurements: buffering,
-hidden processing and stream finalization can affect them. No generation
-estimate is made for one chunk, fewer than two tokens, inconsistent timing,
-image or reasoning output, or unreported reasoning when thinking may be on.
+requested thinking level, stop reason, duration, throughput, token counts
+and tool names, never arguments, response bodies or reasoning text. Prompt
+includes cache reads and writes. Reasoning tokens, when reported, are part
+of output. Throughput (`tok/s`) divides reported output by the full response
+duration, **including** initial wait time. Missing timing, failed or
+cancelled responses and unavailable rates show a dash rather than an
+inferred rate.
 
 ### Two-line inline statusline footer
 

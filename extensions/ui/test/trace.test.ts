@@ -4,9 +4,9 @@ import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { type ExtensionContext, SessionManager } from "@earendil-works/pi-coding-agent";
 import { KeybindingsManager, TUI_KEYBINDINGS } from "@earendil-works/pi-tui";
 import { mockInspector } from "../../../scripts/card-assertions.ts";
-import { inspectTrace, type StreamTiming } from "../src/trace.ts";
+import { inspectTrace } from "../src/trace.ts";
 
-function open(sessionManager: SessionManager, timings = new Map<string, StreamTiming>()) {
+function open(sessionManager: SessionManager) {
   const panel = mockInspector(
     new KeybindingsManager(TUI_KEYBINDINGS, {
       "tui.select.up": "k",
@@ -16,10 +16,7 @@ function open(sessionManager: SessionManager, timings = new Map<string, StreamTi
     }),
     48,
   );
-  const closed = inspectTrace(
-    { sessionManager, ui: panel } as unknown as ExtensionContext,
-    timings,
-  );
+  const closed = inspectTrace({ sessionManager, ui: panel } as unknown as ExtensionContext);
   return { ...panel, closed };
 }
 
@@ -60,14 +57,19 @@ test("trace uses recorded responses on the current branch, not the retained wind
   const view = open(sm);
   const snapshot = view.render();
   assert.match(snapshot, /2\/2 recent/u);
-  assert.match(snapshot, /2\.1s +— +10k +70\.0% +420 +200\.0/u);
-  assert.match(snapshot, /Compaction · 10k before[\s\S]*model-b\n›.*4\.2s .*100\.0/u);
+  assert.match(snapshot, /Time +Duration +Prompt +Cache +Out +tok\/s/u);
+  assert.match(snapshot, /2\.1s +10k +70\.0% +420 +200\.0/u);
+  assert.match(snapshot, /Compaction · 10k before[\s\S]*model-b\n› +\d+:\d+:\d+ +4\.2s .*100\.0/u);
   assert.doesNotMatch(snapshot, /secret|discarded|delegated/u);
+  assert.doesNotMatch(view.render(55), /Prompt|Cache/u);
+  assert.doesNotMatch(view.render(37), /Time/u);
+  assert.doesNotMatch(view.render(27), /Out/u);
   view.key("k");
   view.key("v");
   const details = view.render();
   assert.match(details, /model-a[\s\S]+Thinking +high[\s\S]+Stop reason +toolUse/u);
-  assert.match(details, /Prompt +10000[\s\S]+Cache write +1000/u);
+  assert.match(details, /Duration +2\.1s\nThroughput +200\.0 tok\/s/u);
+  assert.match(details, /Prompt +10000[\s\S]+Cache read +7000[\s\S]+Cache write +1000/u);
   assert.match(details, /Output +420[\s\S]+Reasoning +120[\s\S]+Tool calls +read ×2 · bash/u);
   assert.doesNotMatch(details, /secret|another/u);
   view.terminal.rows = 13;
@@ -88,40 +90,7 @@ test("trace uses recorded responses on the current branch, not the retained wind
   assert.equal(sm.getLeafId(), leaf);
 });
 
-test("generation estimates require multiple observable chunks and consistent output counts", async () => {
-  const sm = SessionManager.inMemory();
-  const timings = new Map<string, StreamTiming>();
-  const base = response();
-  const calls = base.content.filter((block) => block.type === "toolCall");
-  for (const [content, reasoning, output, streamed] of [
-    [base.content, 0, 420, true],
-    [calls, 45, 420, true],
-    [calls, 0, 1, true],
-    [calls, 0, 420, false],
-    [calls, 0, 420, true],
-  ] as const) {
-    const id = sm.appendMessage({ ...base, content, usage: { ...base.usage, reasoning, output } });
-    timings.set(id, { firstMs: 500, streamed });
-  }
-  const view = open(sm, timings);
-  assert.match(view.render(), /› +\d+:\d+:\d+ +▒+█+ +2\.1s +~500ms/u);
-  view.key("v");
-  assert.match(
-    view.render(),
-    /TPOT +~3\.82 ms\/token\nGeneration +~261\.9 tok\/s\nEnd-to-end +200\.0 tok\/s/u,
-  );
-  for (let i = 0; i < timings.size - 1; i++) {
-    view.key("q");
-    view.key("k");
-    view.key("v");
-    assert.match(view.render(), /TTFT +~500ms\nTPOT +—\nGeneration +—/u);
-  }
-  view.key("q");
-  view.key("q");
-  await view.closed;
-});
-
-test("trace keeps a bounded snapshot and never invents speed for failed or untimed responses", async () => {
+test("trace keeps a bounded snapshot and never invents throughput for failed, empty or untimed responses", async () => {
   const sm = SessionManager.inMemory();
   const empty = open(sm);
   assert.match(empty.render(), /No requests/u);
@@ -130,15 +99,20 @@ test("trace keeps a bounded snapshot and never invents speed for failed or untim
   assert.match(empty.render(), /No requests/u);
   empty.key("q");
   await empty.closed;
+  const base = response();
+  sm.appendMessage({ ...base, usage: { ...base.usage, output: 0 } });
   sm.appendMessage({ ...fauxAssistantMessage("content"), model: "model-a" });
-  sm.appendMessage({ ...response(), stopReason: "error", errorMessage: "private" });
-  sm.appendMessage({ ...response(), stopReason: "aborted" });
+  sm.appendMessage({ ...base, stopReason: "error", errorMessage: "private" });
+  sm.appendMessage({ ...base, stopReason: "aborted" });
   const view = open(sm);
   const text = view.render(100);
   assert.match(text, /12\/12 recent/u);
   assert.doesNotMatch(text, /12\.3s|private|content/u);
   assert.match(text, /500ms .*840\.0/u);
-  assert.match(text, /— .*—\n +✗ .*420 +—\n› +- .*420 +—/u);
+  assert.match(text, /2\.1s .* +0 +—\n +\d+:\d+:\d+ +— .*—\n +✗ .*420 +—\n› +- .*420 +—/u);
+  view.key("v");
+  assert.match(view.render(), /Throughput +—/u);
+  view.key("q");
   view.key("\u001b[H");
   assert.match(view.render(), /1\/12 recent/u);
   view.key("\u001b[F");

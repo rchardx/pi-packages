@@ -1,10 +1,5 @@
 import type { AssistantMessage } from "@earendil-works/pi-ai";
-import type {
-  ExtensionAPI,
-  ExtensionContext,
-  SessionEntry,
-  Theme,
-} from "@earendil-works/pi-coding-agent";
+import type { ExtensionContext, SessionEntry, Theme } from "@earendil-works/pi-coding-agent";
 import { matchesKey, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { renderPanel, showPanel } from "../../../shared/ui/panel.ts";
 import { formatTokens, promptStats, sanitizeIdentifier } from "./footer.ts";
@@ -12,51 +7,11 @@ import { formatTokens, promptStats, sanitizeIdentifier } from "./footer.ts";
 const limit = 12;
 const unknown = "—";
 
-export interface StreamTiming {
-  firstMs: number;
-  streamed: boolean;
-}
-
-/** A logical assistant response can span transport retries. Neither headers nor start carry tokens. */
-export function trackTimings(pi: ExtensionAPI, recent: Map<string, StreamTiming>) {
-  let first: number | undefined;
-  let streamed = false;
-  const reset = () => {
-    first = undefined;
-    streamed = false;
-  };
-  const subscriptions = [
-    pi.on("turn_start", reset),
-    pi.on("message_update", ({ assistantMessageEvent: event }) => {
-      if (streamed || !("delta" in event) || !event.delta.trim()) return;
-      const now = Date.now();
-      if (first === undefined) first = now;
-      else if (now > first) streamed = true;
-    }),
-    pi.on("turn_end", ({ messageEntryId, message }) => {
-      if (first === undefined || message.role !== "assistant") return;
-      const firstMs = first - message.timestamp;
-      if (firstMs >= 0 && message.durationMs !== undefined && firstMs <= message.durationMs) {
-        recent.set(messageEntryId, { firstMs, streamed });
-        if (recent.size > limit) {
-          const oldest = recent.keys().next().value;
-          if (oldest !== undefined) recent.delete(oldest);
-        }
-      }
-      reset();
-    }),
-  ];
-  return () => {
-    for (const unsubscribe of subscriptions) unsubscribe();
-    recent.clear();
-  };
-}
-
 function elapsed(ms: number) {
   return ms < 1000 ? `${ms}ms` : `${(ms / 1000).toFixed(1)}s`;
 }
 
-function describe(message: AssistantMessage, timing?: StreamTiming) {
+function describe(message: AssistantMessage) {
   const { usage, durationMs, stopReason } = message;
   const { tokens, hitRate } = promptStats(usage);
   const failed = stopReason === "error" || stopReason === "aborted";
@@ -65,20 +20,6 @@ function describe(message: AssistantMessage, timing?: StreamTiming) {
     complete && durationMs && usage.output
       ? ((usage.output * 1000) / durationMs).toFixed(1)
       : unknown;
-  const firstMs = complete ? timing?.firstMs : undefined;
-  // Reported output includes reasoning and image tokens that may never appear in the stream.
-  const streamingMs =
-    durationMs !== undefined && firstMs !== undefined ? durationMs - firstMs : undefined;
-  const tpot =
-    timing?.streamed &&
-    streamingMs &&
-    usage.output > 1 &&
-    !usage.reasoning &&
-    !usage.imageOutput &&
-    !message.content.some((block) => block.type === "thinking") &&
-    (usage.reasoning === 0 || message.thinkingLevel === "off")
-      ? streamingMs / (usage.output - 1)
-      : undefined;
   const tools = new Map<string, number>();
   for (const block of message.content) {
     if (block.type === "toolCall") tools.set(block.name, (tools.get(block.name) ?? 0) + 1);
@@ -89,11 +30,7 @@ function describe(message: AssistantMessage, timing?: StreamTiming) {
     thinking: message.thinkingLevel,
     stopReason,
     failed,
-    durationMs,
     duration: durationMs === undefined ? unknown : elapsed(durationMs),
-    firstMs,
-    ttft: firstMs === undefined ? unknown : `~${elapsed(firstMs)}`,
-    tpot,
     speed,
     prompt: tokens,
     cache: hitRate === undefined ? unknown : `${hitRate.toFixed(1)}%`,
@@ -108,11 +45,10 @@ function describe(message: AssistantMessage, timing?: StreamTiming) {
 type Request = ReturnType<typeof describe>;
 
 /** Use history, not the compacted projection. Only assistant entries represent responses. */
-function timeline(branch: SessionEntry[], timings: ReadonlyMap<string, StreamTiming>) {
+function timeline(branch: SessionEntry[]) {
   const rows: (Request | string)[] = [];
   const positions: number[] = [];
   let previous: Request | undefined;
-  let longest = 0;
   let count = 0;
   let start = branch.length;
   while (start > 0 && count < limit) {
@@ -123,35 +59,25 @@ function timeline(branch: SessionEntry[], timings: ReadonlyMap<string, StreamTim
     if (entry.type === "compaction" && previous) {
       rows.push(`Compaction · ${formatTokens(entry.tokensBefore)} before`);
     } else if (entry.type === "message" && entry.message.role === "assistant") {
-      const request = describe(entry.message, timings.get(entry.id));
+      const request = describe(entry.message);
       if (previous && request.model !== previous.model) rows.push(request.model);
       previous = request;
-      longest = Math.max(longest, request.durationMs ?? 0);
       positions.push(rows.length);
       rows.push(request);
     }
   }
-  return { rows, positions, longest };
+  return { rows, positions };
 }
 
-function details(request: Request, theme: Theme, width: number) {
+function details(request: Request) {
   const { usage } = request;
   const field = (label: string, value: string | number) => label.padEnd(14) + value;
   return [
     request.model,
-    ...(request.firstMs !== undefined && request.durationMs
-      ? [
-          latencyBar(theme, request, width),
-          `${request.ttft} first output · ~${elapsed(request.durationMs - request.firstMs)} remainder`,
-        ]
-      : []),
     field("Thinking", request.thinking ?? unknown),
     field("Stop reason", request.stopReason),
     field("Duration", request.duration),
-    field("TTFT", request.ttft),
-    field("TPOT", request.tpot ? `~${request.tpot.toPrecision(3)} ms/token` : unknown),
-    field("Generation", request.tpot ? `~${(1000 / request.tpot).toFixed(1)} tok/s` : unknown),
-    field("End-to-end", request.speed === unknown ? unknown : `${request.speed} tok/s`),
+    field("Throughput", request.speed === unknown ? unknown : `${request.speed} tok/s`),
     field("Prompt", request.prompt),
     field("Cache read", usage.cacheRead),
     field("Cache write", usage.cacheWrite),
@@ -161,38 +87,20 @@ function details(request: Request, theme: Theme, width: number) {
   ];
 }
 
-function latencyBar(theme: Theme, request: Request, size: number) {
-  if (!request.durationMs || request.firstMs === undefined)
-    return theme.fg("muted", "─".repeat(size));
-  const wait = Math.round((size * request.firstMs) / request.durationMs);
-  return theme.fg("muted", "▒".repeat(wait)) + theme.fg("accent", "█".repeat(size - wait));
-}
-
-function table(theme: Theme, width: number, longest: number) {
-  // Four marker cells plus fixed-width numeric columns; only the latency bar stretches.
-  const showTiming = width >= 38;
-  const showTime = width >= 48;
-  const showCache = width >= 80;
-  const remaining = width - 48 - (showCache ? 18 : 0);
-  const barWidth = remaining >= 12 ? Math.min(24, remaining - 2) : 0;
+function table(theme: Theme, width: number) {
+  // Four marker cells plus fixed-width numeric columns.
+  const showOut = width >= 28;
+  const showTime = width >= 38;
+  const showCache = width >= 56;
   const row = (r?: Request) => {
-    const size =
-      r?.durationMs && longest ? Math.max(1, Math.round((r.durationMs / longest) * barWidth)) : 0;
-    const bar = !barWidth
-      ? ""
-      : r
-        ? latencyBar(theme, r, size) + " ".repeat(barWidth - size + 2)
-        : "Duration".padEnd(barWidth + 2);
     const time = showTime ? (r?.time ?? "Time").padEnd(10) : "";
     const extra = showCache
       ? (r ? formatTokens(r.prompt) : "Prompt").padStart(9) + (r?.cache ?? "Cache").padStart(9)
       : "";
-    const output = width >= 28 ? (r ? formatTokens(r.usage.output) : "Out").padStart(8) : "";
+    const output = showOut ? (r ? formatTokens(r.usage.output) : "Out").padStart(8) : "";
     return (
       time +
-      bar +
-      (r?.duration ?? "Total").padStart(8) +
-      (showTiming ? (r?.ttft ?? "TTFT").padStart(10) : "") +
+      (r?.duration ?? "Duration").padStart(8) +
       extra +
       output +
       (r?.speed ?? "tok/s").padStart(8)
@@ -210,8 +118,8 @@ function table(theme: Theme, width: number, longest: number) {
   };
 }
 
-export function inspectTrace(ctx: ExtensionContext, timings: ReadonlyMap<string, StreamTiming>) {
-  const { rows, positions, longest } = timeline(ctx.sessionManager.getBranch(), timings);
+export function inspectTrace(ctx: ExtensionContext) {
+  const { rows, positions } = timeline(ctx.sessionManager.getBranch());
   return showPanel(ctx, (tui, theme, keys, close) => {
     const cancel = keys.getKeys("tui.select.cancel")[0];
     const confirm = keys.getKeys("tui.select.confirm")[0];
@@ -252,7 +160,7 @@ export function inspectTrace(ctx: ExtensionContext, timings: ReadonlyMap<string,
           const hints = [`${cancel ?? "escape"} ${detail ? "back" : "close"}`];
           if (detail) {
             page = height;
-            const lines = details(detail, theme, w).flatMap((line) => wrapTextWithAnsi(line, w));
+            const lines = details(detail).flatMap((line) => wrapTextWithAnsi(line, w));
             last = Math.max(0, lines.length - height);
             top = Math.min(top, last);
             if (last) hints.push(`${top + 1}–${top + height}/${lines.length}`);
@@ -261,9 +169,7 @@ export function inspectTrace(ctx: ExtensionContext, timings: ReadonlyMap<string,
           const title = "Trace";
           if (!positions.length) return { title, lines: ["No requests on this branch."], hints };
           if (confirm) hints.push(`${confirm} details`);
-          if (w >= 60 && rows.some((r) => typeof r !== "string" && r.firstMs !== undefined))
-            hints.push("▒ first output", "█ remainder");
-          const { heading, render } = table(theme, w, longest);
+          const { heading, render } = table(theme, w);
           const lines = height > 1 ? [heading] : [];
           page = height - lines.length;
           const index = positions[selected] ?? 0;

@@ -843,7 +843,7 @@ const emptyBoundary = () => ({
   canContinue: true,
 });
 
-test("/trace times the first nonempty delta per response and clears observations on rebind", async (t) => {
+test("/trace inspects recorded responses on the branch without mutating history", async (t) => {
   const { session } = await createUiRuntime(t);
   const runner = session.extensionRunner;
   const panel = mockInspector(undefined, 50);
@@ -855,63 +855,28 @@ test("/trace times the first nonempty delta per response and clears observations
   await bind();
   const template = session.messages.find((m) => m.role === "assistant");
   assert.ok(template);
-  const now = Date.now();
-  t.mock.timers.enable({ apis: ["Date"], now });
-  for (const [index, type] of (
-    ["text_delta", "toolcall_delta", "thinking_delta"] as const
-  ).entries()) {
-    const message = {
-      ...template,
-      timestamp: Date.now(),
-      usage: { ...template.usage, reasoning: 0 },
-      durationMs: 2500,
-    };
-    await runner.emit({ type: "turn_start", turnIndex: index, timestamp: message.timestamp });
-    const shared = { contentIndex: 0, partial: message };
-    await runner.emit({
-      type: "message_update",
-      message,
-      assistantMessageEvent: { ...shared, type: "text_start" },
-    });
-    const update = (delta: string) =>
-      runner.emit({
-        type: "message_update",
-        message,
-        assistantMessageEvent: { ...shared, type, delta },
-      });
-    await update("");
-    await update("\n\n");
-    t.mock.timers.tick(500 + 100 * index);
-    await update("a");
-    t.mock.timers.tick(100);
-    await update("b");
-    const messageEntryId = session.sessionManager.appendMessage(message);
-    await runner.emitBoundary(
-      {
-        type: "turn_end",
-        turnIndex: index,
-        outcome: "completed",
-        message,
-        messageEntryId,
-        toolResults: [],
-        toolResultEntryIds: [],
-      },
-      emptyBoundary,
-    );
-  }
-  t.mock.timers.reset();
+  session.sessionManager.appendMessage({
+    ...template,
+    usage: { ...template.usage, output: 500 },
+    durationMs: 2500,
+  });
   const leaf = session.sessionManager.getLeafId();
   async function snapshot() {
     const prompt = session.prompt("/trace");
     await t.waitFor(() => assert.ok(panel.panel(), "Waiting for the trace panel to open"));
-    const text = panel.render();
+    const list = panel.render();
+    panel.key("\r");
+    const detail = panel.render();
+    panel.key("\u001b");
     panel.key("\u001b");
     await prompt;
-    return text;
+    return { list, detail };
   }
-  assert.match(await snapshot(), /~500ms[\s\S]*~600ms[\s\S]*~700ms/u);
+  const first = await snapshot();
+  assert.match(first.list, /Time +Duration +Prompt +Cache +Out +tok\/s[\s\S]*2\.5s .*500 +200\.0/u);
+  assert.match(first.detail, /Duration +2\.5s\nThroughput +200\.0 tok\/s/u);
   await bind();
-  assert.doesNotMatch(await snapshot(), /~\d+ms|[▒█]/u);
+  assert.deepEqual(await snapshot(), first);
   assert.equal(leaf, session.sessionManager.getLeafId());
 });
 
