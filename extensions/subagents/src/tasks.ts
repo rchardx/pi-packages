@@ -151,6 +151,9 @@ export class Tasks {
       });
       if (ack.accepted) return to;
       if (ack.reason === "queue_full") throw new Error(`Subagent ${to} message queue is full.`);
+      if (ack.reason === "unconfirmed") {
+        throw new Error(`Delivery to subagent ${to} is unconfirmed. Retrying may duplicate work.`);
+      }
     }
     const status = target.result ? ` (${target.result.status})` : "";
     throw new Error(`Subagent ${to} has already finished${status} and cannot receive messages.`);

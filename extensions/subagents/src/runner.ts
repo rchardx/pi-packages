@@ -24,6 +24,7 @@ import {
 } from "./protocol.ts";
 
 const STARTUP_MS = 90_000;
+const DELIVERY_ACK_MS = 30_000;
 const STOP_GRACE_MS = 2_000;
 
 export interface Launch {
@@ -174,9 +175,8 @@ export function startChild(launch: Launch, options: RunnerOptions = {}): Executi
 
   const failPendingDeliveries = () => {
     for (const resolveAck of pendingDeliveries.values()) {
-      resolveAck({ accepted: false, reason: "finished" });
+      resolveAck({ accepted: false, reason: "unconfirmed" });
     }
-    pendingDeliveries.clear();
   };
 
   const kill = (signal: NodeJS.Signals) => {
@@ -325,16 +325,13 @@ export function startChild(launch: Launch, options: RunnerOptions = {}): Executi
       case "delivery_ack":
         if (typeof message.deliveryId === "string") {
           const resolveAck = pendingDeliveries.get(message.deliveryId);
-          if (resolveAck) {
-            pendingDeliveries.delete(message.deliveryId);
-            if (message.accepted === true) {
-              resolveAck({ accepted: true });
-            } else {
-              resolveAck({
-                accepted: false,
-                reason: message.reason === "queue_full" ? "queue_full" : "finished",
-              });
-            }
+          if (message.accepted === true) {
+            resolveAck?.({ accepted: true });
+          } else {
+            resolveAck?.({
+              accepted: false,
+              reason: message.reason === "queue_full" ? "queue_full" : "finished",
+            });
           }
         }
         break;
@@ -364,7 +361,7 @@ export function startChild(launch: Launch, options: RunnerOptions = {}): Executi
   });
   child.stdin?.on("error", () => stop("failed", "Child input pipe closed."));
   child.on("error", (error) => {
-    reason ??= { status: "failed", report: boundedUtf8(error.message, MAX_REPORT_BYTES) };
+    stop("failed", boundedUtf8(error.message, MAX_REPORT_BYTES));
   });
   child.on("exit", () => {
     exited = true;
@@ -472,14 +469,19 @@ export function startChild(launch: Launch, options: RunnerOptions = {}): Executi
       }
       const deliveryId = randomUUID();
       return new Promise<DeliveryAck>((resolve) => {
-        pendingDeliveries.set(deliveryId, resolve);
+        // Waiting workers have no execution deadline. Bound receipt, not processing.
+        const timer = setTimeout(() => {
+          stop("failed", `Child did not acknowledge IPC delivery in ${DELIVERY_ACK_MS / 1000}s.`);
+        }, DELIVERY_ACK_MS);
+        pendingDeliveries.set(deliveryId, (ack) => {
+          clearTimeout(timer);
+          pendingDeliveries.delete(deliveryId);
+          resolve(ack);
+        });
+        // A write error can race a terminal result. Only settle the outstanding delivery.
         child.send({ type: "deliver", deliveryId, envelope }, (error) => {
           if (error) {
-            const pending = pendingDeliveries.get(deliveryId);
-            if (pending) {
-              pendingDeliveries.delete(deliveryId);
-              pending({ accepted: false, reason: "finished" });
-            }
+            pendingDeliveries.get(deliveryId)?.({ accepted: false, reason: "unconfirmed" });
           }
         });
       });
