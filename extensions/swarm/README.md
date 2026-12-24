@@ -1,5 +1,12 @@
 # Swarm
 
+`/swarm <prompt>` asks your current agent to act as `@coordinator`: plan the
+work, delegate technical tasks to named workers, check results, and report back
+to you. If a worker exits unexpectedly, the coordinator should check what it
+finished and reassign only the remaining work or explain what's blocked.
+This is guidance, not a tool restriction. You can explicitly ask the coordinator
+to do the work itself.
+
 Swarm uses [Subagents](../subagents/README.md) to run named workers as
 persistent child Pi sessions. Workers collaborate with one another and
 `@coordinator` through an append-only message board (`post` / `swarm_post`).
