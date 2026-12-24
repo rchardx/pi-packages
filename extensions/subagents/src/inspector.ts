@@ -16,9 +16,8 @@ function describe(task: Task) {
   const { requests = 0, tokens = 0 } = task.result ?? progress ?? {};
   const elapsedMs = Math.max(0, (task.finishedAt ?? Date.now()) - task.startedAt);
   return {
-    requests,
+    turns: requests,
     tokens,
-    turns: `${requests}/${task.maxRequests}`,
     elapsedMs,
     elapsed: formatDuration(elapsedMs),
     task: activitySummary(task.task),
@@ -33,17 +32,17 @@ function detailLines(task: Task, theme: Theme, width: number) {
   const time =
     `${info.elapsed}/${formatDuration(task.deadlineMs)}` +
     (task.result ? "" : ` · ${formatDuration(remaining)} left`);
-  // Both bars share the space left after labels, gaps and exact counts.
-  const size = Math.min(16, width - 9 - Math.max(info.turns.length, time.length));
-  function bar(used: number, limit: number) {
-    if (size < 6) return "";
-    const filled = used === 0 ? 0 : Math.min(size, Math.max(1, Math.floor((size * used) / limit)));
+  const size = Math.min(16, width - 9 - time.length);
+  let bar = "";
+  if (size >= 6) {
+    const used = Math.floor((size * info.elapsedMs) / task.deadlineMs);
+    const filled = info.elapsedMs === 0 ? 0 : Math.min(size, Math.max(1, used));
     const blocks = theme.fg("accent", "█".repeat(filled));
-    return `${blocks}${theme.fg("dim", "░".repeat(size - filled))}  `;
+    bar = `${blocks}${theme.fg("dim", "░".repeat(size - filled))}  `;
   }
   const lines = [
-    `Turns  ${bar(info.requests, task.maxRequests)}${info.turns}`,
-    `Time   ${bar(info.elapsedMs, task.deadlineMs)}${time}`,
+    `Turns  ${info.turns}`,
+    `Time   ${bar}${time}`,
     theme.fg("muted", `${info.tokens} tokens`),
     task.role ? `${activitySummary(task.role)} · ${task.id}` : task.id,
     `${theme.fg("accent", "Task")}  ${info.task}`,
@@ -118,7 +117,7 @@ export async function inspectSubagents(ctx: ExtensionContext, tasks: Tasks, firs
           const info = describe(task);
           const id = task.id.slice(0, 8);
           const label = task.role ? `${activitySummary(task.role)} · ${id}` : id;
-          const metadata = `${info.turns} turns · ${info.elapsed}`;
+          const metadata = `${info.turns} turn${info.turns === 1 ? "" : "s"} · ${info.elapsed}`;
           const compact = width < metadata.length + 20;
           return [
             panelItem(

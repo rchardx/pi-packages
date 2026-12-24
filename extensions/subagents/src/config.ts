@@ -10,7 +10,6 @@ export const MAX_ROLE_DESCRIPTION_BYTES = 512;
 export const MAX_ROLE_INSTRUCTIONS_BYTES = 16 * 1024;
 export const MAX_ROLE_TOOLS = 128;
 export const MAX_CONCURRENT = 8;
-export const MAX_REQUESTS = 64;
 export const DEADLINE_MS = 30 * 60_000;
 
 export type RoleThinkingLevel = ReturnType<ExtensionAPI["getThinkingLevel"]>;
@@ -39,7 +38,7 @@ function isRoleThinkingLevel(value: unknown): value is RoleThinkingLevel {
   return typeof value === "string" && THINKING_LEVEL_SET.has(value);
 }
 
-const ALLOWED_KEYS = new Set(["maxConcurrent", "maxRequests", "deadlineSeconds", "roles"]);
+const ALLOWED_KEYS = new Set(["maxConcurrent", "deadlineSeconds", "roles"]);
 const ALLOWED_ROLE_KEYS = new Set([
   "description",
   "provider",
@@ -47,7 +46,6 @@ const ALLOWED_ROLE_KEYS = new Set([
   "thinking",
   "tools",
   "instructions",
-  "maxRequests",
   "deadlineSeconds",
 ]);
 
@@ -68,8 +66,6 @@ export interface RoleConfig {
   tools?: string[];
   /** Role-specific instructions appended to the child's system prompt. */
   instructions?: string;
-  /** Per-child admitted model turn limit override. */
-  maxRequests?: number;
   /** Per-child total execution deadline override in seconds, including startup. */
   deadlineSeconds?: number;
 }
@@ -77,8 +73,6 @@ export interface RoleConfig {
 export interface SubagentsConfig {
   /** Maximum number of subagents running concurrently in a root session. */
   maxConcurrent: number;
-  /** Maximum admitted model turns per child execution. */
-  maxRequests: number;
   /** Total execution deadline per child in seconds, including startup. */
   deadlineSeconds: number;
   /** Active subagent role presets configured by the user. */
@@ -87,13 +81,6 @@ export interface SubagentsConfig {
 
 export function isToolModifier(entry: string): boolean {
   return entry.startsWith("+") || entry.startsWith("-");
-}
-
-function parseMaxRequests(value: unknown, label: string): number {
-  if (typeof value !== "number" || !Number.isInteger(value) || value < 1) {
-    throw new Error(`${label} must be a positive integer.`);
-  }
-  return value;
 }
 
 function parseDeadlineSeconds(value: unknown, label: string): number {
@@ -154,7 +141,7 @@ function parseRoleConfig(roleName: string, value: unknown): RoleConfig {
   for (const key of Object.keys(value)) {
     if (!ALLOWED_ROLE_KEYS.has(key)) {
       throw new Error(
-        `Unknown field "${key}" in role "${roleName}"; supported fields are description, provider, model, thinking, tools, instructions, maxRequests, and deadlineSeconds.`,
+        `Unknown field "${key}" in role "${roleName}"; supported fields: ${[...ALLOWED_ROLE_KEYS].join(", ")}.`,
       );
     }
   }
@@ -221,10 +208,6 @@ function parseRoleConfig(roleName: string, value: unknown): RoleConfig {
     role.instructions = instructions;
   }
 
-  if ("maxRequests" in value && value.maxRequests !== undefined) {
-    role.maxRequests = parseMaxRequests(value.maxRequests, `Role "${roleName}" maxRequests`);
-  }
-
   if ("deadlineSeconds" in value && value.deadlineSeconds !== undefined) {
     role.deadlineSeconds = parseDeadlineSeconds(
       value.deadlineSeconds,
@@ -261,23 +244,23 @@ export function parseConfig(value: unknown): SubagentsConfig {
   if (!record(value)) {
     throw new Error("Expected a JSON object.");
   }
-  if (Object.keys(value).some((key) => !ALLOWED_KEYS.has(key))) {
-    throw new Error(
-      "Unknown configuration field; only maxConcurrent, maxRequests, deadlineSeconds, and roles are supported.",
-    );
+  for (const key of Object.keys(value)) {
+    if (!ALLOWED_KEYS.has(key)) {
+      throw new Error(
+        `Unknown configuration field "${key}"; supported fields: ${[...ALLOWED_KEYS].join(", ")}.`,
+      );
+    }
   }
   const maxConcurrent = "maxConcurrent" in value ? value.maxConcurrent : MAX_CONCURRENT;
   if (typeof maxConcurrent !== "number" || !Number.isInteger(maxConcurrent) || maxConcurrent < 1) {
     throw new Error("maxConcurrent must be a positive integer.");
   }
-  const maxRequests =
-    "maxRequests" in value ? parseMaxRequests(value.maxRequests, "maxRequests") : MAX_REQUESTS;
   const deadlineSeconds =
     "deadlineSeconds" in value
       ? parseDeadlineSeconds(value.deadlineSeconds, "deadlineSeconds")
       : DEADLINE_MS / 1000;
   const roles = "roles" in value && value.roles !== undefined ? parseRoles(value.roles) : {};
-  return { maxConcurrent, maxRequests, deadlineSeconds, roles };
+  return { maxConcurrent, deadlineSeconds, roles };
 }
 
 export function resolveRole(

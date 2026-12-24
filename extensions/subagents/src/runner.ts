@@ -12,7 +12,7 @@ import {
   type Progress,
 } from "./activity.ts";
 import { CHILD_ENV, type DeliveryAck, type Result, type Status } from "./bridge.ts";
-import { DEADLINE_MS, MAX_REQUESTS, type RoleThinkingLevel } from "./config.ts";
+import { DEADLINE_MS, type RoleThinkingLevel } from "./config.ts";
 import {
   type ChildConfig,
   isModelUsage,
@@ -46,7 +46,6 @@ export interface Launch {
    */
   allowedTools?: string[];
   cliFlags?: string[];
-  maxRequests?: number;
   deadlineMs?: number;
   keepAlive?: boolean;
   managed?: boolean;
@@ -75,7 +74,6 @@ export type CancelClaim =
 
 export interface ExecutionBudget {
   readonly startedAt: number;
-  readonly maxRequests: number;
   readonly deadlineMs: number;
 }
 
@@ -118,7 +116,6 @@ export function startChild(launch: Launch, options: RunnerOptions = {}): Executi
     provider: launch.provider,
     model: launch.model,
     ...(launch.modelConfig !== undefined ? { modelConfig: launch.modelConfig } : {}),
-    maxRequests: launch.maxRequests ?? MAX_REQUESTS,
     keepAlive: launch.keepAlive === true,
     managed: launch.managed === true,
   };
@@ -224,7 +221,6 @@ export function startChild(launch: Launch, options: RunnerOptions = {}): Executi
   );
   const budget = {
     startedAt: Date.now(),
-    maxRequests: childConfig.maxRequests,
     deadlineMs: options.deadlineMs ?? launch.deadlineMs ?? DEADLINE_MS,
   };
   let deadline: NodeJS.Timeout | undefined;

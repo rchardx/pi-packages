@@ -34,7 +34,6 @@ import {
   loadConfig,
   MAX_CONCURRENT,
   MAX_DEADLINE_SECONDS,
-  MAX_REQUESTS,
   MAX_ROLE_DESCRIPTION_BYTES,
   MAX_ROLE_INSTRUCTIONS_BYTES,
   MAX_ROLE_TOOLS,
@@ -193,7 +192,6 @@ test("parseConfig, resolveRole, formatRolesPrompt, and loadConfig enforce role a
   const empty = parseConfig({});
   assert.deepEqual(empty, {
     maxConcurrent: MAX_CONCURRENT,
-    maxRequests: MAX_REQUESTS,
     deadlineSeconds: DEADLINE_MS / 1000,
     roles: {},
   });
@@ -203,7 +201,6 @@ test("parseConfig, resolveRole, formatRolesPrompt, and loadConfig enforce role a
 
   const configured = parseConfig({
     maxConcurrent: 4,
-    maxRequests: 16,
     deadlineSeconds: MAX_DEADLINE_SECONDS,
     roles: {
       explorer: {
@@ -231,7 +228,6 @@ test("parseConfig, resolveRole, formatRolesPrompt, and loadConfig enforce role a
     [[], /JSON object/u],
     [{ maxJobs: 4 }, /Unknown configuration field/u],
     [{ maxConcurrent: 0 }, /positive integer/u],
-    [{ maxRequests: 0 }, /positive integer/u],
     [{ deadlineSeconds: 0 }, /positive number/u],
     [{ deadlineSeconds: MAX_DEADLINE_SECONDS + 1 }, /positive number/u],
     [{ roles: [] }, /roles must be a JSON object/u],
@@ -848,7 +844,7 @@ test("Tasks unifies ordinary and managed concurrency while isolating ordinary su
     const received: MessageEnvelope[] = [];
     let stopping = false;
     const execution: Execution = {
-      budget: { startedAt: Date.now(), maxRequests: MAX_REQUESTS, deadlineMs: DEADLINE_MS },
+      budget: { startedAt: Date.now(), deadlineMs: DEADLINE_MS },
       progress: undefined,
       ready: ready.promise,
       done: done.promise,

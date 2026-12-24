@@ -313,7 +313,6 @@ export default async function child(pi: ExtensionAPI) {
 
   let requests = 0;
   let tokens = 0;
-  let limited = false;
   let lastStopReason: string | undefined;
   let lastAssistantText: string | undefined;
   let activity = new ActivityWindow();
@@ -420,14 +419,8 @@ export default async function child(pi: ExtensionAPI) {
     // Pi still announces the turn that follows a tool interrupted by an abort; that turn
     // never reaches the model.
     if (ctx.signal?.aborted) return;
-    if (requests >= config.maxRequests) {
-      limited = true;
-      closing = true;
-      ctx.abort();
-    } else {
-      requests++;
-      sendProgress();
-    }
+    requests++;
+    sendProgress();
   });
 
   const onToolExecution = (event: ToolExecutionStartEvent | ToolExecutionEndEvent) => {
@@ -488,7 +481,6 @@ export default async function child(pi: ExtensionAPI) {
         inbox.hasQueued() ||
         ctx.hasPendingMessages() ||
         closing ||
-        limited ||
         lastStopReason === "error" ||
         lastOutcome?.status === "limit_reached"
       ) {
@@ -541,14 +533,7 @@ export default async function child(pi: ExtensionAPI) {
     flushSessionUsageEntries();
     const partial = formatPartialProgress(currentProgress());
     let result: Result;
-    if (limited) {
-      result = {
-        status: "limit_reached",
-        report: formatIncompleteReport("Model request limit reached.", partial),
-        requests,
-        tokens,
-      };
-    } else if (event.aborted) {
+    if (event.aborted) {
       result = {
         status: "cancelled",
         report: formatIncompleteReport("Child run aborted.", partial),

@@ -390,14 +390,13 @@ test("a pending MCP server alone cannot enable MCP without a selected or indirec
 });
 
 test(
-  "the host bridge honors CLI restrictions and gives a managed child fresh limits on wake",
+  "the host bridge honors CLI restrictions and resets managed child usage on wake",
   childTest,
   async (t) => {
-    const { dir, requests } = await setupServer(t, ({ toolCount, text }) =>
-      toolCount === 0 || text.includes("POST_AGAIN")
-        ? { name: "worker_post", arguments: {} }
-        : "Posted.",
-    );
+    const { dir, requests } = await setupServer(t, ({ toolCount, text }) => {
+      if (toolCount === 0) return { name: "worker_post", arguments: {} };
+      return text.includes("FOLLOW_UP") ? "Confirmed." : "Posted.";
+    });
     const gate = join(dir, "gate.ts");
     const append = join(dir, "append.md");
     await writeFile(append, "APPEND_FILE_MARKER");
@@ -419,7 +418,7 @@ test(
     process.argv.push("--tools", "read,subagent", "--append-system-prompt", append, "-e", gate);
     const role = {
       name: "quiet-worker",
-      config: { tools: ["-read", "-worker_post"], maxRequests: 2 },
+      config: { tools: ["-read", "-worker_post"] },
     };
     await writeFile(
       join(dir, "subagents.json"),
@@ -441,18 +440,10 @@ test(
     assert.ok(allowed.cliFlags?.includes("--no-mcp"));
     const host = subagentHostBridge.acquire(api.events);
     assert.equal(subagentChildBridge.tryAcquire(api.events), undefined);
-    const reports: string[] = [];
-    const exits: Result[] = [];
-    const worker = await host.spawn(
-      {
-        ...request,
-        onIdle: (result) => reports.push(result.report),
-        onExit: (result) => exits.push(result),
-      },
-      ctx,
-    );
+    const reports: Result[] = [];
+    const worker = await host.spawn({ ...request, onIdle: (result) => reports.push(result) }, ctx);
     t.after(() => worker.cancel());
-    await t.waitFor(() => assert.deepEqual(reports, ["Posted."]), waitOptions);
+    await t.waitFor(() => assert.equal(reports.length, 1), waitOptions);
     const [first, second] = requests;
     assert.ok(first && second);
     assert.match(first.text, /<subagent_child>[\s\S]*Operate strictly within your assigned scope/u);
@@ -462,16 +453,12 @@ test(
     assert.deepEqual(first.tools, ["worker_post"]);
     assert.match(second.text, /POSTED_OK/u);
 
-    // Exhaust the next worker cycle. Its report must not contain the first cycle's call or answer.
-    assert.deepEqual(await worker.deliver("POST_AGAIN"), { accepted: true });
-    await t.waitFor(() => assert.equal(exits.length, 1), waitOptions);
-    const [exhausted] = exits;
-    assert.ok(exhausted);
-    assert.equal(exhausted.status, "limit_reached");
-    assert.equal(
-      exhausted.report,
-      "Model request limit reached.\n\nRecent tool activity:\n- worker_post\n- worker_post",
-    );
+    assert.deepEqual(await worker.deliver("FOLLOW_UP"), { accepted: true });
+    await t.waitFor(() => assert.equal(reports.length, 2), waitOptions);
+    assert.deepEqual(reports, [
+      { status: "completed", report: "Posted.", requests: 2, tokens: 30 },
+      { status: "completed", report: "Confirmed.", requests: 1, tokens: 15 },
+    ]);
 
     process.argv.push("-xt", "worker_*");
     const blocked = launch();
@@ -563,15 +550,8 @@ test("shutdown before the first launch rejects late ordinary and managed spawns"
   await assert.rejects(bridge.spawn({ task: "late" }, late), closed);
 });
 
-test("a real Pi child cannot complete with an empty final answer", childTest, async (t) => {
-  const { dir } = await setupServer(t, () => "");
-  const result = await runChild(t, launchOptions(dir, ["read"]));
-  assert.equal(result.status, "failed");
-  assert.match(result.report, /No final answer/u);
-});
-
 test(
-  "request exhaustion retains the last assistant summary, usage and tool activity",
+  "an empty final answer fails with the last assistant summary, usage and tool activity",
   childTest,
   async (t) => {
     const { dir, requests } = await setupServer(t, ({ toolCount }) =>
@@ -581,15 +561,16 @@ test(
             arguments: { path: "mod.txt", content: "v1" },
             text: "Patched mod.txt; verifying next.",
           }
-        : { name: "bash", arguments: { command: "printf ok > check.txt" } },
+        : "",
     );
-    const result = await runChild(t, { ...launchOptions(dir, ["write", "bash"]), maxRequests: 2 });
-    assert.equal(result.status, "limit_reached");
+    const result = await runChild(t, launchOptions(dir, ["write"]));
+    assert.equal(result.status, "failed");
+    assert.match(result.report, /No final answer/u);
     assert.equal(requests.length, 2);
     assert.equal(result.requests, 2);
     assert.equal(result.tokens, 30);
     assert.match(result.report, /Patched mod\.txt; verifying next\./u);
-    assert.match(result.report, /- write mod\.txt\n- bash printf ok > check\.txt/u);
+    assert.match(result.report, /- write mod\.txt/u);
   },
 );
 
@@ -783,7 +764,7 @@ test(
     assert.equal(parentRequests(), beforeOpening);
     await writeFile(
       join(dir, "subagents.json"),
-      JSON.stringify({ roles: { reviewer: { maxRequests: 6, deadlineSeconds: 120 } } }),
+      JSON.stringify({ roles: { reviewer: { deadlineSeconds: 120 } } }),
     );
     const second = await delegate(session, "Second 行 é\u001b[31m\u202e\n sleeper", "reviewer");
     assert.equal(statuses.get("subagents"), "subagents: 2 running");
@@ -794,7 +775,7 @@ test(
     assert.match(list, /^Subagents ─+ 2 running ──\n› /u);
     assert.match(list, /\n {4}First sleeper\n {4}.+\n\n {2}reviewer · /u);
     assert.match(list, /\n {4}Second 行 é\uFFFD sleeper\n {4}.+\nq close · v view · k\/j select/u);
-    await t.waitFor(() => assert.match(view.render(), /3\/64 turns · \d+s/u), waitOptions);
+    await t.waitFor(() => assert.match(view.render(), /3 turns · \d+s/u), waitOptions);
     view.key("k");
     const selected = `› reviewer · ${second.slice(0, 8)}`;
     view.terminal.rows = 20;
@@ -804,7 +785,7 @@ test(
     assert.match(view.render(), /First sleeper[\s\S]*k\/j select · 1\/2/u);
     view.key("\u001b[F");
     view.terminal.rows = 30;
-    await t.waitFor(() => assert.match(view.render(20), /› 3\/6 · \d+s/u), waitOptions);
+    await t.waitFor(() => assert.match(view.render(20), /› 3 · \d+s/u), waitOptions);
     view.key("j");
     assert.ok(view.render().includes(`› ${first.slice(0, 8)}`));
     view.key("j");
@@ -814,16 +795,13 @@ test(
     await t.waitFor(() => assert.match(view.render(), /… bash sleep 30/u), waitOptions);
     const detail = view.render();
     assert.ok(detail.includes(second) && !detail.includes("First sleeper"));
-    assert.match(detail, /Turns +█{8}░{8} +3\/6/u);
-    assert.match(detail, /Time +[█░]+ +\d+s\/2m0s · \d+m\d+s left/u);
-    assert.match(detail, /45 tokens/u);
+    assert.match(detail, /Turns +3\nTime +[█░]+ +\d+s\/2m0s · \d+m\d+s left\n45 tokens/u);
     const later = Date.now() + 75_000;
     const clock = t.mock.method(Date, "now", () => later);
     assert.match(view.render(), /Time +█+░+ +1m\d+s\/2m0s · \d+s left/u);
     clock.mock.restore();
     const narrow = view.render(20);
-    assert.match(narrow, /Turns +3\/6/u);
-    assert.match(narrow, /Time +\d+s\/2m0s/u);
+    assert.match(narrow, /Turns +3\nTime +\d+s\/2m0s/u);
     assert.doesNotMatch(narrow, /[█░]/u);
     assert.match(detail, /Second 行 é\uFFFD sleeper/u);
     assert.ok(
@@ -902,7 +880,7 @@ test(
     const finished = view.render();
     assert.ok(finished.includes(first) && !finished.includes(second));
     assert.match(finished, /completed/u);
-    assert.match(finished, /Turns +█░+ +3\/64\nTime +[█░]+ +\d+s\/30m0s\n45 tokens/u);
+    assert.match(finished, /Turns +3\nTime +[█░]+ +\d+s\/30m0s\n45 tokens/u);
     assert.doesNotMatch(finished, /Final report|Processing|left/u);
     const later = Date.now() + 60_000;
     const clock = t.mock.method(Date, "now", () => later);
