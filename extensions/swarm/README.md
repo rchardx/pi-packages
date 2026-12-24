@@ -105,10 +105,9 @@ the root session (`#1 [coordinator -> @parser]`, `#3 [parser -> @validator]`,
   starts with only its own `brief` and, when addressed, receives only unseen
   posts targeting it directly (`@<name>`) or via `"all"`—unrelated peer-to-peer
   exchanges never enter its context, and unmentioned `waiting` workers stay
-  asleep with zero token cost. The coordinator tracks a single board cursor and
-  receives the wave's full unseen board delta on quiescence (any user-started
-  turn or `swarm({ action: "status" })` call also delivers unseen posts and
-  advances that cursor, while read-only `/swarm` leaves it unchanged).
+  asleep with zero token cost. The coordinator receives all unseen posts in
+  board order. Automatic updates, user-started turns and `swarm({ action: "status" })`
+  share one cursor. Read-only `/swarm` leaves it unchanged.
 - **Direct worker-to-worker collaboration:** when `@parser` addresses
   `@validator`, the board immediately wakes or steers `validator` without
   requiring an intermediate coordinator LLM turn.
@@ -116,22 +115,22 @@ the root session (`#1 [coordinator -> @parser]`, `#3 [parser -> @validator]`,
   1. *Silent-turn auto-post:* if a worker enters `waiting` without a successful
      `swarm_post` that cycle, the board forwards its final assistant response
      to `@coordinator`. Even a peer-only post disables this fallback for the cycle.
-  2. *Quiescence wakeup:* coordinator wakeups are wave-consolidated—individual
-     worker completions or `@coordinator` posts do not interrupt while sibling
-     workers are still `starting` or `working`. Once all active workers settle
-     into `waiting` (`0` busy) and unseen board posts exist, an idle coordinator
-     session (`ctx.isIdle()`) wakes once with a consolidated `swarm:board`
-     update (updates arriving during manual session maintenance such as
-     `/compact` or `/tree` remain queued for the next coordinator turn).
+  2. *Batched updates:* ordinary posts and individual completions do not wake
+     the coordinator while other workers are busy. Once the wave settles, an
+     idle coordinator wakes once for the unseen posts. A running coordinator
+     receives updates at the next turn boundary. During manual maintenance
+     (`/compact` or `/tree`), updates wait for the next coordinator turn.
   3. *Autonomous hop bound:* up to `16` consecutive worker-to-worker posts wake
      peers without coordinator input; when a `17`th post exceeds that budget,
      automatic peer wakeups pause and the coordinator wakes once in-flight
      worker turns settle to review the board (any subsequent coordinator `post`
      or `add` resets the budget and wakes all workers holding paused targeted
      posts).
-  4. *Unexpected worker exit:* if a worker process exits unexpectedly, it is
-     removed from the active roster and a `system -> @coordinator` notice with
-     its exit summary is posted on the board.
+  4. *Unexpected worker exit:* the board removes the worker from the roster and
+     posts a `system -> @coordinator` notice with the exit summary. A failure
+     (`failed`, `timed_out` or `limit_reached`) triggers an early batch without
+     waiting for or interrupting other workers. The next batch contains only
+     new posts. Stopping a worker on purpose does not trigger an early batch.
 
 ### Coordinator and worker tool contracts
 

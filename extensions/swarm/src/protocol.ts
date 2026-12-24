@@ -41,6 +41,10 @@ export interface BoardPost {
   timestamp: number;
 }
 
+export function isWorkerFailure({ exitStatus }: BoardPost): boolean {
+  return exitStatus === "failed" || exitStatus === "timed_out" || exitStatus === "limit_reached";
+}
+
 export interface WorkerSnapshot {
   name: string;
   role?: string;
@@ -98,7 +102,7 @@ export const SwarmPostParameters = Type.Object(
   {
     to: Type.Array(Type.String(), {
       description:
-        "Target board members to address (e.g. ['coordinator'], ['validator'], or ['all']; leading '@' is accepted). Only addressed workers receive the post; @coordinator reviews board activity once active workers settle.",
+        "Target board members to address (e.g. ['coordinator'], ['validator'], or ['all']; leading '@' is accepted). Only addressed workers receive the post; @coordinator sees board activity in batches.",
     }),
     message: Type.String({
       description: `Message to post on the shared swarm board (at most ${MAX_POST_INPUT_BYTES / 1024} KiB UTF-8).`,
