@@ -112,9 +112,9 @@ the root session (`#1 [coordinator -> @parser]`, `#3 [parser -> @validator]`,
   `@validator`, the board immediately wakes or steers `validator` without
   requiring an intermediate coordinator LLM turn.
 - **Safety invariants:**
-  1. *Silent-turn auto-post:* if a worker finishes a turn into `waiting` without
-     calling `swarm_post` during that cycle, its final assistant response is
-     automatically posted to `@coordinator`.
+  1. *Silent-turn auto-post:* if a worker enters `waiting` without a successful
+     `swarm_post` that cycle, the board forwards its final assistant response
+     to `@coordinator`. Even a peer-only post disables this fallback for the cycle.
   2. *Quiescence wakeup:* coordinator wakeups are wave-consolidated—individual
      worker completions or `@coordinator` posts do not interrupt while sibling
      workers are still `starting` or `working`. Once all active workers settle
@@ -160,8 +160,13 @@ Inside each worker session (`PI_SWARM_WORKER=<name>`):
 - Workers receive a single board tool, `swarm_post({ to, message })`, alongside
   a `<swarm_worker>` prompt section; `swarm_post` validates recipients against
   the live roster and reports current active targets in both replies and error
-  messages. Ending a turn puts the worker to sleep in `waiting` until addressed
-  again on the board.
+  messages.
+- Workers are asked to finish focused tasks in one cycle and split larger tasks
+  into verifiable milestones. At a milestone, on completion, or when blocked,
+  they use `swarm_post` to tell `@coordinator` what they finished, what they
+  verified, and what remains. The same post can address peers who need to act.
+- Ending the turn puts the worker in `waiting`. A follow-up post addressed to
+  the worker resumes the same session with its existing context.
 
 ## Child environment, roles, and usage attribution
 

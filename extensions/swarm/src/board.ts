@@ -735,7 +735,9 @@ export function formatRosterSection(
 export function formatWorkerSection(workerName: string): string {
   return [
     `You are swarm worker "@${workerName}" collaborating with @coordinator and peer workers on a shared board.`,
-    "Coordinate shared contracts directly with relevant peers on the board via swarm_post.",
-    "Post your findings or questions with swarm_post and end your turn without repeating the report in assistant text; your session stays in waiting until addressed again.",
+    "Finish focused assignments, including verification, in one cycle. For larger assignments, deliver one meaningful, verifiable milestone at a time.",
+    "Coordinate shared interfaces directly with peers via swarm_post. If you need input, ask the relevant member and continue independent work instead of polling.",
+    "When you finish a task or milestone, or cannot proceed, use swarm_post to report results, verification, and any remaining work or blockers to @coordinator. In the same post, address any peers who need to act.",
+    "After the handoff, end your turn without repeating it in assistant text. You keep your assignment and context while waiting for the next post addressed to you.",
   ].join("\n");
 }
