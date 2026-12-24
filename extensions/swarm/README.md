@@ -10,8 +10,9 @@ to do the work itself.
 Swarm uses [Subagents](../subagents/README.md) to run named workers as
 persistent child Pi sessions. Workers collaborate with one another and
 `@coordinator` through an append-only message board (`post` / `swarm_post`).
-After a turn they stay in `waiting` so follow-up posts wake the existing
-session without spawning duplicates.
+The coordinator should leave workers in `waiting` after reporting results and
+use `post` to resume the same sessions on follow-up requests. Waiting workers
+occupy concurrency slots but make no model calls.
 
 ## Usage
 
@@ -151,8 +152,12 @@ swarm({
 })
 
 swarm({ action: "status" })
-swarm({ action: "kill", name: "parser" }) // or name: "all"
 ```
+
+`swarm({ action: "kill", name: "parser" })` ends that worker's session.
+Use it on request, for a stuck worker, or to free a needed slot. Adding the
+same name starts a fresh session. Unlike `/swarm stop`, `kill` with `name: "all"`
+stops every worker but keeps swarm mode and the board active.
 
 Inside each worker session (`PI_SWARM_WORKER=<name>`):
 
