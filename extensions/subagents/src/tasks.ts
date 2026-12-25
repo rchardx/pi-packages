@@ -139,15 +139,13 @@ export class Tasks {
     const to = rawTo.trim();
     const target = this.records.get(to);
     if (!target) throw unknownSubagent(to);
-    if (target.execution) {
+    const { execution } = target;
+    if (execution) {
       if (target.cancelRequested) {
         throw new Error(`Subagent ${to} is no longer running and cannot receive messages.`);
       }
-      const ack = await target.execution.deliver({
-        id: randomUUID(),
-        from: MAIN_AGENT_ID,
-        to,
-        message,
+      const ack = await new Promise<DeliveryAck>((resolve) => {
+        execution.deliver({ id: randomUUID(), from: MAIN_AGENT_ID, to, message }, resolve);
       });
       if (ack.accepted) return to;
       if (ack.reason === "queue_full") throw new Error(`Subagent ${to} message queue is full.`);
@@ -256,7 +254,7 @@ export class Tasks {
 
   spawnManaged(launch: Launch, options: ManagedLaunchOptions = {}): Promise<ManagedChildHandle> {
     const id = randomUUID();
-    return this.start(
+    return this.start<ManagedChildHandle>(
       { ...launch, keepAlive: true, managed: true },
       {
         onUsage: (usage) =>
@@ -278,9 +276,9 @@ export class Tasks {
         return {
           id,
           ...(launch.role ? { role: launch.role } : {}),
-          deliver(message: string) {
+          deliver(message, onAck) {
             validateMessage(message);
-            return execution.deliver({ id: randomUUID(), from: MAIN_AGENT_ID, to: id, message });
+            execution.deliver({ id: randomUUID(), from: MAIN_AGENT_ID, to: id, message }, onAck);
           },
           cancel() {
             cancelled = true;

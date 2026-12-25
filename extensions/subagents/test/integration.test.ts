@@ -31,6 +31,7 @@ import { record } from "../../../shared/agents/payload.ts";
 import { environment } from "../index.ts";
 import {
   CHILD_ENV,
+  type DeliveryAck,
   type Result,
   SUBAGENT_TOOL_NAMES,
   subagentChildBridge,
@@ -453,8 +454,10 @@ test(
     assert.deepEqual(first.tools, ["worker_post"]);
     assert.match(second.text, /POSTED_OK/u);
 
-    assert.deepEqual(await worker.deliver("FOLLOW_UP"), { accepted: true });
+    const acks: DeliveryAck[] = [];
+    worker.deliver("FOLLOW_UP", (ack) => acks.push(ack));
     await t.waitFor(() => assert.equal(reports.length, 2), waitOptions);
+    assert.deepEqual(acks, [{ accepted: true }]);
     assert.deepEqual(reports, [
       { status: "completed", report: "Posted.", requests: 2, tokens: 30 },
       { status: "completed", report: "Confirmed.", requests: 1, tokens: 15 },

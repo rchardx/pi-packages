@@ -25,7 +25,7 @@ import {
   MAX_REPORT_BYTES,
   partialText,
 } from "../src/activity.ts";
-import { MAX_MESSAGE_BYTES, type Result } from "../src/bridge.ts";
+import { type DeliveryAck, MAX_MESSAGE_BYTES, type Result } from "../src/bridge.ts";
 import { childInstructions } from "../src/child.ts";
 import { parentOptions } from "../src/cli.ts";
 import {
@@ -849,9 +849,9 @@ test("Tasks unifies ordinary and managed concurrency while isolating ordinary su
       ready: ready.promise,
       done: done.promise,
       run() {},
-      async deliver(env) {
+      deliver(env, onAck) {
         received.push(env);
-        return { accepted: true };
+        onAck({ accepted: true });
       },
       tryCancel() {
         return stopping
@@ -930,7 +930,9 @@ test("Tasks unifies ordinary and managed concurrency while isolating ordinary su
   assert.throws(() => tasks.resolveWaitIds([managedHandle.id]), /No subagent/u);
   await assert.rejects(tasks.cancel(managedHandle.id), /No subagent/u);
   await assert.rejects(tasks.sendToChild(managedHandle.id, "hi"), /No subagent/u);
-  assert.deepEqual(await managedHandle.deliver("board update"), { accepted: true });
+  const acks: DeliveryAck[] = [];
+  managedHandle.deliver("board update", (ack) => acks.push(ack));
+  assert.deepEqual(acks, [{ accepted: true }]);
   assert.equal(managedChild.received[0]?.message, "board update");
 
   managedChild.done.resolve(completed);

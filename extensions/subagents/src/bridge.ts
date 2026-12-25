@@ -29,6 +29,9 @@ export interface Result {
 export type DeliveryAck =
   { accepted: true } | { accepted: false; reason: "finished" | "queue_full" | "unconfirmed" };
 
+/** Runs at settlement, in IPC order with the child's idle notifications. */
+export type DeliveryCallback = (ack: DeliveryAck) => void;
+
 export interface ManagedSpawnRequest {
   task: string;
   role?: string;
@@ -46,7 +49,7 @@ export interface ManagedSpawnRequest {
 export interface ManagedChildHandle {
   readonly id: string;
   readonly role?: string;
-  deliver(message: string): Promise<DeliveryAck>;
+  deliver(message: string, onAck: DeliveryCallback): void;
   cancel(): Promise<Result>;
 }
 

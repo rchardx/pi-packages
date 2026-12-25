@@ -37,7 +37,6 @@ interface WorkerRecord {
   lastDeliveredPostId: number;
   postedInCycle: boolean;
   flushing: boolean;
-  pendingWake: boolean;
   startupAbort: AbortController;
   startupDone: Promise<void>;
   handle?: ManagedChildHandle;
@@ -227,7 +226,6 @@ export class SwarmBoard {
       lastDeliveredPostId: briefPost.id,
       postedInCycle: false,
       flushing: false,
-      pendingWake: false,
       startupAbort,
       startupDone,
     };
@@ -272,9 +270,7 @@ export class SwarmBoard {
       worker.state = "working";
       worker.cycleStartedAt = Date.now();
       this.options.onUpdate();
-      if (!this.peerWakePaused && (worker.pendingWake || this.hasUnseenTargetedPosts(worker))) {
-        void this.flushToWorker(worker);
-      }
+      this.flushToWorker(worker);
       return {
         name,
         ...(worker.role ? { role: worker.role } : {}),
@@ -310,7 +306,7 @@ export class SwarmBoard {
   private wakeTargets(to: readonly string[]): void {
     for (const name of to) {
       const worker = this.workers.get(name);
-      if (worker) void this.flushToWorker(worker);
+      if (worker) this.flushToWorker(worker);
     }
   }
 
@@ -448,11 +444,7 @@ export class SwarmBoard {
     this.autonomousPosts = 0;
     this.peerWakePaused = false;
     if (!wasPaused) return;
-    for (const worker of this.workers.values()) {
-      if (isLiveWorker(worker) && (worker.pendingWake || this.hasUnseenTargetedPosts(worker))) {
-        void this.flushToWorker(worker);
-      }
-    }
+    for (const worker of this.workers.values()) this.flushToWorker(worker);
   }
 
   private validatePostBody(rawMessage: string | undefined): string {
@@ -568,11 +560,8 @@ export class SwarmBoard {
       this.appendPost(worker.name, ["coordinator"], "post", autoBody);
     }
 
-    if (!this.peerWakePaused && (worker.pendingWake || this.hasUnseenTargetedPosts(worker))) {
-      void this.flushToWorker(worker);
-    } else {
-      this.wakeCoordinatorIfReady();
-    }
+    this.flushToWorker(worker);
+    this.wakeCoordinatorIfReady();
     this.options.onUpdate();
   }
 
@@ -608,10 +597,6 @@ export class SwarmBoard {
     );
   }
 
-  private hasUnseenTargetedPosts(worker: WorkerRecord): boolean {
-    return this.posts.some((post) => this.isUnreadForWorker(worker, post));
-  }
-
   private isAnyWorkerBusy(): boolean {
     for (const worker of this.workers.values()) {
       if (worker.state === "starting" || worker.state === "working" || worker.flushing) {
@@ -627,65 +612,48 @@ export class SwarmBoard {
     }
   }
 
-  private async flushToWorker(worker: WorkerRecord): Promise<void> {
+  private flushToWorker(worker: WorkerRecord): void {
     if (this.closed || !isLiveWorker(worker) || this.peerWakePaused) return;
-    if (worker.state === "starting" || !worker.handle) {
-      worker.pendingWake = true;
-      return;
+    if (!worker.handle || worker.flushing) return;
+
+    const header = "Swarm board update:";
+    const blocks: string[] = [];
+    let lastBatchId = worker.lastDeliveredPostId;
+    let usedBytes = Buffer.byteLength(header, "utf8") + 4;
+    for (const post of this.posts) {
+      if (!this.isUnreadForWorker(worker, post)) continue;
+      const block = formatPostBlock(post);
+      const blockBytes = Buffer.byteLength(block, "utf8") + 2;
+      if (blocks.length > 0 && usedBytes + blockBytes > MAX_MESSAGE_BYTES) break;
+      blocks.push(
+        blocks.length === 0 && usedBytes + blockBytes > MAX_MESSAGE_BYTES
+          ? boundedUtf8(block, MAX_MESSAGE_BYTES - usedBytes)
+          : block,
+      );
+      usedBytes += blockBytes;
+      lastBatchId = post.id;
     }
-    if (worker.flushing) {
-      worker.pendingWake = true;
-      return;
-    }
+    if (blocks.length === 0) return;
+
+    // Apply the ACK before a later idle notification can settle this cycle.
     worker.flushing = true;
-    try {
-      while (!this.closed && isLiveWorker(worker) && worker.handle && !this.peerWakePaused) {
-        worker.pendingWake = false;
-        const unseen = this.posts.filter((post) => this.isUnreadForWorker(worker, post));
-        if (unseen.length === 0) {
-          const tailId = this.posts.at(-1)?.id;
-          if (tailId !== undefined) {
-            worker.lastDeliveredPostId = Math.max(worker.lastDeliveredPostId, tailId);
-          }
-          break;
-        }
-
-        const header = "Swarm board update:";
-        const blocks: string[] = [];
-        let lastBatchId = worker.lastDeliveredPostId;
-        let usedBytes = Buffer.byteLength(header, "utf8") + 4;
-        for (const post of unseen) {
-          const block = formatPostBlock(post);
-          const blockBytes = Buffer.byteLength(block, "utf8") + 2;
-          if (blocks.length > 0 && usedBytes + blockBytes > MAX_MESSAGE_BYTES) break;
-          blocks.push(
-            blocks.length === 0 && usedBytes + blockBytes > MAX_MESSAGE_BYTES
-              ? boundedUtf8(block, MAX_MESSAGE_BYTES - usedBytes)
-              : block,
-          );
-          usedBytes += blockBytes;
-          lastBatchId = post.id;
-        }
-
-        const payload = `${header}\n\n${blocks.join("\n\n")}`;
-        const ack = await worker.handle.deliver(payload);
-        if (!ack.accepted) break;
-        worker.lastDeliveredPostId = lastBatchId;
-        if (worker.state === "waiting") {
-          worker.state = "working";
-          worker.postedInCycle = false;
-          worker.cycleStartedAt = Date.now();
-          this.options.onUpdate();
-        }
-        if (lastBatchId < (unseen.at(-1)?.id ?? lastBatchId)) {
-          worker.pendingWake = true;
-        }
-        if (!worker.pendingWake) break;
-      }
-    } finally {
+    worker.handle.deliver(`${header}\n\n${blocks.join("\n\n")}`, (ack) => {
       worker.flushing = false;
-      this.wakeCoordinatorIfReady();
-    }
+      if (this.closed || !isLiveWorker(worker)) return;
+      if (!ack.accepted) {
+        this.wakeCoordinatorIfReady();
+        return;
+      }
+      worker.lastDeliveredPostId = lastBatchId;
+      if (worker.state === "waiting") {
+        worker.state = "working";
+        worker.postedInCycle = false;
+        worker.cycleStartedAt = Date.now();
+        this.options.onUpdate();
+      }
+      // The cursor covers both overflow and posts added while this batch was in flight.
+      this.flushToWorker(worker);
+    });
   }
 }
 

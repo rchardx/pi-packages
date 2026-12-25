@@ -15,7 +15,12 @@ import {
   assertCompactRow,
   mockInspector,
 } from "../../../scripts/card-assertions.ts";
-import type { ManagedChildHandle, ManagedSpawnRequest } from "../../subagents/src/bridge.ts";
+import type {
+  DeliveryAck,
+  DeliveryCallback,
+  ManagedChildHandle,
+  ManagedSpawnRequest,
+} from "../../subagents/src/bridge.ts";
 import { completeSwarmArgs } from "../index.ts";
 import { formatRosterSection, formatStatusReport, SwarmBoard } from "../src/board.ts";
 import { inspectSwarm, type SwarmViewer } from "../src/inspector.ts";
@@ -64,6 +69,7 @@ function fixture(onCoordinatorWake = () => {}) {
       brief = `Task ${name}`,
       role,
       startup,
+      manualAck = false,
       onCancel,
       signal,
       ignoreSpawnAbort = false,
@@ -71,6 +77,7 @@ function fixture(onCoordinatorWake = () => {}) {
       brief?: string;
       role?: string;
       startup?: Promise<void>;
+      manualAck?: boolean;
       onCancel?: () => Promise<void>;
       signal?: AbortSignal;
       ignoreSpawnAbort?: boolean;
@@ -78,11 +85,14 @@ function fixture(onCoordinatorWake = () => {}) {
   ) {
     let request!: ManagedSpawnRequest;
     const deliveries: string[] = [];
+    let pending: DeliveryCallback | undefined;
     const handle: ManagedChildHandle = {
       id: name,
-      async deliver(message) {
+      deliver(message, onAck) {
+        assert.equal(pending, undefined, "only one batch may be in flight");
         deliveries.push(message);
-        return { accepted: true };
+        if (manualAck) pending = onAck;
+        else onAck({ accepted: true });
       },
       async cancel() {
         await onCancel?.();
@@ -103,8 +113,13 @@ function fixture(onCoordinatorWake = () => {}) {
     return {
       ...result,
       request,
-      handle,
       deliveries,
+      ack(result: DeliveryAck = { accepted: true }) {
+        assert.ok(pending);
+        const reply = pending;
+        pending = undefined;
+        reply(result);
+      },
       settle(report: string) {
         request.onIdle?.({ status: "completed", report, requests: 1, tokens: 10 });
       },
@@ -207,7 +222,6 @@ test("routing isolates peer messages and batches coordinator updates until failu
   assert.deepEqual(reviewer.deliveries, []);
 
   board.postFromCoordinator(["reviewer"], "Audit spans");
-  await setImmediate();
   assert.equal(reviewer.deliveries.length, 1);
   assert.match(reviewer.deliveries[0] ?? "", /#5 \[coordinator -> @reviewer\]\nAudit spans/u);
   assert.doesNotMatch(reviewer.deliveries[0] ?? "", /#4 \[parser -> @validator\]/u);
@@ -217,7 +231,6 @@ test("routing isolates peer messages and batches coordinator updates until failu
     "validator",
     "reviewer",
   ]);
-  await setImmediate();
   assert.match(
     reviewer.deliveries.at(-1) ?? "",
     /#6 \[parser -> @coordinator, @validator, @reviewer\]\nbroadcast/u,
@@ -227,8 +240,6 @@ test("routing isolates peer messages and batches coordinator updates until failu
     "validator",
     "reviewer",
   ]);
-  await setImmediate();
-
   assert.equal(wake.mock.callCount(), 0);
   validator.request.onExit?.({
     status: "failed",
@@ -372,7 +383,7 @@ test("starting peers receive queued posts once and delayed acknowledgements hold
   const { board, add } = fixture();
   const a = await add("a");
   const startup = gate();
-  const pending = add("b", { startup: startup.ready });
+  const pending = add("b", { startup: startup.ready, manualAck: true });
   const early = await a.post(["b"], "Early message");
   const historyIds = () => board.recentPosts(Infinity).map((post) => post.id);
   assert.deepEqual(historyIds(), [a.postId, early.id]);
@@ -382,6 +393,7 @@ test("starting peers receive queued posts once and delayed acknowledgements hold
   assert.deepEqual(historyIds(), [a.postId, b.postId, early.id]);
   assert.equal(b.deliveries.length, 1);
   assert.match(b.deliveries[0] ?? "", /Early message/u);
+  b.ack();
   a.settle("A done");
   assert.equal(board.hasPendingCoordinatorUpdate(), false);
   b.settle("Verified");
@@ -391,19 +403,59 @@ test("starting peers receive queued posts once and delayed acknowledgements hold
   );
 
   board.postFromCoordinator(["a"], "Continue");
-  await setImmediate();
-  const ack = gate();
-  b.handle.deliver = async () => {
-    await ack.ready;
-    return { accepted: true };
-  };
   await a.post(["coordinator", "b"], "Wake b");
   a.settle("A waiting");
+  const backlog = ["x", "y"].map((s) => s.repeat(MAX_POST_INPUT_BYTES));
+  for (const message of backlog) board.postFromCoordinator(["b"], message);
+  assert.equal(b.deliveries.length, 2);
   assert.equal(board.hasPendingCoordinatorUpdate(), false);
-  ack.release();
-  await setImmediate();
+  for (const message of backlog) {
+    b.ack();
+    assert.ok(b.deliveries.at(-1)?.endsWith(message));
+  }
+  b.ack();
+  assert.equal(b.deliveries.length, 4);
   assert.deepEqual(board.counts(), { working: 1, waiting: 1 });
   assert.equal(board.hasPendingCoordinatorUpdate(), false);
+});
+
+test("delivery and idle take effect in IPC order, even in one batch", async () => {
+  const accepted = { accepted: true } as const;
+  const full = { accepted: false, reason: "queue_full" } as const;
+  for (const [first, ack, attempts, state] of [
+    ["ack", accepted, 1, "waiting"],
+    ["idle", accepted, 1, "working"],
+    ["ack", full, 2, "working"],
+    ["idle", full, 1, "waiting"],
+  ] as const) {
+    for (const split of [true, false]) {
+      const updates: string[][] = [];
+      const { board, add } = fixture(() => {
+        const update = board.takePendingCoordinatorUpdate();
+        assert.ok(update);
+        updates.push(update.details.posts.map((post) => post.message));
+      });
+      const worker = await add("worker", { manualAck: true });
+      board.postFromCoordinator(["worker"], "Update");
+      const deliver = () => worker.ack(ack);
+      const idle = () => worker.settle("Report");
+      const [before, after] = first === "ack" ? [deliver, idle] : [idle, deliver];
+      before();
+      if (split) await setImmediate();
+      assert.deepEqual(updates, []);
+      assert.equal(worker.deliveries.length, 1);
+      after();
+      await setImmediate();
+      assert.equal(worker.deliveries.length, attempts);
+      if (attempts === 2) {
+        assert.equal(worker.deliveries[1], worker.deliveries[0]);
+        worker.ack();
+      }
+      assert.equal(board.snapshots()[0]?.state, state);
+      if (state === "working") worker.settle("Follow-up");
+      assert.deepEqual(updates, state === "working" ? [["Report", "Follow-up"]] : [["Report"]]);
+    }
+  }
 });
 
 test("only peer posts count toward the hop cap; coordinator input resumes all paused peers", async (t) => {
@@ -444,8 +496,7 @@ test("only peer posts count toward the hop cap; coordinator input resumes all pa
   assert.equal(footer(), "swarm: peers paused · 2 waiting");
   assert.equal(a.deliveries.length, atCap);
   board.postFromCoordinator(["b"], "Review");
-  assert.equal(footer(), "swarm: 2 waiting");
-  await setImmediate();
+  assert.equal(footer(), "swarm: 2 working");
   assert.deepEqual(a.deliveries.join("").match(/Held hop/gu), ["Held hop"]);
   assert.equal(b.deliveries.length, 1);
   assert.doesNotMatch(view.render(), pause);
@@ -463,10 +514,7 @@ test("eviction keeps the recent window and expires the oldest pending report onl
     const reports = Array.from({ length: count }, (_, i) => `Report ${i}`);
     const replies = Array.from({ length: MAX_BOARD_POSTS + 1 - count }, (_, i) => `Reply ${i}`);
     for (const report of reports) await a.post(["coordinator"], report);
-    for (const reply of replies) {
-      board.postFromCoordinator(["a"], reply);
-      await setImmediate();
-    }
+    for (const reply of replies) board.postFromCoordinator(["a"], reply);
     a.settle("Idle");
     assert.deepEqual(
       board.recentPosts(Infinity).map((post) => post.message),
