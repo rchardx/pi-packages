@@ -2,8 +2,9 @@
 
 `/swarm <prompt>` asks your current agent to act as `@coordinator`: plan the
 work, delegate technical tasks to named workers, check results, and report back
-to you. If a worker exits unexpectedly, the coordinator should check what it
-finished and reassign only the remaining work or explain what's blocked.
+to you. If a worker exits unexpectedly, the coordinator should confirm that
+conflicting commands have stopped, verify the results, and reassign only the
+remaining work. If it cannot confirm a safe handoff, it should explain what's blocked.
 This is guidance, not a tool restriction. You can explicitly ask the coordinator
 to do the work itself.
 
@@ -194,8 +195,9 @@ and `instructions`). `swarm_post` stays available even on restricted read-only r
   session via `pi.appendUsage({ kind: "swarm", note })`, so `/session`,
   `get_session_stats`, Pi's built-in footer, and the [UI extension](../ui/README.md)
   reflect delegated swarm token and cost totals.
-- **Shared filesystem:** workers operate in the shared working directory without
-  automatic worktree isolation or rollback.
+- **Shared filesystem:** workers share the working directory without automatic
+  worktree isolation or rollback. A Bash command in a separate process group
+  can keep writing after its worker exits.
 
 ## Lifetime and limits
 

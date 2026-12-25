@@ -90,7 +90,7 @@ child from the prompt:
 ```
 
 In `tui` mode, argument completion suggests `stop` and running UUIDs with role,
-elapsed time, and task preview. Stopping a child terminates its process group,
+elapsed time, and task preview. Stopping a child signals its process group,
 records `cancelled` status, updates the status indicator, and confirms without
 emitting `subagent:result` or waking an idle parent (an active `subagent_wait`
 resolves once no targeted children remain active).
@@ -104,6 +104,8 @@ Press `Ctrl+O` (`app.tools.expand`) to see full UUIDs, tasks, wait targets and
 outcomes. A `subagent:message` shows both endpoints and the Markdown body.
 A `subagent:result` includes elapsed time, request and token counts, and the
 available report, including partial progress if the run was interrupted.
+`(completion unconfirmed)` means the last update recorded the tool's start
+but not its outcome. Do not assume the tool stopped when the child exited.
 
 ### Live session communication
 
@@ -257,11 +259,11 @@ launch. Each role object supports:
   belong to the session). Children themselves run in headless JSON mode.
 - **Lifecycle and cleanup:** running children survive parent turn completion and
   `Esc`, but are cancelled on quit, `/new`, `/resume`, `/fork`, `/reload`, or
-  parent IPC disconnect. Cancellation (`subagent_cancel` or
-  `/subagents stop <id>`) and post-exit cleanup send `SIGTERM`, escalating to
-  `SIGKILL` on the process group after `2s`, and never emit `subagent:result`.
-  `/subagents stop <id>` requires a running UUID; `subagent_cancel` also returns
-  retained terminal records.
+  parent IPC disconnect. Cancellation and post-exit cleanup target the child's
+  process group (`SIGTERM`, escalating to `SIGKILL` after `2s`). A command in
+  a separate group can outlive a crashed child and keep writing to shared files.
+  Explicit cancellation suppresses `subagent:result`. `/subagents stop <id>`
+  requires a running UUID; `subagent_cancel` also returns retained terminal records.
 - **Execution:** after startup, there is no execution deadline or model turn cap.
   A looping child can keep spending tokens. A stalled child can hold a slot
   indefinitely, even after answering if an extension keeps the process alive:

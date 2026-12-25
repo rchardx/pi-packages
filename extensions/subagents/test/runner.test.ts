@@ -141,14 +141,17 @@ test("startChild handles IPC handshake, stdout draining, startup timeout, cancel
   assert.equal(acks.length, 2);
   assert.equal(cancelled.status, "cancelled");
   assert.equal(cancelled.requests, 2);
-  assert.match(cancelled.report, /bash \(interrupted\)/u);
+  assert.match(cancelled.report, /bash \(completion unconfirmed\)/u);
 
   const crashed = startChild(launch, {
     args: script(
       `process.send({type:'ready'});
        process.on('message', m => {
          if (m.type === 'run') {
-           process.send({type:'progress', progress:{requests:1, tokens:12, activity:{total:1,running:0,entries:[{summary:'write out.txt',state:'error'}]}}}, () => {
+           process.send({type:'progress', progress:{requests:1, tokens:12, activity:{total:2,running:1,entries:[
+             {summary:'write out.txt',state:'error'},
+             {summary:'bash generate.sh',state:'running'}
+           ]}}}, () => {
              process.stderr.write('boom\\n');
              process.exit(2);
            });
@@ -158,7 +161,10 @@ test("startChild handles IPC handshake, stdout draining, startup timeout, cancel
   });
   await crashed.ready;
   crashed.run();
-  assert.match((await crashed.done).report, /exit 2[\s\S]*boom[\s\S]*write out\.txt \(error\)/u);
+  const failure = await crashed.done;
+  assert.equal(failure.status, "failed");
+  assert.match(failure.report, /exit 2[\s\S]*boom[\s\S]*write out\.txt \(error\)/u);
+  assert.match(failure.report, /bash generate\.sh \(completion unconfirmed\)/u);
   assert.deepEqual(crashed.progress, { requests: 1, tokens: 12 });
 });
 
