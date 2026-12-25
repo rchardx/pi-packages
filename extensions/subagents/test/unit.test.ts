@@ -312,7 +312,7 @@ test("command completion exposes running IDs", () => {
   assert.equal(completeSubagentArgs("unknown ", running, 13_000), null);
 });
 
-test("one activity window drives concurrent live summaries and interrupted reports", () => {
+test("live tools show as running, but partial reports leave their completion unconfirmed", () => {
   const calls = new ActivityWindow();
   assert.equal(formatActivity(), "Processing…");
   assert.equal(formatActivity(calls.snapshot()), "Processing…");
@@ -333,7 +333,7 @@ test("one activity window drives concurrent live summaries and interrupted repor
   const partial = formatPartialProgress(progress);
   assert.equal(
     partial,
-    "Last assistant message:\nChecking.\n\nRecent tool activity:\n- read src a.ts (interrupted)\n- grep TODO in src",
+    "Last assistant message:\nChecking.\n\nRecent tool activity:\n- read src a.ts (completion unconfirmed)\n- grep TODO in src",
   );
   assert.doesNotMatch(JSON.stringify(progress), /private/u);
   calls.record({ type: "tool_execution_end", ...read, result: {}, isError: true });

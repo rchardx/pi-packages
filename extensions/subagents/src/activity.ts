@@ -139,10 +139,11 @@ export function formatPartialProgress(progress?: Progress): string | undefined {
     total > entries.length
       ? `Recent tool activity (last ${entries.length} of ${total}):`
       : "Recent tool activity:";
-  const lines = entries.map((entry) => {
+  const lines = entries.map(({ state, summary }) => {
+    // A child can exit before the command it started.
     const suffix =
-      entry.state === "error" ? " (error)" : entry.state === "running" ? " (interrupted)" : "";
-    return `- ${entry.summary}${suffix}`;
+      state === "error" ? " (error)" : state === "running" ? " (completion unconfirmed)" : "";
+    return `- ${summary}${suffix}`;
   });
   return `${partial ? `${partial}\n\n` : ""}${heading}\n${lines.join("\n")}`;
 }
