@@ -9,13 +9,7 @@ import {
 } from "./bridge.ts";
 import { MAX_CONCURRENT } from "./config.ts";
 import { MAIN_AGENT_ID, type MessageEnvelope, type ModelUsage } from "./protocol.ts";
-import {
-  type Execution,
-  type ExecutionBudget,
-  type Launch,
-  type RunnerOptions,
-  startChild,
-} from "./runner.ts";
+import { type Execution, type Launch, type RunnerOptions, startChild } from "./runner.ts";
 
 const MAX_TERMINAL_RECORDS = 256;
 
@@ -32,8 +26,9 @@ function validateMessage(message: string): void {
   }
 }
 
-export interface Task extends ExecutionBudget {
+export interface Task {
   id: string;
+  readonly startedAt: number;
   role?: string;
   task: string;
   finishedAt?: number;
@@ -215,6 +210,7 @@ export class Tasks {
 
   launch(launch: Launch, signal?: AbortSignal, maxConcurrent = MAX_CONCURRENT): Promise<string> {
     const id = randomUUID();
+    const startedAt = Date.now();
     return this.start(
       launch,
       {
@@ -227,7 +223,7 @@ export class Tasks {
       (execution) => {
         const task: Task = {
           id,
-          ...execution.budget,
+          startedAt,
           execution,
           task: launch.task,
           cancelRequested: false,
@@ -308,7 +304,7 @@ export class Tasks {
     return { id, ...(await task.execution.cancel()) };
   }
 
-  /** Only claim cancellation when accepted, preserving in-flight timeout/error reports. */
+  /** Only claim cancellation when accepted, preserving in-flight failure reports. */
   async stop(id: string): Promise<StopOutcome> {
     if (this.closed) return { status: "not_found" };
     const task = this.records.get(id);

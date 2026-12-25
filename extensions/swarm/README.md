@@ -128,9 +128,10 @@ the root session (`#1 [coordinator -> @parser]`, `#3 [parser -> @validator]`,
      posts).
   4. *Unexpected worker exit:* the board removes the worker from the roster and
      posts a `system -> @coordinator` notice with the exit summary. A failure
-     (`failed`, `timed_out` or `limit_reached`) triggers an early batch without
-     waiting for or interrupting other workers. The next batch contains only
-     new posts. Stopping a worker on purpose does not trigger an early batch.
+     or truncated response triggers an early batch without waiting for or
+     interrupting other workers. The next batch contains only new posts.
+     Stopping a worker on purpose does not trigger an early batch. Startup
+     errors, including timeouts, fail `add` directly instead of posting an exit notice.
 
 ### Coordinator and worker tool contracts
 
@@ -186,8 +187,7 @@ model/thinking defaults, project trust decision, CLI restrictions
 `--no-context-files`, `--exclude-tools`, `--system-prompt`, and
 `--append-system-prompt`), reloadable tool extensions, and optional role presets
 from `~/.pi/agent/subagents.json` (`provider`, `model`, `thinking`, `tools`,
-`instructions`, and `deadlineSeconds`, with `swarm_post` kept
-available even on restricted read-only roles).
+and `instructions`). `swarm_post` stays available even on restricted read-only roles.
 
 - **Usage attribution:** assistant response usage and model-attributed child
   `UsageEntry` records are streamed over IPC and recorded on the coordinator
@@ -209,8 +209,10 @@ declarations and direct tool or command execution fails closed.
   escalating to `SIGKILL` after `2s`). The subagent runner bounds its
   post-kill checks, so cleanup can finish while the OS still reports a
   descendant in the group.
-- Workers have no model turn cap. Each active cycle gets a fresh execution
-  deadline (`deadlineSeconds`); time in `waiting` does not count.
+- Swarm does not cap worker execution time or model turns. A stalled worker
+  can hold a slot indefinitely, and a looping worker can keep spending tokens.
+  Use `/swarm stop <worker>` to intervene. The [Subagents limits](../subagents/README.md#lifetime-cancellation-and-limits)
+  on startup and message acknowledgement still apply.
 
 | Limit | Value |
 | --- | --- |

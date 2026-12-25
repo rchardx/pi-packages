@@ -12,7 +12,7 @@ import {
   type Progress,
 } from "./activity.ts";
 import { CHILD_ENV, type DeliveryCallback, type Result, type Status } from "./bridge.ts";
-import { DEADLINE_MS, type RoleThinkingLevel } from "./config.ts";
+import type { RoleThinkingLevel } from "./config.ts";
 import {
   type ChildConfig,
   isModelUsage,
@@ -47,7 +47,6 @@ export interface Launch {
    */
   allowedTools?: string[];
   cliFlags?: string[];
-  deadlineMs?: number;
   keepAlive?: boolean;
   managed?: boolean;
   env?: Record<string, string>;
@@ -73,13 +72,7 @@ function resolvePiCliPath(): string {
 export type CancelClaim =
   { accepted: true; done: Promise<Result> } | { accepted: false; reason: "stopping" | "finished" };
 
-export interface ExecutionBudget {
-  readonly startedAt: number;
-  readonly deadlineMs: number;
-}
-
 export interface Execution {
-  readonly budget: ExecutionBudget;
   readonly progress: Progress | undefined;
   ready: Promise<void>;
   done: Promise<Result>;
@@ -94,7 +87,6 @@ export interface RunnerOptions {
   command?: string;
   args?: string[];
   startupMs?: number;
-  deadlineMs?: number;
   graceMs?: number;
   /** Hands a child's message to the root session; throws when it cannot be accepted. */
   onSend?: (message: string) => void;
@@ -219,24 +211,7 @@ export function startChild(launch: Launch, options: RunnerOptions = {}): Executi
     () => stop("timed_out", "Child startup timed out."),
     options.startupMs ?? STARTUP_MS,
   );
-  const budget = {
-    startedAt: Date.now(),
-    deadlineMs: options.deadlineMs ?? launch.deadlineMs ?? DEADLINE_MS,
-  };
-  let deadline: NodeJS.Timeout | undefined;
-  const clearDeadline = () => {
-    if (!deadline) return;
-    clearTimeout(deadline);
-    deadline = undefined;
-  };
-  const armDeadline = () => {
-    clearDeadline();
-    deadline = setTimeout(
-      () => stop("timed_out", "Child execution deadline exceeded."),
-      budget.deadlineMs,
-    );
-  };
-  if (!launch.keepAlive) armDeadline();
+
   const send = (message: ParentToChildMessage) => {
     if (!child.connected) return;
     child.send(message, (error) => {
@@ -278,15 +253,8 @@ export function startChild(launch: Launch, options: RunnerOptions = {}): Executi
         break;
       case "idle":
         if (launch.keepAlive && isResult(message.result)) {
-          clearDeadline();
           progress = undefined;
           options.onIdle?.(message.result);
-        }
-        break;
-      case "active":
-        if (launch.keepAlive) {
-          progress = undefined;
-          armDeadline();
         }
         break;
       case "extension_call":
@@ -368,14 +336,12 @@ export function startChild(launch: Launch, options: RunnerOptions = {}): Executi
     exited = true;
     failPendingDeliveries();
     clearTimeout(startup);
-    clearDeadline();
     if (isGroupAlive()) terminateGroup();
   });
   child.on("close", (code) => {
     settled = true;
     failPendingDeliveries();
     clearTimeout(startup);
-    clearDeadline();
     const detail = stderr.trim();
     readyReject(
       new Error(
@@ -449,7 +415,6 @@ export function startChild(launch: Launch, options: RunnerOptions = {}): Executi
   return {
     ready,
     done,
-    budget,
     get progress() {
       if (!reason && !result && !exited && !settled) return progress;
       // While teardown drains, keep ordinary inspector counts but not stale tool activity.
@@ -460,7 +425,6 @@ export function startChild(launch: Launch, options: RunnerOptions = {}): Executi
     run() {
       if (!started && !settled && !exited && !reason) {
         started = true;
-        if (launch.keepAlive) armDeadline();
         send({ type: "run" });
       }
     },
@@ -470,7 +434,7 @@ export function startChild(launch: Launch, options: RunnerOptions = {}): Executi
         return;
       }
       const deliveryId = randomUUID();
-      // Waiting workers have no execution deadline. Bound receipt, not processing.
+      // Bound receipt, not processing.
       const timer = setTimeout(() => {
         stop("failed", `Child did not acknowledge IPC delivery in ${DELIVERY_ACK_MS / 1000}s.`);
       }, DELIVERY_ACK_MS);

@@ -18,7 +18,6 @@ function describe(task: Task) {
   return {
     turns: requests,
     tokens,
-    elapsedMs,
     elapsed: formatDuration(elapsedMs),
     task: activitySummary(task.task),
     activity: progress?.activity,
@@ -26,23 +25,11 @@ function describe(task: Task) {
   };
 }
 
-function detailLines(task: Task, theme: Theme, width: number) {
+function detailLines(task: Task, theme: Theme) {
   const info = describe(task);
-  const remaining = task.deadlineMs - info.elapsedMs;
-  const time =
-    `${info.elapsed}/${formatDuration(task.deadlineMs)}` +
-    (task.result ? "" : ` · ${formatDuration(remaining)} left`);
-  const size = Math.min(16, width - 9 - time.length);
-  let bar = "";
-  if (size >= 6) {
-    const used = Math.floor((size * info.elapsedMs) / task.deadlineMs);
-    const filled = info.elapsedMs === 0 ? 0 : Math.min(size, Math.max(1, used));
-    const blocks = theme.fg("accent", "█".repeat(filled));
-    bar = `${blocks}${theme.fg("dim", "░".repeat(size - filled))}  `;
-  }
   const lines = [
     `Turns  ${info.turns}`,
-    `Time   ${bar}${time}`,
+    `Time   ${info.elapsed}`,
     theme.fg("muted", `${info.tokens} tokens`),
     task.role ? `${activitySummary(task.role)} · ${task.id}` : task.id,
     `${theme.fg("accent", "Task")}  ${info.task}`,
@@ -75,7 +62,7 @@ export async function inspectSubagents(ctx: ExtensionContext, tasks: Tasks, firs
       const view = new ScrollView(
         {
           render: (width) =>
-            detailLines(selected, theme, width).flatMap((line) => wrapTextWithAnsi(line, width)),
+            detailLines(selected, theme).flatMap((line) => wrapTextWithAnsi(line, width)),
           invalidate() {},
         },
         { scrollbar: "hidden" },

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { EventEmitter, once } from "node:events";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -40,7 +40,7 @@ async function waitForFile(path: string, timeoutMs = 5_000): Promise<string> {
   }
 }
 
-test("startChild handles IPC handshake, stdout draining, timeouts, crashes, and SIGKILL escalation", async (t) => {
+test("startChild handles IPC handshake, stdout draining, startup timeout, cancellation and crashes", async () => {
   // 1. Handshake + typed ChildConfig + large stdout drain.
   const ok = startChild(launch, {
     args: script(
@@ -51,7 +51,7 @@ test("startChild handles IPC handshake, stdout draining, timeouts, crashes, and 
   ok.run();
   assert.deepEqual(await ok.done, success);
 
-  // 2. Premature exit(0), startup_error, invalid result, and startup/deadline timeouts.
+  // 2. Premature exit(0), startup_error, and startup timeout.
   const earlyExit = startChild(launch, { args: script("process.exit(0)") });
   await assert.rejects(earlyExit.ready, /before startup/u);
   assert.equal((await earlyExit.done).status, "failed");
@@ -69,40 +69,24 @@ test("startChild handles IPC handshake, stdout draining, timeouts, crashes, and 
   await assert.rejects(startupTimeout.ready, /timed out/u);
   assert.equal((await startupTimeout.done).status, "timed_out");
 
-  // 3. Deadline timeout preserves SIGTERM progress flush and rejects concurrent tryCancel.
-  const dir = await mkdtemp(join(tmpdir(), "pi-runner-timeout-"));
-  t.after(() => rm(dir, { recursive: true, force: true }));
-  const sigtermFlag = join(dir, "sigterm.flag");
-  const releaseFlag = join(dir, "release.flag");
-  const timedOut = startChild(launch, {
+  // 3. Only the first cancellation wins; SIGTERM can still flush progress and final counts.
+  const cooperative = startChild(launch, {
     args: script(
-      `const fs = require('node:fs');
-       process.send({type:'ready'});
-       process.on('SIGTERM', () => {
-         fs.writeFileSync(${JSON.stringify(sigtermFlag)}, '');
-         const poll = setInterval(() => {
-           if (!fs.existsSync(${JSON.stringify(releaseFlag)})) return;
-           clearInterval(poll);
-           process.send(
-             {type:'progress', progress:{requests:3, tokens:90, partial:'Last assistant message:\\nHalfway done.'}},
-             () => process.send({type:'result', result:{status:'cancelled', report:'aborted', requests:3, tokens:95}}, () => process.exit(143))
-           );
-         }, 10);
+      `process.on('SIGTERM', () => {
+         process.send({type:'progress', progress:{requests:3, tokens:90, partial:'Last assistant message:\\nHalfway done.'}});
+         process.send({type:'result', result:{status:'cancelled', report:'aborted', requests:3, tokens:95}}, () => process.exit(143));
        });
-       setInterval(()=>{},1000);`,
+       process.send({type:'ready'});`,
     ),
-    deadlineMs: 600,
-    graceMs: 2_000,
   });
-  await timedOut.ready;
-  assert.equal(timedOut.budget.deadlineMs, 600);
-  timedOut.run();
-  await waitForFile(sigtermFlag);
-  assert.deepEqual(timedOut.tryCancel(), { accepted: false, reason: "stopping" });
-  await writeFile(releaseFlag, "");
-  assert.deepEqual(await timedOut.done, {
-    status: "timed_out",
-    report: "Child execution deadline exceeded.\n\nLast assistant message:\nHalfway done.",
+  await cooperative.ready;
+  cooperative.run();
+  assert.equal(cooperative.tryCancel().accepted, true);
+  assert.deepEqual(cooperative.tryCancel(), { accepted: false, reason: "stopping" });
+  assert.deepEqual(await cooperative.done, {
+    status: "cancelled",
+    report:
+      "Cancelled; existing filesystem changes were not reverted.\n\nLast assistant message:\nHalfway done.",
     requests: 3,
     tokens: 95,
   });
@@ -250,7 +234,7 @@ if (process.platform !== "win32") {
   });
 }
 
-test("keepAlive streams usage and times out only active cycles", { timeout: 5000 }, async (t) => {
+test("long runs stay cancellable across worker cycles", { timeout: 5000 }, async (t) => {
   const mkUsage = (input: number, output: number, total: number): Usage => ({
     input,
     output,
@@ -272,12 +256,19 @@ test("keepAlive streams usage and times out only active cycles", { timeout: 5000
   assert.equal(isModelUsage({ provider: "mock", model: "fast", usage: mkUsage(0, 0, 0) }), false);
 
   t.mock.timers.enable({ apis: ["setTimeout"] });
+  const hour = 60 * 60_000;
+  const ordinary = startChild(launch, { args: script("process.send({type:'ready'});") });
+  t.after(() => ordinary.cancel());
+  await ordinary.ready;
+  ordinary.run();
+  t.mock.timers.tick(hour);
+  assert.equal((await ordinary.cancel()).status, "cancelled");
+
   const events = new EventEmitter();
   const received: (DeliveryAck | ModelUsage)[] = [];
   const child = startChild(
     { ...launch, keepAlive: true, managed: true },
     {
-      deadlineMs: 10_000,
       args: script(
         `process.send({type:'ready'});
          process.on('message', msg => {
@@ -286,7 +277,6 @@ test("keepAlive streams usage and times out only active cycles", { timeout: 5000
              process.send({type:'idle', result:${JSON.stringify(success)}});
            } else if (msg.type === 'deliver') {
              process.send({type:'delivery_ack', deliveryId:msg.deliveryId, accepted:true});
-             process.send({type:'active'});
              process.send({type:'usage', usage:${JSON.stringify(validUsage)}});
            }
          });`,
@@ -299,25 +289,23 @@ test("keepAlive streams usage and times out only active cycles", { timeout: 5000
     },
   );
   t.after(() => child.cancel());
-  t.mock.timers.tick(10_000);
   await child.ready;
   child.run();
+  t.mock.timers.tick(hour);
   assert.deepEqual(await once(events, "idle"), [success]);
   assert.equal(child.progress, undefined);
-  t.mock.timers.tick(10_000);
+  t.mock.timers.tick(hour);
 
   const usage = once(events, "usage");
   const envelope = { id: "d", from: "main", to: "child", message: "wake" };
   child.deliver(envelope, (ack) => received.push(ack));
   await usage;
   assert.deepEqual(received, [{ accepted: true }, validUsage]);
-  t.mock.timers.tick(10_000);
-  assert.deepEqual(await child.done, {
-    status: "timed_out",
-    requests: 0,
-    tokens: 0,
-    report: "Child execution deadline exceeded.",
-  });
+  t.mock.timers.tick(hour);
+  const result = await child.cancel();
+  assert.equal(result.status, "cancelled");
+  assert.equal(result.requests, 0);
+  assert.equal(result.tokens, 0);
 });
 
 test("missing IPC acknowledgements fail a waiting child", { timeout: 5000 }, async (t) => {
