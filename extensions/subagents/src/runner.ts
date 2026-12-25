@@ -11,7 +11,7 @@ import {
   MAX_REPORT_BYTES,
   type Progress,
 } from "./activity.ts";
-import { CHILD_ENV, type DeliveryAck, type Result, type Status } from "./bridge.ts";
+import { CHILD_ENV, type DeliveryCallback, type Result, type Status } from "./bridge.ts";
 import { DEADLINE_MS, type RoleThinkingLevel } from "./config.ts";
 import {
   type ChildConfig,
@@ -84,7 +84,7 @@ export interface Execution {
   ready: Promise<void>;
   done: Promise<Result>;
   run(): void;
-  deliver(envelope: MessageEnvelope): Promise<DeliveryAck>;
+  deliver(envelope: MessageEnvelope, onAck: DeliveryCallback): void;
   /** Claims cancellation when the child is still running; reports why otherwise. */
   tryCancel(): CancelClaim;
   cancel(): Promise<Result>;
@@ -171,7 +171,7 @@ export function startChild(launch: Launch, options: RunnerOptions = {}): Executi
   let force: NodeJS.Timeout | undefined;
   let forceKilled = false;
   let groupTerminating = false;
-  const pendingDeliveries = new Map<string, (ack: DeliveryAck) => void>();
+  const pendingDeliveries = new Map<string, DeliveryCallback>();
 
   const failPendingDeliveries = () => {
     for (const resolveAck of pendingDeliveries.values()) {
@@ -210,9 +210,9 @@ export function startChild(launch: Launch, options: RunnerOptions = {}): Executi
   const stop = (status: Status, report: string): boolean => {
     if (settled || exited || reason) return false;
     reason = { status, report };
-    failPendingDeliveries();
     readyReject(new Error(report));
     terminateGroup();
+    failPendingDeliveries();
     return true;
   };
   const startup = setTimeout(
@@ -263,9 +263,10 @@ export function startChild(launch: Launch, options: RunnerOptions = {}): Executi
       return;
     }
     if (message.type === "result") {
-      failPendingDeliveries();
-      if (isResult(message.result)) result = message.result;
-      else if (!stop("failed", "Invalid child result.")) {
+      if (isResult(message.result)) {
+        result = message.result;
+        failPendingDeliveries();
+      } else if (!stop("failed", "Invalid child result.")) {
         reason ??= { status: "failed", report: "Invalid child result." };
       }
       return;
@@ -463,27 +464,26 @@ export function startChild(launch: Launch, options: RunnerOptions = {}): Executi
         send({ type: "run" });
       }
     },
-    deliver(envelope: MessageEnvelope): Promise<DeliveryAck> {
+    deliver(envelope, onAck) {
       if (settled || exited || reason || result || !child.connected) {
-        return Promise.resolve({ accepted: false, reason: "finished" });
+        onAck({ accepted: false, reason: "finished" });
+        return;
       }
       const deliveryId = randomUUID();
-      return new Promise<DeliveryAck>((resolve) => {
-        // Waiting workers have no execution deadline. Bound receipt, not processing.
-        const timer = setTimeout(() => {
-          stop("failed", `Child did not acknowledge IPC delivery in ${DELIVERY_ACK_MS / 1000}s.`);
-        }, DELIVERY_ACK_MS);
-        pendingDeliveries.set(deliveryId, (ack) => {
-          clearTimeout(timer);
-          pendingDeliveries.delete(deliveryId);
-          resolve(ack);
-        });
-        // A write error can race a terminal result. Only settle the outstanding delivery.
-        child.send({ type: "deliver", deliveryId, envelope }, (error) => {
-          if (error) {
-            pendingDeliveries.get(deliveryId)?.({ accepted: false, reason: "unconfirmed" });
-          }
-        });
+      // Waiting workers have no execution deadline. Bound receipt, not processing.
+      const timer = setTimeout(() => {
+        stop("failed", `Child did not acknowledge IPC delivery in ${DELIVERY_ACK_MS / 1000}s.`);
+      }, DELIVERY_ACK_MS);
+      pendingDeliveries.set(deliveryId, (ack) => {
+        clearTimeout(timer);
+        pendingDeliveries.delete(deliveryId);
+        onAck(ack);
+      });
+      // A write error can race a terminal result. Only settle the outstanding delivery.
+      child.send({ type: "deliver", deliveryId, envelope }, (error) => {
+        if (error) {
+          pendingDeliveries.get(deliveryId)?.({ accepted: false, reason: "unconfirmed" });
+        }
       });
     },
     tryCancel,

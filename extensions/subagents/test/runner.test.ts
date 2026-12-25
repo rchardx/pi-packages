@@ -4,6 +4,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import type { DeliveryAck } from "../src/bridge.ts";
 import { isModelUsage, type ModelUsage, type Usage } from "../src/protocol.ts";
 import { type Launch, startChild } from "../src/runner.ts";
 
@@ -140,11 +141,20 @@ test("startChild handles IPC handshake, stdout draining, timeouts, crashes, and 
     running: 1,
     entries: [{ summary: "bash", state: "running" }],
   });
-  const pending = stubborn.deliver({ id: "d", from: "main", to: "child", message: "wait" });
+  const envelope = { id: "d", from: "main", to: "child", message: "wait" };
+  const acks: DeliveryAck[] = [];
+  stubborn.deliver(envelope, (ack) => {
+    acks.push(ack);
+    stubborn.deliver(envelope, (retry) => acks.push(retry));
+  });
   const stopping = stubborn.cancel();
-  assert.deepEqual(await pending, { accepted: false, reason: "unconfirmed" });
+  assert.deepEqual(acks, [
+    { accepted: false, reason: "unconfirmed" },
+    { accepted: false, reason: "finished" },
+  ]);
   assert.deepEqual(stubborn.progress, { requests: 2, tokens: 45 });
   const cancelled = await stopping;
+  assert.equal(acks.length, 2);
   assert.equal(cancelled.status, "cancelled");
   assert.equal(cancelled.requests, 2);
   assert.match(cancelled.report, /bash \(interrupted\)/u);
@@ -263,6 +273,7 @@ test("keepAlive streams usage and times out only active cycles", { timeout: 5000
 
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const events = new EventEmitter();
+  const received: (DeliveryAck | ModelUsage)[] = [];
   const child = startChild(
     { ...launch, keepAlive: true, managed: true },
     {
@@ -280,7 +291,10 @@ test("keepAlive streams usage and times out only active cycles", { timeout: 5000
            }
          });`,
       ),
-      onUsage: (entry) => events.emit("usage", entry),
+      onUsage: (entry) => {
+        received.push(entry);
+        events.emit("usage");
+      },
       onIdle: (result) => events.emit("idle", result),
     },
   );
@@ -293,9 +307,10 @@ test("keepAlive streams usage and times out only active cycles", { timeout: 5000
   t.mock.timers.tick(10_000);
 
   const usage = once(events, "usage");
-  const wake = await child.deliver({ id: "d", from: "main", to: "child", message: "wake" });
-  assert.deepEqual(wake, { accepted: true });
-  assert.deepEqual(await usage, [validUsage]);
+  const envelope = { id: "d", from: "main", to: "child", message: "wake" };
+  child.deliver(envelope, (ack) => received.push(ack));
+  await usage;
+  assert.deepEqual(received, [{ accepted: true }, validUsage]);
   t.mock.timers.tick(10_000);
   assert.deepEqual(await child.done, {
     status: "timed_out",
@@ -334,7 +349,9 @@ test("missing IPC acknowledgements fail a waiting child", { timeout: 5000 }, asy
   );
   t.after(() => child.cancel());
   const deliver = (message: string) =>
-    child.deliver({ id: message, from: "main", to: "child", message });
+    new Promise<DeliveryAck>((resolve) => {
+      child.deliver({ id: message, from: "main", to: "child", message }, resolve);
+    });
   await child.ready;
   child.run();
   await once(events, "idle");
