@@ -10,7 +10,6 @@ export const MAX_ROLE_DESCRIPTION_BYTES = 512;
 export const MAX_ROLE_INSTRUCTIONS_BYTES = 16 * 1024;
 export const MAX_ROLE_TOOLS = 128;
 export const MAX_CONCURRENT = 8;
-export const DEADLINE_MS = 30 * 60_000;
 
 export type RoleThinkingLevel = ReturnType<ExtensionAPI["getThinkingLevel"]>;
 const THINKING_LEVELS = [
@@ -22,9 +21,6 @@ const THINKING_LEVELS = [
   "xhigh",
   "max",
 ] as const satisfies readonly RoleThinkingLevel[];
-
-/** setTimeout's maximum delay in seconds; larger deadlines cannot be represented. */
-export const MAX_DEADLINE_SECONDS = 2_147_483;
 
 const THINKING_LEVEL_SET: ReadonlySet<string> = new Set(THINKING_LEVELS);
 
@@ -38,7 +34,7 @@ function isRoleThinkingLevel(value: unknown): value is RoleThinkingLevel {
   return typeof value === "string" && THINKING_LEVEL_SET.has(value);
 }
 
-const ALLOWED_KEYS = new Set(["maxConcurrent", "deadlineSeconds", "roles"]);
+const ALLOWED_KEYS = new Set(["maxConcurrent", "roles"]);
 const ALLOWED_ROLE_KEYS = new Set([
   "description",
   "provider",
@@ -46,7 +42,6 @@ const ALLOWED_ROLE_KEYS = new Set([
   "thinking",
   "tools",
   "instructions",
-  "deadlineSeconds",
 ]);
 
 export interface RoleConfig {
@@ -66,35 +61,17 @@ export interface RoleConfig {
   tools?: string[];
   /** Role-specific instructions appended to the child's system prompt. */
   instructions?: string;
-  /** Per-child total execution deadline override in seconds, including startup. */
-  deadlineSeconds?: number;
 }
 
 export interface SubagentsConfig {
   /** Maximum number of subagents running concurrently in a root session. */
   maxConcurrent: number;
-  /** Total execution deadline per child in seconds, including startup. */
-  deadlineSeconds: number;
   /** Active subagent role presets configured by the user. */
   roles: Record<string, RoleConfig>;
 }
 
 export function isToolModifier(entry: string): boolean {
   return entry.startsWith("+") || entry.startsWith("-");
-}
-
-function parseDeadlineSeconds(value: unknown, label: string): number {
-  if (
-    typeof value !== "number" ||
-    !Number.isFinite(value) ||
-    value <= 0 ||
-    value > MAX_DEADLINE_SECONDS
-  ) {
-    throw new Error(
-      `${label} must be a positive number of seconds at most ${MAX_DEADLINE_SECONDS}.`,
-    );
-  }
-  return value;
 }
 
 function parseRoleTools(roleName: string, value: unknown): string[] {
@@ -208,13 +185,6 @@ function parseRoleConfig(roleName: string, value: unknown): RoleConfig {
     role.instructions = instructions;
   }
 
-  if ("deadlineSeconds" in value && value.deadlineSeconds !== undefined) {
-    role.deadlineSeconds = parseDeadlineSeconds(
-      value.deadlineSeconds,
-      `Role "${roleName}" deadlineSeconds`,
-    );
-  }
-
   return role;
 }
 
@@ -255,12 +225,8 @@ export function parseConfig(value: unknown): SubagentsConfig {
   if (typeof maxConcurrent !== "number" || !Number.isInteger(maxConcurrent) || maxConcurrent < 1) {
     throw new Error("maxConcurrent must be a positive integer.");
   }
-  const deadlineSeconds =
-    "deadlineSeconds" in value
-      ? parseDeadlineSeconds(value.deadlineSeconds, "deadlineSeconds")
-      : DEADLINE_MS / 1000;
   const roles = "roles" in value && value.roles !== undefined ? parseRoles(value.roles) : {};
-  return { maxConcurrent, deadlineSeconds, roles };
+  return { maxConcurrent, roles };
 }
 
 export function resolveRole(

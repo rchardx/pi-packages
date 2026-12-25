@@ -510,7 +510,6 @@ export default async function child(pi: ExtensionAPI) {
       lastAssistantText = undefined;
       lastOutcome = undefined;
       activity = new ActivityWindow();
-      send({ type: "active" });
       return {
         entries: [
           ...event.entries,

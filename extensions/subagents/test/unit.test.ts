@@ -29,11 +29,9 @@ import { type DeliveryAck, MAX_MESSAGE_BYTES, type Result } from "../src/bridge.
 import { childInstructions } from "../src/child.ts";
 import { parentOptions } from "../src/cli.ts";
 import {
-  DEADLINE_MS,
   formatRolesPrompt,
   loadConfig,
   MAX_CONCURRENT,
-  MAX_DEADLINE_SECONDS,
   MAX_ROLE_DESCRIPTION_BYTES,
   MAX_ROLE_INSTRUCTIONS_BYTES,
   MAX_ROLE_TOOLS,
@@ -190,18 +188,13 @@ test("parentOptions forwards explicit extensions, restrictions, and prompt files
 
 test("parseConfig, resolveRole, formatRolesPrompt, and loadConfig enforce role and limit contracts", async (t) => {
   const empty = parseConfig({});
-  assert.deepEqual(empty, {
-    maxConcurrent: MAX_CONCURRENT,
-    deadlineSeconds: DEADLINE_MS / 1000,
-    roles: {},
-  });
+  assert.deepEqual(empty, { maxConcurrent: MAX_CONCURRENT, roles: {} });
   assert.equal(formatRolesPrompt(empty.roles), undefined);
   assert.throws(() => resolveRole(empty, "explorer"), /No roles are configured/u);
   assert.throws(() => resolveRole(empty, "   "), /nonempty/u);
 
   const configured = parseConfig({
     maxConcurrent: 4,
-    deadlineSeconds: MAX_DEADLINE_SECONDS,
     roles: {
       explorer: {
         description: "Fast read-only navigation.",
@@ -226,10 +219,9 @@ test("parseConfig, resolveRole, formatRolesPrompt, and loadConfig enforce role a
   for (const [invalid, pattern] of [
     [null, /JSON object/u],
     [[], /JSON object/u],
-    [{ maxJobs: 4 }, /Unknown configuration field/u],
+    [{ deadlineSeconds: 1800 }, /Unknown configuration field "deadlineSeconds"/u],
     [{ maxConcurrent: 0 }, /positive integer/u],
-    [{ deadlineSeconds: 0 }, /positive number/u],
-    [{ deadlineSeconds: MAX_DEADLINE_SECONDS + 1 }, /positive number/u],
+    [{ roles: { explorer: { deadlineSeconds: 300 } } }, /Unknown field "deadlineSeconds"/u],
     [{ roles: [] }, /roles must be a JSON object/u],
     [JSON.parse('{"roles":{"__proto__":{}}}'), /Invalid role name/u],
     [{ roles: { "-bad": {} } }, /Invalid role name/u],
@@ -844,7 +836,6 @@ test("Tasks unifies ordinary and managed concurrency while isolating ordinary su
     const received: MessageEnvelope[] = [];
     let stopping = false;
     const execution: Execution = {
-      budget: { startedAt: Date.now(), deadlineMs: DEADLINE_MS },
       progress: undefined,
       ready: ready.promise,
       done: done.promise,
@@ -869,7 +860,7 @@ test("Tasks unifies ordinary and managed concurrency while isolating ordinary su
       ready,
       done,
       received,
-      beginTimeout() {
+      beginFailure() {
         stopping = true;
       },
     };
@@ -964,12 +955,12 @@ test("Tasks unifies ordinary and managed concurrency while isolating ordinary su
   assert.equal((await stoppingA).status, "stopped");
   assert.equal(notifications.length, 0);
 
-  // Runner timeout in progress rejects stop() and preserves timed_out notification.
-  childB.beginTimeout();
+  // A failure already claimed by the runner must still reach the parent.
+  childB.beginFailure();
   assert.deepEqual(await tasks.stop(idB), { status: "stopping" });
-  childB.done.resolve({ ...completed, status: "timed_out" });
+  childB.done.resolve({ ...completed, status: "failed" });
   await setImmediate();
-  assert.equal(notifications[0]?.status, "timed_out");
+  assert.equal(notifications[0]?.status, "failed");
   assert.deepEqual([...tasks.resolveWaitIds([idA, idB])], [idA, idB]);
   assert.equal(tasks.unsettledCount(new Set([idA, idB])), 0);
 
