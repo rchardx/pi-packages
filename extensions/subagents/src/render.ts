@@ -1,3 +1,4 @@
+import { contentText } from "@earendil-works/pi-ai";
 import {
   type AgentToolResult,
   getMarkdownTheme,
@@ -49,9 +50,7 @@ function terminal<Details, Args = unknown>(
     if (!context.isError && !context.isPartial && result.details) {
       return describe(result.details, context);
     }
-    const output = clean(
-      result.content.flatMap((item) => (item.type === "text" ? [item.text] : [])).join("\n"),
-    );
+    const output = clean(contentText(result.content));
     const message =
       (context.expanded ? output : output.split("\n", 1)[0]) ||
       (context.isError ? "Tool execution failed" : context.isPartial ? "working" : "done");

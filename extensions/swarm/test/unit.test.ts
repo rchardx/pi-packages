@@ -701,6 +701,12 @@ test("Board tracks post IDs through late startup, remapped navigation and live u
   assert.match(view.render(), /END_MARKER/u);
   view.key("u");
   assert.match(view.render(), /Ready Inspect/u);
+  // Several keys can arrive before the next frame: Up must move away from End.
+  view.key("\u001b[F");
+  view.key("k");
+  assert.doesNotMatch(view.render(), /END_MARKER/u);
+  view.key("j");
+  assert.match(view.render(), /END_MARKER/u);
   view.key("q");
   view.terminal.rows = 18;
   assert.match(view.render(), /› #3/u);
@@ -720,6 +726,26 @@ test("Board tracks post IDs through late startup, remapped navigation and live u
   assert.match(view.render(), /› @second/u);
   view.key("q");
   await view.done;
+});
+
+test("switching workers starts at the top after resizing makes the previous brief fit", async (t) => {
+  const { add, inspect } = fixture();
+  const brief = `${"Long ".repeat(80)}END_MARKER`;
+  await add("first", { brief });
+  await add("second", { brief });
+  const view = inspect(t);
+  view.terminal.rows = 24;
+  view.render(40);
+  view.key("\r");
+  assert.match(view.render(40), /Brief\n/u);
+  view.key("\u001b[F");
+  assert.doesNotMatch(view.render(40), /Brief\n/u);
+  assert.match(view.render(90), /@first · working\nBrief\n[\s\S]*END_MARKER/u);
+  view.key("\u001b");
+  view.key("\u001b[B");
+  assert.match(view.render(40), /› @second/u);
+  view.key("\r");
+  assert.match(view.render(40), /@second · working\nBrief\n/u);
 });
 
 test("worker messages follow sender and recipients only for the selected assignment", async (t) => {

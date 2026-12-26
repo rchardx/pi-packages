@@ -1,9 +1,13 @@
 import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import {
   type Component,
+  Container,
   getKeybindings,
+  getSelectPageIndex,
   type KeybindingsManager,
   matchesKey,
+  ScrollView,
+  Text,
   type TUI,
   type TuiAltScreen,
   type TuiMainScreen,
@@ -78,6 +82,26 @@ export function panelItem(
   return truncateToWidth(text, room, "…", true) + theme.fg("muted", `  ${metadata}`);
 }
 
+export function panelSelection(
+  keys: KeybindingsManager,
+  data: string,
+  index: number,
+  count: number,
+  page: number,
+  arrows: "wrap" | "clamp",
+) {
+  if (!count) return;
+  const last = count - 1;
+  if (keys.matches(data, "tui.select.up"))
+    return index <= 0 && arrows === "wrap" ? last : Math.max(0, index - 1);
+  if (keys.matches(data, "tui.select.down"))
+    return index === last && arrows === "wrap" ? 0 : Math.min(last, index + 1);
+  const next = getSelectPageIndex(keys, data, index, count, page);
+  if (next !== undefined) return next;
+  if (matchesKey(data, "home")) return 0;
+  if (matchesKey(data, "end")) return last;
+}
+
 /** One viewport per list. Scroll just enough to keep the selected item in view. */
 export function panelList(keys: KeybindingsManager, itemHeight: number, arrows: "wrap" | "clamp") {
   let first = 0;
@@ -104,15 +128,58 @@ export function panelList(keys: KeybindingsManager, itemHeight: number, arrows: 
       return { lines, position };
     },
     select(data: string, index: number, count: number) {
-      const last = count - 1;
-      if (keys.matches(data, "tui.select.up"))
-        return index <= 0 && arrows === "wrap" ? last : Math.max(0, index - 1);
-      if (keys.matches(data, "tui.select.down"))
-        return index === last && arrows === "wrap" ? 0 : Math.min(last, index + 1);
-      if (keys.matches(data, "tui.select.pageUp")) return Math.max(0, index - page);
-      if (keys.matches(data, "tui.select.pageDown")) return Math.min(last, index + page);
-      if (matchesKey(data, "home")) return 0;
-      if (matchesKey(data, "end")) return last;
+      return panelSelection(keys, data, index, count, page, arrows);
+    },
+  };
+}
+
+/** One scrollable detail viewport. Keeps a Container child so Pi preserves scroll anchors on resize. */
+export function panelScroll(tui: TUI, keys: KeybindingsManager) {
+  const body = new Container();
+  const text = new Text("", 0, 0);
+  const createView = () => new ScrollView(body, { scrollbar: "hidden" });
+  let view = createView();
+
+  function setChildren(children: readonly Component[]) {
+    if (
+      body.children.length === children.length &&
+      body.children.every((child, index) => child === children[index])
+    ) {
+      return;
+    }
+    body.clear();
+    for (const child of children) body.addChild(child);
+  }
+
+  return {
+    reset() {
+      // A resize can leave a reading anchor even at row zero. Keep it only within one detail.
+      view = createView();
+    },
+    invalidate: () => view.invalidate(),
+    handleInput(data: string) {
+      if (keys.matches(data, "tui.select.up")) view.scrollBy(-1);
+      else if (keys.matches(data, "tui.select.down")) view.scrollBy(1);
+      else if (keys.matches(data, "tui.select.pageUp")) view.scrollBy(-view.viewportHeight);
+      else if (keys.matches(data, "tui.select.pageDown")) view.scrollBy(view.viewportHeight);
+      else if (matchesKey(data, "home")) view.scrollToStart();
+      else if (matchesKey(data, "end")) view.scrollToEnd();
+    },
+    render(width: number, height: number, content: string | readonly Component[]) {
+      if (typeof content === "string") {
+        text.setText(content);
+        setChildren([text]);
+      } else {
+        setChildren(content);
+      }
+      const lines = view.render(width);
+      view.updateLayout(lines.length, height, () => tui.requestRender());
+      const start = view.scrollTop;
+      const end = Math.min(lines.length, start + height);
+      return {
+        lines: lines.slice(start, end),
+        position: lines.length > height ? `${start + 1}–${end}/${lines.length}` : undefined,
+      };
     },
   };
 }
