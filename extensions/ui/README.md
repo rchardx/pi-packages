@@ -97,8 +97,9 @@ takes its place; the panel resumes when focus returns to the editor.
 Closing the panel returns keyboard input to the unchanged draft.
 
 The [shared panel module](../../shared/ui/panel.ts) provides `showPanel` for mounting and
-focus, `renderPanel` for layout, `panelItem` for headings and `panelList` for
-multi-line list navigation. Callers own selection and updates.
+focus, `renderPanel` for layout, `panelItem` for headings, `panelSelection` and `panelList`
+for list navigation, and `panelScroll` for scrollable detail viewports. Callers own
+selection and updates.
 
 ### Request trace
 

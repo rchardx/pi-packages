@@ -1,3 +1,4 @@
+import { contentText } from "@earendil-works/pi-ai";
 import { getMarkdownTheme, type Theme } from "@earendil-works/pi-coding-agent";
 import { Container, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
 import { type Static, Type } from "typebox";
@@ -123,7 +124,7 @@ export function webRenderer(kind: Kind) {
       };
     },
     result({ content, details }, { isError, expanded, isPartial }, theme) {
-      const text = content.flatMap((item) => (item.type === "text" ? [item.text] : [])).join("\n");
+      const text = contentText(content);
       if (isError || !Check(Details, details)) {
         // Errors, streaming updates and older sessions can lack display ranges.
         const output =

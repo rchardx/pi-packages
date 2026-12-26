@@ -10,6 +10,7 @@ import {
   createAgentSessionFromServices,
   createAgentSessionRuntime,
   createAgentSessionServices,
+  createBashToolDefinition,
   createCodemodeExtension,
   type ExtensionContext,
   type ExtensionToolContext,
@@ -19,6 +20,7 @@ import {
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 import { TUI_KEYBINDINGS, KeybindingsManager as TuiBindings } from "@earendil-works/pi-tui";
+import { Type } from "typebox";
 import { Check } from "typebox/value";
 import { mockInspector } from "../../../scripts/card-assertions.ts";
 import { MAX_JOBS, SessionJobs, TAIL_BYTES } from "../src/jobs.ts";
@@ -289,6 +291,12 @@ test("foreground and background bash share Pi spawn context while enforcing outc
   });
   const bashInfo = session.getAllTools().find((tool) => tool.name === "bash");
   assert.ok(bashInfo?.outputSchema);
+  const builtin = createBashToolDefinition(directory);
+  assert.ok(Type.IsObject(bashInfo.parameters));
+  const { background, ...foreground } = bashInfo.parameters.properties;
+  assert.deepEqual(foreground, builtin.parameters.properties);
+  assert.ok(Type.IsBoolean(background));
+  assert.ok(bashInfo.description.includes(builtin.description));
   assert.match(
     bashInfo.description,
     /With background: true \(tui\/rpc modes only\), returns a job_id immediately/u,

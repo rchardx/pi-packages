@@ -11,9 +11,10 @@ This extension replaces Pi's built-in `bash` tool with a same-named override tha
 adds an optional `background` parameter, and registers `bash_cancel` for
 stopping running background jobs in interactive (`tui`) and RPC sessions:
 
-- **Foreground calls (`background` omitted or `false`)** delegate directly to
-  Pi's built-in `bash` tool with identical output truncation, temp-file
-  handling, `timeout`, and `Esc` cancellation.
+- **Foreground calls (`background` omitted or `false`)** use Pi's built-in
+  `bash` parameters and execution, including output truncation, temp-file
+  handling, `timeout`, and `Esc` cancellation. Both modes use Pi's configured
+  shell, command prefix, working directory and session environment.
 - **Explicit background calls (`background: true`)** in `tui` and `rpc` modes
   return `{ job_id }` immediately while the command runs in its own process
   group. Up to **16** background jobs may run concurrently per session.

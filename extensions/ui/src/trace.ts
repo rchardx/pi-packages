@@ -1,7 +1,7 @@
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type { ExtensionContext, SessionEntry, Theme } from "@earendil-works/pi-coding-agent";
-import { matchesKey, wrapTextWithAnsi } from "@earendil-works/pi-tui";
-import { renderPanel, showPanel } from "../../../shared/ui/panel.ts";
+import { matchesKey } from "@earendil-works/pi-tui";
+import { panelScroll, panelSelection, renderPanel, showPanel } from "../../../shared/ui/panel.ts";
 import { formatTokens, promptStats, sanitizeIdentifier } from "./footer.ts";
 
 const limit = 12;
@@ -125,33 +125,25 @@ export function inspectTrace(ctx: ExtensionContext) {
     const confirm = keys.getKeys("tui.select.confirm")[0];
     let selected = positions.length - 1;
     let detail: Request | undefined;
-    let top = 0;
     let page = 1;
-    let last = 0;
+    const scroll = panelScroll(tui, keys);
     return {
-      invalidate() {},
+      invalidate: scroll.invalidate,
       handleInput(data) {
         if (keys.matches(data, "tui.select.cancel") || (!cancel && matchesKey(data, "escape"))) {
           if (!detail) return close();
           detail = undefined;
-        } else if (!detail && keys.matches(data, "tui.select.confirm")) {
+        } else if (detail) {
+          return scroll.handleInput(data);
+        } else if (keys.matches(data, "tui.select.confirm")) {
           const item = rows[positions[selected] ?? -1];
           if (!item || typeof item === "string") return;
           detail = item;
-          top = 0;
+          scroll.reset();
         } else {
-          let next = detail ? top : selected;
-          const end = detail ? last : positions.length - 1;
-          if (keys.matches(data, "tui.select.up")) next--;
-          else if (keys.matches(data, "tui.select.down")) next++;
-          else if (keys.matches(data, "tui.select.pageUp")) next -= page;
-          else if (keys.matches(data, "tui.select.pageDown")) next += page;
-          else if (matchesKey(data, "home")) next = 0;
-          else if (matchesKey(data, "end")) next = end;
-          else return;
-          next = Math.max(0, Math.min(next, end));
-          if (detail) top = next;
-          else selected = next;
+          const next = panelSelection(keys, data, selected, positions.length, page, "clamp");
+          if (next === undefined) return;
+          selected = next;
         }
         tui.requestRender();
       },
@@ -159,12 +151,9 @@ export function inspectTrace(ctx: ExtensionContext) {
         return renderPanel(theme, width, tui.terminal.rows, (w, height) => {
           const hints = [`${cancel ?? "escape"} ${detail ? "back" : "close"}`];
           if (detail) {
-            page = height;
-            const lines = details(detail).flatMap((line) => wrapTextWithAnsi(line, w));
-            last = Math.max(0, lines.length - height);
-            top = Math.min(top, last);
-            if (last) hints.push(`${top + 1}–${top + height}/${lines.length}`);
-            return { title: `Trace · ${detail.time}`, lines: lines.slice(top), hints };
+            const { lines, position } = scroll.render(w, height, details(detail).join("\n"));
+            if (position) hints.push(position);
+            return { title: `Trace · ${detail.time}`, lines, hints };
           }
           const title = "Trace";
           if (!positions.length) return { title, lines: ["No requests on this branch."], hints };

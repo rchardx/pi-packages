@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { contentText } from "@earendil-works/pi-ai";
 import type {
   ExtensionAPI,
   ExtensionContext,
@@ -450,10 +451,7 @@ export default async function child(pi: ExtensionAPI) {
         },
       });
     }
-    const text = message.content
-      .filter((part) => part.type === "text")
-      .map((part) => part.text)
-      .join("\n");
+    const text = contentText(message.content);
     const trimmedText = text.trim();
     if (trimmedText && (message.stopReason !== "aborted" || lastAssistantText === undefined)) {
       lastAssistantText = partialText(trimmedText);

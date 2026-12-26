@@ -5,8 +5,6 @@ import {
   type BashToolOptions,
   createBashToolDefinition,
   createLocalBashOperations,
-  DEFAULT_MAX_BYTES,
-  DEFAULT_MAX_LINES,
   type ExtensionAPI,
   type ExtensionContext,
   type ExtensionToolContext,
@@ -35,13 +33,9 @@ import { showInspector } from "./src/snapshot.ts";
 
 const CANCEL_TOOL_NAME = "bash_cancel";
 
+const builtin = createBashToolDefinition(process.cwd());
 const parameters = Type.Object({
-  command: Type.String({ description: "Shell command to execute" }),
-  timeout: Type.Optional(
-    Type.Number({
-      description: "Timeout in seconds; kills the command when it expires",
-    }),
-  ),
+  ...builtin.parameters.properties,
   background: Type.Optional(
     Type.Boolean({
       description: "Run the command in the background and return immediately (tui/rpc modes only).",
@@ -134,11 +128,10 @@ export default function background(pi: ExtensionAPI) {
   // Pi creates a new extension instance for each replacement session.
   const session = new SessionJobs();
   let currentCtx: ExtensionContext | undefined;
-  const builtin = createBashToolDefinition(process.cwd(), {});
   type BashRenderState =
     typeof builtin extends ToolDefinition<infer _P, infer _D, infer S> ? S : unknown;
   type BashDetails = BashToolDetails | StartDetails | undefined;
-  const builtinRenderResult = builtin.renderResult;
+  const { renderResult: builtinRenderResult, ...definition } = builtin;
   const renderResult:
     | ToolDefinition<typeof parameters, BashDetails, BashRenderState>["renderResult"]
     | undefined = builtinRenderResult
@@ -282,16 +275,11 @@ export default function background(pi: ExtensionAPI) {
   });
 
   const bashTool: ToolDefinition<typeof parameters, BashDetails, BashRenderState> = {
-    name: "bash",
-    label: builtin.label,
+    ...definition,
     description:
-      "Execute a bash command in the current working directory.\n\n" +
-      "Foreground execution returns stdout and stderr, truncated to the last " +
-      `${DEFAULT_MAX_LINES} lines or ${DEFAULT_MAX_BYTES / 1024}KB (whichever is hit first). If truncated, full output ` +
-      "is saved to a temp file.\n\n" +
+      `Foreground (default): ${builtin.description}\n\n` +
       "With background: true (tui/rpc modes only), returns a job_id immediately while the command keeps running, " +
       "then notifies automatically with the exit status and a bounded output tail on completion (no temp file; redirect stdout/stderr to a file when you need live logs or full output).",
-    ...(builtin.promptSnippet ? { promptSnippet: builtin.promptSnippet } : {}),
     get promptGuidelines() {
       return [
         ...(builtin.promptGuidelines ?? []),
@@ -309,33 +297,18 @@ export default function background(pi: ExtensionAPI) {
     ...(builtin.outputSchema
       ? { outputSchema: Type.Union([builtin.outputSchema, backgroundOutputSchema]) }
       : {}),
-    ...(builtin.constrainedSampling ? { constrainedSampling: builtin.constrainedSampling } : {}),
-    ...(builtin.renderCall ? { renderCall: builtin.renderCall } : {}),
     ...(renderResult ? { renderResult } : {}),
-    async execute(
-      toolCallId,
-      { command, timeout, background: inBackground },
-      signal,
-      onUpdate,
-      ctx,
-    ) {
+    async execute(toolCallId, { background: inBackground, ...params }, signal, onUpdate, ctx) {
       const { shellPath, shellCommandPrefix: commandPrefix } = pi.getSettings();
       const local = getLocalOperations(shellPath);
       const bashOptions: BashToolOptions = {
-        ...(shellPath !== undefined ? { shellPath } : {}),
         ...(commandPrefix !== undefined ? { commandPrefix } : {}),
       };
       if (inBackground !== true) {
         return createBashToolDefinition(ctx.cwd, {
           ...bashOptions,
           operations: local,
-        }).execute(
-          toolCallId,
-          { command, ...(timeout === undefined ? {} : { timeout }) },
-          signal,
-          onUpdate,
-          ctx,
-        );
+        }).execute(toolCallId, params, signal, onUpdate, ctx);
       }
 
       if (!backgroundAllowed(ctx)) {
@@ -344,6 +317,7 @@ export default function background(pi: ExtensionAPI) {
         );
       }
       signal?.throwIfAborted();
+      const { command, timeout } = params;
       const job = session.startJob(
         command,
         timeout,
