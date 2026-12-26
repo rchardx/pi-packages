@@ -12,8 +12,8 @@ import {
   SettingsManager,
   type Theme,
 } from "@earendil-works/pi-coding-agent";
-import { Container, matchesKey, ScrollView, Text, truncateToWidth } from "@earendil-works/pi-tui";
-import { renderPanel, showPanel } from "../../../shared/ui/panel.ts";
+import { matchesKey, truncateToWidth } from "@earendil-works/pi-tui";
+import { panelScroll, renderPanel, showPanel } from "../../../shared/ui/panel.ts";
 import { formatTokens } from "./footer.ts";
 
 interface TokenRow {
@@ -276,42 +276,29 @@ export async function inspectContext(pi: ExtensionAPI, ctx: ExtensionContext) {
         }
         return lines.join("\n");
       };
-      const text = new Text("", 0, 0);
-      const container = new Container();
-      container.addChild(text);
-      const view = new ScrollView(container, { scrollbar: "hidden" });
+      const scroll = panelScroll(tui, keys);
       const cancel = keys.getKeys("tui.select.cancel")[0];
       const tab = keys.getKeys("tui.input.tab")[0];
       return {
-        invalidate() {
-          view.invalidate();
-        },
+        invalidate: scroll.invalidate,
         handleInput(data) {
           if (keys.matches(data, "tui.select.cancel") || (!cancel && matchesKey(data, "escape")))
             close();
           else if (keys.matches(data, "tui.input.tab")) {
             showTools = !showTools;
-            view.scrollToStart();
-          } else if (keys.matches(data, "tui.select.up")) view.scrollBy(-1);
-          else if (keys.matches(data, "tui.select.down")) view.scrollBy(1);
-          else if (keys.matches(data, "tui.select.pageUp")) view.scrollBy(-view.viewportHeight);
-          else if (keys.matches(data, "tui.select.pageDown")) view.scrollBy(view.viewportHeight);
-          else if (matchesKey(data, "home")) view.scrollToStart();
-          else if (matchesKey(data, "end")) view.scrollToEnd();
+            scroll.reset();
+          } else scroll.handleInput(data);
         },
         render(width) {
           return renderPanel(theme, width, tui.terminal.rows, (inner, height) => {
-            text.setText(formatSnapshot(inner));
-            const body = view.render(inner);
-            view.updateLayout(body.length, height, () => tui.requestRender());
-            const end = Math.min(body.length, view.scrollTop + height);
+            const { lines, position } = scroll.render(inner, height, formatSnapshot(inner));
             const hints = [];
             if (tab) hints.push(`${tab} ${showTools ? "back" : "tools"}`);
             hints.push(`${cancel ?? "escape"} close`);
-            if (body.length > height) hints.push(`${view.scrollTop + 1}–${end}/${body.length}`);
+            if (position) hints.push(position);
             return {
               title: "Context",
-              lines: body.slice(view.scrollTop, end),
+              lines,
               hints,
             };
           });

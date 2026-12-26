@@ -1,3 +1,4 @@
+import { contentText } from "@earendil-works/pi-ai";
 import {
   getMarkdownTheme,
   type MessageRenderer,
@@ -104,7 +105,7 @@ export const swarmRenderer = compactTool<CallArgs, SwarmOutput | undefined>({
   },
   result({ details, content }, { args, expanded, isError, isPartial }, theme) {
     if (isError || isPartial || !details?.action) {
-      const text = content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n");
+      const text = contentText(content);
       const diagnostic = sanitizeToolText(text).trim();
       return {
         summary: isError

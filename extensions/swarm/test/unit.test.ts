@@ -701,6 +701,12 @@ test("Board tracks post IDs through late startup, remapped navigation and live u
   assert.match(view.render(), /END_MARKER/u);
   view.key("u");
   assert.match(view.render(), /Ready Inspect/u);
+  // Several keys can arrive before the next frame: Up must move away from End.
+  view.key("\u001b[F");
+  view.key("k");
+  assert.doesNotMatch(view.render(), /END_MARKER/u);
+  view.key("j");
+  assert.match(view.render(), /END_MARKER/u);
   view.key("q");
   view.terminal.rows = 18;
   assert.match(view.render(), /› #3/u);

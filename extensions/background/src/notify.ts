@@ -1,3 +1,4 @@
+import { contentText } from "@earendil-works/pi-ai";
 import type {
   MessageRenderOptions,
   Theme,
@@ -160,10 +161,7 @@ export const cancelRenderer = compactTool<{ job_id?: string }, CancelDetails | u
   result({ content, details }, context, theme) {
     if (context.isPartial) return { summary: "stopping…" };
     if (context.isError || !hasJobSummary(details)) {
-      const text = content
-        .map((part) => (part.type === "text" ? sanitizeDisplay(part.text) : ""))
-        .join("\n")
-        .trim();
+      const text = sanitizeDisplay(contentText(content)).trim();
       return {
         status: "warning",
         summary: context.isError
