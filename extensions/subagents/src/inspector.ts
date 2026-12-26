@@ -1,7 +1,13 @@
 import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
-import { matchesKey, ScrollView, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { matchesKey } from "@earendil-works/pi-tui";
 import { formatDuration } from "../../../shared/agents/text.ts";
-import { panelItem, panelList, renderPanel, showPanel } from "../../../shared/ui/panel.ts";
+import {
+  panelItem,
+  panelList,
+  panelScroll,
+  renderPanel,
+  showPanel,
+} from "../../../shared/ui/panel.ts";
 import { activitySummary, formatActivity } from "./activity.ts";
 import { statusPhrase } from "./notify.ts";
 import type { Task, Tasks } from "./tasks.ts";
@@ -59,14 +65,7 @@ export async function inspectSubagents(ctx: ExtensionContext, tasks: Tasks, firs
       const picker = panelList(keys, 3, "wrap");
       let selected = first;
       let detail = false;
-      const view = new ScrollView(
-        {
-          render: (width) =>
-            detailLines(selected, theme).flatMap((line) => wrapTextWithAnsi(line, width)),
-          invalidate() {},
-        },
-        { scrollbar: "hidden" },
-      );
+      const scroll = panelScroll(tui, keys);
       const unwatch = tasks.watch((event) => {
         if (event === "shutdown") close();
         else tui.requestRender();
@@ -82,18 +81,20 @@ export async function inspectSubagents(ctx: ExtensionContext, tasks: Tasks, firs
       }
 
       function renderDetail(width: number, height: number) {
-        const body = view.render(width);
-        view.updateLayout(body.length, height, () => tui.requestRender());
-        const end = Math.min(body.length, view.scrollTop + height);
+        const { lines, position } = scroll.render(
+          width,
+          height,
+          detailLines(selected, theme).join("\n"),
+        );
         const hints = [`${cancel ?? "escape"} back`];
-        if (body.length > height) {
+        if (position) {
           if (arrows) hints.push(`${arrows} scroll`);
-          hints.push(`${view.scrollTop + 1}–${end}/${body.length}`);
+          hints.push(position);
         }
         return {
           title: `Subagent · ${selected.id.slice(0, 8)}`,
           status: statusOf(selected) ?? "running",
-          lines: body.slice(view.scrollTop, end),
+          lines,
           hints,
         };
       }
@@ -127,22 +128,16 @@ export async function inspectSubagents(ctx: ExtensionContext, tasks: Tasks, firs
 
       return {
         dispose: unwatch,
-        invalidate: () => view.invalidate(),
+        invalidate: scroll.invalidate,
         handleInput(data) {
           if (keys.matches(data, "tui.select.cancel") || (!cancel && matchesKey(data, "escape"))) {
             if (!detail) return close();
             detail = false;
           } else if (detail) {
-            if (keys.matches(data, "tui.select.up")) view.scrollBy(-1);
-            else if (keys.matches(data, "tui.select.down")) view.scrollBy(1);
-            else if (keys.matches(data, "tui.select.pageUp")) view.scrollBy(-view.viewportHeight);
-            else if (keys.matches(data, "tui.select.pageDown")) view.scrollBy(view.viewportHeight);
-            else if (matchesKey(data, "home")) view.scrollToStart();
-            else if (matchesKey(data, "end")) view.scrollToEnd();
-            return;
+            return scroll.handleInput(data);
           } else if (keys.matches(data, "tui.select.confirm")) {
             detail = true;
-            view.scrollToStart();
+            scroll.reset();
           } else {
             const { rows, index } = list();
             const next = picker.select(data, index, rows.length);

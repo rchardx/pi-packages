@@ -33,7 +33,14 @@ import { createNotifications } from "../../../shared/ui/notification.ts";
 import { notificationFormatter } from "../src/notifications.ts";
 
 const extensionsRoot = fileURLToPath(new URL("../../", import.meta.url));
-const ENV_KEYS = ["HOME", "USERPROFILE", "PI_OFFLINE", "PI_CODING_AGENT_DIR"] as const;
+const ENV_KEYS = [
+  "HOME",
+  "USERPROFILE",
+  "PI_OFFLINE",
+  "PI_CODING_AGENT_DIR",
+  "PI_SUBAGENTS_CHILD",
+  "PI_SWARM_WORKER",
+] as const;
 
 function createCaptureTerminal(initialColumns = 140, rows = 40) {
   let columns = initialColumns;
@@ -115,6 +122,9 @@ async function createUiRuntime(
   process.env.USERPROFILE = root;
   process.env.PI_OFFLINE = "1";
   process.env.PI_CODING_AGENT_DIR = root;
+  // This fixture exercises a root session even when a worker runs the suite.
+  delete process.env.PI_SUBAGENTS_CHILD;
+  delete process.env.PI_SWARM_WORKER;
   t.after(() => {
     for (const [key, value] of previous) {
       if (value === undefined) delete process.env[key];

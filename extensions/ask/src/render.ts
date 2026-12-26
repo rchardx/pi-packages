@@ -1,3 +1,4 @@
+import { contentText } from "@earendil-works/pi-ai";
 import { Text } from "@earendil-works/pi-tui";
 import { compactTool } from "../../../shared/ui/compact.ts";
 import {
@@ -44,10 +45,7 @@ export const askRenderer = compactTool<CallArgs, AskDetails | undefined>({
       const lines =
         expanded && questions.length > 1 ? questions.map((q) => field(q?.question)) : [];
       const cancelled = !isError && !isPartial && details?.cancelled;
-      const text = content
-        .flatMap((item) => (item.type === "text" ? [field(item.text)] : []))
-        .join("\n")
-        .trim();
+      const text = field(contentText(content));
       if (expanded && isError && text) lines.push(theme.fg("error", text));
       const body = lines.length ? { body: new Text(lines.join("\n"), 0, 0) } : {};
 

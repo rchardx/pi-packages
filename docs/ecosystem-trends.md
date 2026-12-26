@@ -12,22 +12,22 @@ should maintain, delegate to Pi, hold, or reject (see
 
 | Layer | Sources | Baseline / watermark |
 | --- | --- | --- |
-| Upstream host | [`earendil-works/pi`](https://github.com/earendil-works/pi), [`badlogic/pi-skills`](https://github.com/badlogic/pi-skills) | Pi `1.11.0`, `pi-skills@90bb51c` (`2026-12-22T04:00:00Z`) |
-| Peer CLIs | `anthropics/claude-code`, `openai/codex`, `CognitionAI/devin-cli`, `google-gemini/gemini-cli`, `anomalyco/opencode` | `2026-12-22T04:00:00Z` |
-| Hybrid harnesses | Cursor (`cursor.com/changelog`), Google Antigravity (`antigravity.google/docs/changelog.md`) | `2026-12-22T04:00:00Z` |
-| Protocols | `agentsmd/agents.md` (`d001185`), `agentskills/agentskills` (`83021e2`), `modelcontextprotocol`, `agent-client-protocol` | `2026-12-22T04:00:00Z` |
-| Provider & web APIs | Anthropic, OpenAI, Google Gemini, DeepSeek, Exa, Parallel release notes and tool docs | `2026-12-22T04:00:00Z` |
+| Upstream host | [`earendil-works/pi`](https://github.com/earendil-works/pi), [`badlogic/pi-skills`](https://github.com/badlogic/pi-skills) | Pi `1.12.0`, `pi-skills@90bb51c` (`2026-12-26T12:36:00Z`) |
+| Peer CLIs | `anthropics/claude-code`, `openai/codex`, `CognitionAI/devin-cli`, `google-gemini/gemini-cli`, `anomalyco/opencode` | `2026-12-26T12:36:00Z` |
+| Hybrid harnesses | Cursor (`cursor.com/changelog`), Google Antigravity (`antigravity.google/docs/changelog.md`) | `2026-12-26T12:36:00Z` |
+| Protocols | `agentsmd/agents.md` (`d001185`), `agentskills/agentskills` (`83021e2`), `modelcontextprotocol`, `agent-client-protocol` | `2026-12-26T12:36:00Z` |
+| Provider & web APIs | Anthropic, OpenAI, Google Gemini, DeepSeek, Exa, Parallel release notes and tool docs | `2026-12-26T12:36:00Z` |
 
 ## Capability matrix
 
-| Domain | Signal | Pi `1.11.0` host | `pi-packages` stance |
+| Domain | Signal | Pi `1.12.0` host | `pi-packages` stance |
 | --- | --- | --- | --- |
 | Pre-execution clarification | `Strengthening` | `ctx.ui` dialogs + OSC 7501; no model tool | **`Maintain`** in [`ask`](../extensions/ask/README.md) (`tui`/`rpc`, hidden in `print`/`json`) |
-| Hosted web search & fetch | `Strengthening` | None | **`Maintain`** in [`web-access`](../extensions/web-access/README.md) over standalone tool APIs (Exa, Parallel, DeepSeek; opt-in, no chat-model wrappers) |
-| Async shell & reactive wakeup | `Strengthening` | Foreground `bash`/`powershell` only (cached Windows shell lookup) | **`Maintain`** in [`background`](../extensions/background/README.md) (`bash` `background: true`, `bash_cancel`, completion wakeup) |
+| Hosted web search & fetch | `Strengthening` | None | **`Maintain`** in [`web-access`](../extensions/web-access/README.md) for opt-in text search and page extraction (Exa, Parallel, DeepSeek; no image search or chat-model wrappers) |
+| Async shell & reactive wakeup | `Strengthening` | Foreground `bash`/`powershell` only; native Bash definition owns foreground execution and timeout diagnostics | **`Maintain`** in [`background`](../extensions/background/README.md) (extend Pi's Bash schema with `background: true`; provide `bash_cancel` and completion wakeup) |
 | Steerable subagents | `Strengthening` | `pi.appendUsage()` (counted in `/session`, `/export`, `/share`), `ModelRuntime.dispose()`; no built-in subagent | **`Maintain`** in [`subagents`](../extensions/subagents/README.md) (isolated child sessions, live messaging, role overrides, usage attribution) |
 | Shared-board worker swarms | `Strengthening` | `pi.events` + `pi.appendUsage()`; no coordinator | **`Maintain`** in [`swarm`](../extensions/swarm/README.md) (`/swarm` persistent workers and `@`-routed board over `subagents`) |
-| Compact TUI presentation & telemetry | `Strengthening` | `pi.registerToolRenderer`, 2–3 line footer + `ctx.ui.setFooter`, incremental `getSessionName()`, cost-paced frames & lazy `ChildLines` reuse | **`Maintain`** in [`ui`](../extensions/ui/README.md) (single-line collapsed tool rows, `/context` & title telemetry, fixed 2-line footer with inline extension statuses) |
+| Compact TUI presentation & telemetry | `Strengthening` | `pi.registerToolRenderer`, `ScrollView`, 2–3 line footer + `ctx.ui.setFooter`, incremental `getSessionName()`, cost-paced frames & lazy `ChildLines` reuse | **`Maintain`** in [`ui`](../extensions/ui/README.md) (single-line collapsed tool rows, `/context` & title telemetry, fixed 2-line footer with inline extension statuses) |
 | Multi-step workflow playbooks | `Strengthening` | Native `SKILL.md` loader; no bundled workflows | **`Maintain`** in [`skills`](../skills/README.md) (`design-review`, `review-and-resolve`) |
 | Programmatic tool composition | `Strengthening` | Native `builtin:codemode` (`api()` lookup, `codemode` prompt section, `ToolInfo.outputSchema`, `ToolDefinition.directCallError`, pending namespaces) | **`Delegate to host`**; expose `outputSchema` / `structuredContent` on data tools, keep blocking/UI orchestration `model-only` |
 | Instruction & skill loading | `Strengthening` | Native `AGENTS.md` / `SKILL.md` discovery (realpath/case-deduped) | **`Delegate to host`**; no custom loaders or persona parsers |
@@ -38,7 +38,7 @@ should maintain, delegate to Pi, hold, or reject (see
 | Upfront static MCP catalogs | `Attenuating` | Stateless MCP `2026-07-28`, `tool_search`, `0`-budget `codemode` + `api()` (non-blocking pending MCP namespaces; auto-routes undeclarable MCP schemas) | **`Delegate to host`**; keep package tool surfaces narrow |
 | Workspace & OS sandboxing | `Strengthening` | Trust prompt + manual `git worktree` via `bash` | **`Hold`**; OS/network sandboxing belongs in the host/OS boundary |
 | Automatic per-turn model routing | `Strengthening` | `ctx.modelRegistry.classify()`, `models.json` `classifier`/`image` declarations, `pi.registerVirtualModel()`, `Provider.getDefaultModelId()`, `rank`/`label` | **`Hold`**; explicit `subagents.json` role models cover deterministic tiering |
-| Scheduled & unbounded goal loops | `Strengthening` | Single-session runs | **`Hold`**; use bounded loops in `skills` and OS `cron`/`systemd` with `pi -p` |
+| Scheduled & persistent runs | `Strengthening` | Single-session runs | **`Hold`**; use bounded loops in `skills` and OS `cron`/`systemd` with `pi -p` |
 | Local-to-cloud session handoff | `Strengthening` | Local sessions only | **`Reject`**; requires vendor cloud sandboxes |
 | Agent-managed CLI LSP | `Strengthening` | Project CLI checks via `bash` | **`Reject`**; stateful LSP drifts across shell/formatter/subagent edits—use `rg` + `tsc --noEmit` |
 

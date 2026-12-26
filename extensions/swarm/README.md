@@ -58,9 +58,11 @@ between **Workers** and **Board**.
   Press Enter to read the full post as Markdown. New posts don't move your
   selection. If the selected post leaves the list, its ID stays marked until
   you move to another post.
-- Use Up/Down, Page Up/Down, Home or End to select or scroll. Esc returns to
-  the list, then closes the panel and restores focus to the unchanged editor
-  draft. The panel uses Pi's `tui.input.tab` and `tui.select.*` bindings.
+- Use Up/Down, Page Up/Down, Home or End to select or scroll. In a long
+  brief or post, the footer shows the visible line range when space permits.
+  Esc returns to the list, then closes the panel and restores focus to the
+  unchanged editor draft. The panel uses Pi's `tui.input.tab` and `tui.select.*`
+  bindings.
 
 If automatic peer wakeups pause, the footer shows `peers paused`. The panel
 explains how to resume them: the coordinator must use `post` or `add`.
