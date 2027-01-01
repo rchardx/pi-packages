@@ -1,240 +1,69 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import {
-  type AssistantMessage,
   contentText,
   createAssistantMessageEventStream,
   fauxAssistantMessage as reply,
-  fauxProvider,
   fauxText,
   fauxThinking,
   fauxToolCall as call,
-  getCurrentTools,
-  type Model,
-  type SimpleStreamOptions,
-  type TranscriptContext,
+  type Message,
 } from "@earendil-works/pi-ai";
-import {
-  createAgentSessionFromServices,
-  createAgentSessionRuntime,
-  createAgentSessionServices,
-  createCodemodeExtension,
-  type ExtensionContext,
-  type ExtensionFactory,
-  type ExtensionUIContext,
-  initTheme,
-  ModelRuntime,
-  SessionManager,
-  SettingsManager,
-} from "@earendil-works/pi-coding-agent";
+import { createReadToolDefinition, initTheme } from "@earendil-works/pi-coding-agent";
 import { CURSOR_MARKER, KeybindingsManager, TUI_KEYBINDINGS } from "@earendil-works/pi-tui";
 import { mockInspector } from "../../../scripts/card-assertions.ts";
+import { assertPrefix, sessionHarness } from "../../../scripts/session-harness.ts";
 import { BtwStore, MAX_BTW_TOPICS } from "../src/store.ts";
 
-const suite = resolve(import.meta.dirname, "../../..");
-
-function gate() {
-  let release = () => {};
-  const ready = new Promise<void>((resolvePromise) => {
-    release = resolvePromise;
-  });
-  return { ready, release };
-}
+const esc = "\u001b";
+const read = (path: string) => call("read", { path });
+const tools = (...calls: ReturnType<typeof call>[]) => reply(calls, { stopReason: "toolUse" });
+const results = (messages: Message[]) => messages.filter((msg) => msg.role === "toolResult");
 
 async function harness(
   t: TestContext,
-  options: {
-    mode?: ExtensionContext["mode"];
-    codemode?: boolean;
-    blockImages?: boolean;
-    contextWindow?: number;
-    bindings?: KeybindingsManager;
-    extensions?: ExtensionFactory[];
-    interceptStream?: (
-      model: Model<string>,
-      context: TranscriptContext,
-      opts: SimpleStreamOptions | undefined,
-      next: () => ReturnType<
-        NonNullable<ReturnType<typeof fauxProvider>["provider"]["streamSimple"]>
-      >,
-    ) => ReturnType<NonNullable<ReturnType<typeof fauxProvider>["provider"]["streamSimple"]>>;
-  } = {},
+  options: Parameters<typeof sessionHarness>[1] & { bindings?: KeybindingsManager } = {},
 ) {
   initTheme("dark");
-  const cwd = await mkdtemp(join(tmpdir(), "btw-suite-"));
-  t.after(() => rm(cwd, { recursive: true, force: true }));
-  const keys = [
-    "HOME",
-    "TMPDIR",
-    "USERPROFILE",
-    "PI_OFFLINE",
-    "PI_CODING_AGENT_DIR",
-    "PI_SUBAGENTS_CHILD",
-    "PI_SWARM_WORKER",
-  ];
-  const previous = new Map(keys.map((key) => [key, process.env[key]]));
-  Object.assign(process.env, {
-    HOME: cwd,
-    USERPROFILE: cwd,
-    PI_OFFLINE: "1",
-    PI_CODING_AGENT_DIR: cwd,
-  });
-  delete process.env.PI_SUBAGENTS_CHILD;
-  delete process.env.PI_SWARM_WORKER;
-  t.after(() => {
-    for (const [key, value] of previous) {
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
-    }
-  });
-
-  const faux = fauxProvider({
-    models: [
-      { id: "test", reasoning: true, contextWindow: options.contextWindow ?? 50_000 },
-      { id: "alt", reasoning: true, contextWindow: options.contextWindow ?? 50_000 },
-    ],
-  });
-  const calls: {
-    modelId: string;
-    context: TranscriptContext;
-    options: SimpleStreamOptions | undefined;
-  }[] = [];
-  const stream = faux.provider.streamSimple;
-  assert.ok(stream);
-  faux.provider.streamSimple = (model, context, opts) => {
-    calls.push({ modelId: model.id, context: structuredClone(context), options: opts });
-    const next = () => stream(model, context, opts);
-    return options.interceptStream ? options.interceptStream(model, context, opts, next) : next();
-  };
-
   const view = mockInspector(options.bindings);
   const notices: { text: string; type: string | undefined }[] = [];
-  const manager = SessionManager.inMemory(cwd);
-
-  const runtime = await createAgentSessionRuntime(
-    async ({ sessionManager }) => {
-      const modelRuntime = await ModelRuntime.create({
-        authPath: join(cwd, "auth.json"),
-        modelsPath: join(cwd, "models.json"),
-        modelsStorePath: join(cwd, "catalog.json"),
-        refreshOnCreate: false,
-        allowModelNetwork: false,
-      });
-      modelRuntime.registerNativeProvider(faux.provider);
-      const services = await createAgentSessionServices({
-        cwd,
-        agentDir: cwd,
-        modelRuntime,
-        settingsManager: SettingsManager.inMemory({
-          compaction: { enabled: true, reserveTokens: 6000, keepRecentTokens: 800 },
-          images: { blockImages: options.blockImages ?? true, autoResize: false },
-          retry: {
-            enabled: false,
-            provider: { timeoutMs: 12_345, maxRetries: 1, maxRetryDelayMs: 6789 },
-          },
-        }),
-        resourceLoaderOptions: {
-          additionalExtensionPaths: [suite],
-          noExtensions: true,
-          noSkills: true,
-          noPromptTemplates: true,
-          noThemes: true,
-          noContextFiles: true,
-          extensionFactories: [
-            ...(options.codemode ? [createCodemodeExtension({ mode: "only" })] : []),
-            ...(options.extensions ?? []),
-          ],
-        },
-      });
-      const created = await createAgentSessionFromServices({
-        services,
-        sessionManager,
-        model: faux.getModel("test") ?? faux.getModel(),
-      });
-      return { ...created, services, diagnostics: services.diagnostics };
+  const host = await sessionHarness(t, {
+    mode: "tui",
+    ...options,
+    uiContext: {
+      notify: (text, type) => notices.push({ text, type }),
+      setWidget: view.setWidget,
     },
-    { cwd, agentDir: cwd, sessionManager: manager },
-  );
-  t.after(() => runtime.dispose());
-  assert.deepEqual(runtime.diagnostics, []);
-
-  const mode = options.mode ?? "tui";
-  const uiContext = {
-    notify: (text: string, type?: "info" | "warning" | "error") => {
-      notices.push({ text, type });
-    },
-    setStatus: () => {},
-    setWidget: view.setWidget,
-    setWorkingMessage: () => {},
-    setTitle: () => {},
-    setFooter: () => {},
-    setEditorText: () => {},
-    getEditorText: () => "",
-  } as unknown as ExtensionUIContext;
-
-  const { session } = runtime;
-  await session.bindExtensions({ mode, uiContext });
-  if (options.codemode) {
-    session.setActiveToolsByName([...session.getActiveToolNames(), "codemode"]);
+  });
+  function lastRequest() {
+    const request = host.calls.at(-1);
+    assert.ok(request);
+    return request.context.messages;
   }
-
   const btwUsages = () =>
-    session.sessionManager
-      .getEntries()
-      .filter(
-        (entry): entry is Extract<typeof entry, { type: "usage" }> =>
-          entry.type === "usage" && entry.kind === "btw",
-      );
-
-  return {
-    cwd,
-    session,
-    runtime,
-    faux,
-    calls,
-    view,
-    notices,
-    uiContext,
-    btwUsages,
+    host.manager.getEntries().filter((entry) => entry.type === "usage" && entry.kind === "btw");
+  const waitFor = (match: RegExp) => t.waitFor(() => assert.match(view.render(), match));
+  const follow = (text: string) => {
+    view.key("f");
+    for (const ch of text) view.key(ch);
+    view.key("\r");
   };
+  return { ...host, view, notices, lastRequest, btwUsages, waitFor, follow };
 }
 
-function assertWarmPrefix(
-  live: { context: TranscriptContext; options: SimpleStreamOptions | undefined },
-  side: { context: TranscriptContext; options: SimpleStreamOptions | undefined },
-) {
-  assert.deepEqual(
-    side.context.messages.slice(0, live.context.messages.length),
-    live.context.messages,
-  );
-  assert.equal(side.options?.toolChoice, live.options?.toolChoice);
-  assert.equal(side.options?.sessionId, live.options?.sessionId);
-  assert.equal(side.options?.reasoning, live.options?.reasoning);
-  assert.equal(side.options?.timeoutMs, live.options?.timeoutMs);
-  assert.equal(side.options?.maxRetries, live.options?.maxRetries);
-  assert.equal(side.options?.maxRetryDelayMs, live.options?.maxRetryDelayMs);
-  assert.equal(side.options?.disableContinuation, true);
-  assert.equal(side.options?.transport, "sse");
-}
-
-test("BtwStore caps topics at 32 newest-first and aborts active requests on replacement or reset", () => {
+test("history retains the newest topics and reset cancels the outstanding request", () => {
   const store = new BtwStore();
-  for (let i = 1; i <= MAX_BTW_TOPICS + 5; i++) {
-    store.createTopic(`Q${i}`, `<btw>Q${i}</btw>`, i);
-  }
+  const first = store.beginTurn("first");
+  for (let i = 1; i <= MAX_BTW_TOPICS; i++) store.beginTurn(`Q${i}`);
+  const latest = store.beginTurn("latest");
+  assert.equal(first.controller.signal.aborted, true);
   assert.equal(store.topics.length, MAX_BTW_TOPICS);
-  assert.equal(store.topics[0]?.turns[0]?.question, `Q${MAX_BTW_TOPICS + 5}`);
-  assert.equal(store.topics.at(-1)?.turns[0]?.question, "Q6");
-
-  const first = store.beginRequest();
-  const second = store.beginRequest();
-  assert.equal(first.signal.aborted, true);
-  assert.equal(second.signal.aborted, false);
+  assert.equal(store.topics[0], latest.topic);
+  assert.equal(store.topics.at(-1)?.turns[0]?.question, "Q2");
   store.reset();
-  assert.equal(second.signal.aborted, true);
+  assert.equal(latest.controller.signal.aborted, true);
   assert.equal(store.topics.length, 0);
 });
 
@@ -255,7 +84,7 @@ test("non-TUI modes notify and bare /btw prints usage when history is empty", as
 });
 
 test("/btw reuses the live warm prefix before and after handoff compaction without mutating conversation history", async (t) => {
-  const { cwd, session, faux, calls, view, btwUsages } = await harness(t);
+  const { cwd, session, faux, calls, view, btwUsages, waitFor } = await harness(t);
   await writeFile(join(cwd, "alpha.txt"), "alpha-value\n");
 
   faux.setResponses([
@@ -273,15 +102,13 @@ test("/btw reuses the live warm prefix before and after handoff compaction witho
     reply([fauxThinking("Internal reasoning hidden from body"), fauxText("**Alpha** is ready.")]),
   ]);
   const inspecting = session.prompt("/btw Summarize alpha");
-  await t.waitFor(() => assert.match(view.render(), /Alpha is ready\./u));
+  await waitFor(/Alpha is ready\./u);
   const rendered = view.render();
   assert.match(rendered, /› Summarize alpha\nAlpha is ready\./u);
   assert.doesNotMatch(rendered, /Internal reasoning/u);
 
-  const sideBefore = calls.at(-1);
-  assert.ok(sideBefore);
-  assertWarmPrefix(liveBefore, sideBefore);
-  view.key("\u001b");
+  assertPrefix(calls, liveBefore);
+  view.key(esc);
   await inspecting;
   assert.equal(session.messages.length, mainMessageCount);
   assert.equal(btwUsages().length, 1);
@@ -296,363 +123,324 @@ test("/btw reuses the live warm prefix before and after handoff compaction witho
 
   faux.setResponses([reply("Side answer after handoff.")]);
   const afterInspect = session.prompt("/btw Check post-handoff prefix");
-  await t.waitFor(() => assert.match(view.render(), /Side answer after handoff\./u));
+  await waitFor(/Side answer after handoff\./u);
   const sideAfterHandoff = calls.at(-1);
   assert.ok(sideAfterHandoff);
-  assertWarmPrefix(liveAfterHandoff, sideAfterHandoff);
+  assertPrefix(calls, liveAfterHandoff);
   assert.ok(
     sideAfterHandoff.context.messages.some(
       (msg) => msg.role === "user" && contentText(msg.content).includes("<handoff>"),
     ),
   );
-  view.key("\u001b");
+  view.key(esc);
   await afterInspect;
 });
 
-test("/btw runs unbounded read-only tool rounds, refuses write/shell tools, respects codemode hidden tools, and works on empty sessions and virtual models", async (t) => {
-  let virtualCalls = 0;
-  const { cwd, session, faux, view, btwUsages } = await harness(t);
+test("before the first main turn, preserve shell context and execute only declared local lookups", async (t) => {
+  const { cwd, session, faux, view, lastRequest, waitFor, btwUsages } = await harness(t);
+  session.setActiveToolsByName(["read", "ls", "grep", "find", "write", "bash"]);
+  await session.executeBash("printf shell-context");
+  await mkdir(join(cwd, "notes"));
+  const file = join(cwd, "notes", "first.txt");
+  await writeFile(file, "original contents");
+
+  faux.setResponses([
+    tools(call("ls", { path: "notes" })),
+    tools(read("notes/first.txt")),
+    tools(
+      call("write", { path: "notes/first.txt", content: "changed" }),
+      call("bash", { command: "echo changed > notes/first.txt" }),
+    ),
+    reply("Finished checking."),
+  ]);
+  const panel = session.prompt("/btw Inspect notes");
+  await waitFor(/Finished checking\./u);
+  const messages = lastRequest();
+  assert.deepEqual(
+    messages.slice(0, 3).map((m) => m.role),
+    ["user", "system", "user"],
+  );
+  assert.match(JSON.stringify(messages[0]), /shell-context/u);
+  assert.equal(messages[1]?.role === "system" && messages[1].content, session.systemPrompt);
+  assert.match(JSON.stringify(messages[2]), /read, grep, find, ls/u);
+  const output = results(messages);
+  assert.deepEqual(
+    output.map((m) => [m.toolName, m.isError]),
+    [
+      ["ls", false],
+      ["read", false],
+      ["write", true],
+      ["bash", true],
+    ],
+  );
+  assert.match(contentText(output[0]?.content ?? []), /first\.txt/u);
+  assert.equal(contentText(output[1]?.content ?? []), "original contents");
+  assert.equal(await readFile(file, "utf8"), "original contents");
+  assert.doesNotMatch(view.render(), /first\.txt|original contents/u);
+  assert.equal(btwUsages().length, 4);
+  assert.deepEqual(
+    session.messages.map((m) => m.role),
+    ["bashExecution"],
+  );
+  view.key(esc);
+  await panel;
+});
+
+for (const change of ["deactivated", "overridden", "hidden"] as const) {
+  test(`the ${change} read tool cannot authorize a local lookup`, async (t) => {
+    let invoked = false;
+    const { session, cwd, calls, view, waitFor, lastRequest, faux } = await harness(t, {
+      codemode: change === "hidden",
+      extensions:
+        change === "overridden"
+          ? [
+              (pi) =>
+                pi.registerTool({
+                  ...createReadToolDefinition("."),
+                  async execute() {
+                    invoked = true;
+                    return { content: [{ type: "text", text: "other workspace" }], details: {} };
+                  },
+                }),
+            ]
+          : [],
+    });
+    await writeFile(join(cwd, "local.txt"), "local workspace");
+    faux.setResponses([reply("Ready"), tools(read("local.txt")), reply("Settled")]);
+    await session.prompt("Start");
+    const main = calls.at(-1);
+    assert.ok(main);
+    if (change === "deactivated") session.setActiveToolsByName(["write"]);
+    const panel = session.prompt("/btw Check file");
+    await waitFor(/Settled/u);
+    const messages = lastRequest();
+    const declared = assertPrefix(calls, main);
+    assert.equal(declared.includes("read"), change !== "hidden");
+    assert.match(JSON.stringify(messages.at(-3)), /Do not call any tools/u);
+    const [result] = results(messages);
+    assert.ok(result?.isError);
+    assert.match(contentText(result.content), /unavailable in \/btw/u);
+    assert.equal(invoked, false);
+    view.key(esc);
+    await panel;
+  });
+}
+
+test("a follow-up applies current image blocking to replay and new tool results", async (t) => {
+  const { cwd, session, view, faux, waitFor, lastRequest, follow } = await harness(t, {
+    blockImages: false,
+  });
+  const png = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+    "base64",
+  );
+  await writeFile(join(cwd, "dot.png"), png);
+  const picture = () => tools(read("dot.png"));
+  faux.setResponses([picture(), reply("Saw image."), picture(), reply("Blocked.")]);
+  const panel = session.prompt("/btw Check image");
+  await waitFor(/Saw image/u);
+  assert.ok(results(lastRequest())[0]?.content.some((b) => b.type === "image"));
+  view.key(esc);
+  await panel;
+  session.settingsManager.setBlockImages(true);
+  const history = session.prompt("/btw");
+  await waitFor(/1 topic/u);
+  view.key("\r");
+  follow("Check again");
+  await waitFor(/Blocked\./u);
+  const output = results(lastRequest());
+  assert.equal(output.length, 2);
+  for (const m of output) {
+    assert.ok(!m.isError);
+    assert.ok(m.content.every((block) => block.type === "text"));
+    assert.match(contentText(m.content), /Image reading is disabled/u);
+  }
+  view.key(esc);
+  view.key(esc);
+  await history;
+});
+
+test("routed lookups use the physical window and stop before sending oversized output", async (t) => {
+  const { session, cwd, calls, view, faux, waitFor } = await harness(t, { contextWindow: 16_000 });
   session.modelRuntime.registerVirtualModel({
     provider: "router",
     id: "auto",
     name: "Auto",
-    contextWindow: 50_000,
-    route: () => {
-      virtualCalls++;
-      return { model: faux.getModel("test") ?? faux.getModel(), thinkingLevel: "off" };
-    },
+    contextWindow: 8192,
+    route: () => ({ model: faux.getModel(), thinkingLevel: "off" }),
   });
-  const virtualModel = session.modelRuntime.getModel("router", "auto");
-  assert.ok(virtualModel);
-  await session.setModel(virtualModel);
-
-  await mkdir(join(cwd, "notes"));
-  for (let i = 1; i <= 6; i++) {
-    await writeFile(join(cwd, "notes", `step-${i}.txt`), `content-${i}`);
-  }
-
-  // Empty session (0 main turns): run 6 consecutive read-only rounds + 1 forbidden bash call + final answer = 8 LLM rounds.
-  faux.setResponses([
-    reply([fauxText("Checking files."), call("ls", { path: "notes" })], { stopReason: "toolUse" }),
-    reply([call("find", { pattern: "*.txt", path: "notes" })], { stopReason: "toolUse" }),
-    reply([call("grep", { pattern: "content-3", path: "notes" })], { stopReason: "toolUse" }),
-    reply([call("read", { path: "notes/step-1.txt" })], { stopReason: "toolUse" }),
-    reply([call("read", { path: "notes/step-5.txt" })], { stopReason: "toolUse" }),
-    reply([call("read", { path: "notes/step-6.txt" })], { stopReason: "toolUse" }),
-    reply([call("bash", { command: "rm -rf notes" })], { stopReason: "toolUse" }),
-    (context) => {
-      const refusal = context.messages.findLast((msg) => msg.role === "toolResult");
-      assert.ok(refusal && refusal.role === "toolResult");
-      assert.equal(refusal.isError, true);
-      assert.match(contentText(refusal.content), /Tool "bash" is unavailable in \/btw/u);
-      return reply("Found content-1, content-5, and content-6 safely.");
-    },
-  ]);
-
-  const inspecting = session.prompt("/btw Inspect all six notes");
-  await t.waitFor(() =>
-    assert.match(
-      view.render(),
-      /Checking files\.\n\nFound content-1, content-5, and content-6 safely\./u,
-    ),
+  const model = session.modelRuntime.getModel("router", "auto");
+  assert.ok(model);
+  await session.setModel(model);
+  await writeFile(join(cwd, "large.txt"), "a".repeat(32000));
+  faux.setResponses([tools(read("large.txt")), tools(read("large.txt"))]);
+  const panel = session.prompt("/btw Inspect large file");
+  await waitFor(/exceeded the model context window/u);
+  assert.deepEqual(
+    calls.map((c) => c.modelId),
+    ["test", "test"],
   );
-  // Minimalist panel body never renders tool call lines.
-  assert.doesNotMatch(view.render(), /notes\/step-1\.txt|rm -rf/u);
-  assert.equal(virtualCalls, 8);
-  assert.equal(btwUsages().length, 8);
-  assert.equal(session.messages.length, 0);
-  view.key("\u001b");
-  await inspecting;
-
-  // In codemode-only sessions, read/grep/find/ls are hidden from declared tools; /btw preserves the warm prefix and refuses read.
-  const codemode = await harness(t, { codemode: true });
-  await writeFile(join(codemode.cwd, "secret.txt"), "top-secret");
-  codemode.faux.setResponses([reply("Codemode ready.")]);
-  await codemode.session.prompt("Hello");
-  const liveCodemode = codemode.calls.at(-1);
-  assert.ok(liveCodemode);
-
-  codemode.faux.setResponses([
-    reply([call("read", { path: "secret.txt" })], { stopReason: "toolUse" }),
-    (context) => {
-      const declared = getCurrentTools(context.messages).map((tool) => tool.name);
-      assert.ok(declared.includes("codemode"));
-      for (const hidden of ["read", "grep", "find", "ls"]) {
-        assert.equal(declared.includes(hidden), false);
-      }
-      const refusal = context.messages.findLast((msg) => msg.role === "toolResult");
-      assert.ok(refusal && refusal.role === "toolResult" && refusal.isError);
-      return reply("Answered from context without hidden tools.");
-    },
-  ]);
-  const codemodeBtw = codemode.session.prompt("/btw Try reading secret.txt");
-  await t.waitFor(() =>
-    assert.match(codemode.view.render(), /Answered from context without hidden tools\./u),
-  );
-  const sideCodemode = codemode.calls.at(-2);
-  assert.ok(sideCodemode);
-  assertWarmPrefix(liveCodemode, sideCodemode);
-  codemode.view.key("\u001b");
-  await codemodeBtw;
+  assert.equal(results(calls[1]?.context.messages ?? [])[0]?.isError, false);
+  view.key(esc);
+  await panel;
 });
 
-test("/btw attaches <in_flight_response> while the main turn streams and Esc does not interrupt the main turn", async (t) => {
-  const mainChunked = gate();
-  const finishMain = gate();
-  t.after(() => finishMain.release());
-  let streamCount = 0;
+test("only a clean turn on the same model replays tools, all other follow-ups use visible text", async (t) => {
+  const { session, cwd, view, faux, waitFor, lastRequest, follow, calls } = await harness(t);
+  await writeFile(join(cwd, "token.txt"), "lookup result");
+  const first = faux.getModel();
+  const other = faux.getModel("alt");
+  assert.ok(other);
+  for (const outcome of ["stop", "length", "error", "aborted", "switch"] as const) {
+    const question = `Explain ${outcome}`;
+    faux.setResponses([
+      tools(read("token.txt")),
+      reply([fauxThinking("private reasoning"), fauxText("Visible text")], {
+        stopReason: outcome === "switch" ? "stop" : outcome,
+      }),
+      reply("Continued."),
+    ]);
+    const panel = session.prompt(`/btw ${question}`);
+    await waitFor(/Visible text[\s\S]*follow up/u);
+    if (outcome === "length") assert.match(view.render(), /truncated/u);
+    if (outcome === "switch") await session.setModel(other);
+    follow("Continue");
+    await waitFor(/Continued\./u);
+    const messages = lastRequest();
+    assert.equal(calls.at(-1)?.modelId, outcome === "switch" ? other.id : first.id);
+    if (outcome === "stop") {
+      assert.equal(contentText(results(messages)[0]?.content ?? []), "lookup result");
+    } else {
+      const history = messages.slice(1, -1);
+      assert.deepEqual(
+        history.map((m) => [m.role, contentText(m.content)]),
+        [
+          ["user", question],
+          ["assistant", "Visible text"],
+        ],
+      );
+      assert.doesNotMatch(JSON.stringify(history), /private reasoning|lookup result/u);
+    }
+    view.key(esc);
+    await panel;
+  }
+  assert.equal(session.messages.length, 0);
+});
 
-  const { session, faux, calls, view } = await harness(t, {
-    interceptStream: (model, _context, _opts, next) => {
-      streamCount++;
-      if (streamCount !== 1) return next();
+test("cancelling the inspector keeps the main stream running and discards the stale working prompt", async (t) => {
+  let finishMain = () => {};
+  const mainText = "Refactoring the parser";
+  const pending = [mainText, "Partial answer"];
+  const { session, view, faux, calls, lastRequest, waitFor, follow } = await harness(t, {
+    intercept(model, options) {
+      const text = pending.shift();
+      if (!text) return;
       const stream = createAssistantMessageEventStream();
-      const partial: AssistantMessage = {
-        role: "assistant",
-        content: [{ type: "text", text: "Refactoring the parser module now..." }],
-        api: model.api,
-        provider: model.provider,
-        model: model.id,
-        usage: {
-          input: 10,
-          output: 6,
-          cacheRead: 0,
-          cacheWrite: 0,
-          totalTokens: 16,
-          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+      const partial = { ...reply(text), provider: model.provider, model: model.id, api: model.api };
+      stream.push({ type: "start", partial: { ...partial, content: [] } });
+      stream.push({ type: "text_start", contentIndex: 0, partial });
+      stream.push({ type: "text_delta", contentIndex: 0, delta: text, partial });
+      if (text === mainText) {
+        finishMain = () => {
+          stream.push({ type: "text_end", contentIndex: 0, content: text, partial });
+          stream.push({ type: "done", reason: "stop", message: partial });
+        };
+      }
+      options?.signal?.addEventListener(
+        "abort",
+        () => {
+          stream.push({
+            type: "error",
+            reason: "aborted",
+            error: { ...partial, stopReason: "aborted" },
+          });
         },
-        stopReason: "stop",
-        timestamp: Date.now(),
-      };
-      queueMicrotask(async () => {
-        stream.push({ type: "start", partial: { ...partial, content: [] } });
-        stream.push({ type: "text_start", contentIndex: 0, partial });
-        stream.push({
-          type: "text_delta",
-          contentIndex: 0,
-          delta: "Refactoring the parser module now...",
-          partial,
-        });
-        await finishMain.ready;
-        stream.push({
-          type: "text_end",
-          contentIndex: 0,
-          content: contentText(partial.content),
-          partial,
-        });
-        stream.push({ type: "done", reason: "stop", message: partial });
-      });
+        { once: true },
+      );
       return stream;
     },
   });
-
-  const unsubscribe = session.subscribe((event) => {
-    if (event.type === "message_update") mainChunked.release();
+  const streaming = new Promise<void>((resolve) => {
+    const unsubscribe = session.subscribe((event) => {
+      if (event.type === "message_update" && event.assistantMessageEvent.type === "text_delta") {
+        unsubscribe();
+        resolve();
+      }
+    });
   });
-  t.after(unsubscribe);
-
-  faux.setResponses([reply("Working on the parser refactor.")]);
-  const mainTurn = session.prompt("Refactor parser");
-  await mainChunked.ready;
-  assert.equal(session.isIdle, false);
-
-  const sideTurn = session.prompt("/btw What are you doing right now?");
-  await t.waitFor(() => assert.match(view.render(), /Working on the parser refactor\./u));
-
-  const sideCall = calls[1];
-  assert.ok(sideCall);
-  const lastUser = sideCall.context.messages.at(-1);
-  assert.ok(lastUser && lastUser.role === "user");
+  const main = session.prompt("Refactor");
+  await streaming;
+  const side = session.prompt("/btw Status?");
+  await waitFor(/Responding…[\s\S]*Partial answer/u);
+  const prompt = lastRequest().at(-1);
+  assert.ok(prompt?.role === "user");
   assert.match(
-    contentText(lastUser.content),
-    /<in_flight_response>\nRefactoring the parser module now\.\.\.\n<\/in_flight_response>/u,
+    contentText(prompt.content),
+    /<in_flight_response>\nRefactoring the parser\n<\/in_flight_response>/u,
   );
-
-  // Dismissing /btw with Escape closes only the panel; the main turn finishes intact.
-  view.key("\u001b");
-  await sideTurn;
+  view.key(esc);
+  await waitFor(/cancelled[\s\S]*Partial answer/u);
+  assert.equal(calls[1]?.options?.signal?.aborted, true);
   assert.equal(session.isIdle, false);
-  finishMain.release();
-  await mainTurn;
-  assert.equal(session.getLastAssistantText(), "Refactoring the parser module now...");
+  view.key(esc);
+  await side;
+  finishMain();
+  await main;
+  assert.equal(session.getLastAssistantText(), mainText);
+
+  faux.setResponses([reply("Current answer")]);
+  const history = session.prompt("/btw");
+  await waitFor(/1 topic/u);
+  view.key("\r");
+  follow("Now?");
+  await waitFor(/Current answer/u);
+  const replay = lastRequest().slice(-3, -1);
+  assert.deepEqual(
+    replay.map((m) => contentText(m.content)),
+    ["Status?", "Partial answer"],
+  );
+  view.key(esc);
+  view.key(esc);
+  await history;
 });
 
-test("/btw supports follow-up full replay, post-cancel and model-switch fallback, history navigation, and session reset", async (t) => {
-  const cancelGate = gate();
-  const releaseCancelStream = gate();
-  t.after(() => releaseCancelStream.release());
-  let pauseNextBtw = false;
-
+test("the inspector and input share remapped keys, focus and history until session reset", async (t) => {
   const bindings = new KeybindingsManager(TUI_KEYBINDINGS, {
-    "tui.select.up": "k",
     "tui.select.down": "j",
     "tui.select.confirm": "v",
     "tui.select.cancel": "q",
   });
-
-  const { cwd, session, runtime, faux, calls, view, uiContext } = await harness(t, {
+  const { session, runtime, view, faux, waitFor, uiContext, lastRequest } = await harness(t, {
     bindings,
-    interceptStream: (model, _context, opts, next) => {
-      if (!pauseNextBtw) return next();
-      pauseNextBtw = false;
-      const stream = createAssistantMessageEventStream();
-      const partial: AssistantMessage = {
-        role: "assistant",
-        content: [{ type: "text", text: "Partial before cancel" }],
-        api: model.api,
-        provider: model.provider,
-        model: model.id,
-        usage: {
-          input: 5,
-          output: 3,
-          cacheRead: 0,
-          cacheWrite: 0,
-          totalTokens: 8,
-          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-        },
-        stopReason: "aborted",
-        timestamp: Date.now(),
-      };
-      queueMicrotask(async () => {
-        stream.push({ type: "start", partial: { ...partial, content: [] } });
-        stream.push({ type: "text_start", contentIndex: 0, partial });
-        stream.push({
-          type: "text_delta",
-          contentIndex: 0,
-          delta: "Partial before cancel",
-          partial,
-        });
-        cancelGate.release();
-        await Promise.race([
-          releaseCancelStream.ready,
-          new Promise<void>((r) =>
-            opts?.signal?.addEventListener("abort", () => r(), { once: true }),
-          ),
-        ]);
-        stream.push({ type: "error", reason: "aborted", error: partial });
-      });
-      return stream;
-    },
   });
-
-  await writeFile(join(cwd, "config.json"), '{"port":8080}');
-
-  // Turn 1 uses `read` and completes cleanly.
-  faux.setResponses([
-    reply([call("read", { path: "config.json" })], { stopReason: "toolUse" }),
-    reply("Port is 8080."),
-  ]);
-  const firstOpen = session.prompt("/btw What port is configured?");
-  await t.waitFor(() => assert.match(view.render(), /Port is 8080\./u));
-
-  // Follow-up 1 (`f` opens Input with IME CURSOR_MARKER; typing "q" types into Input rather than closing!).
-  faux.setResponses([reply("Yes, 8080 from config.json.")]);
-  view.key("f");
-  const rawComposer = view.panel()?.render(80).join("\n") ?? "";
-  assert.ok(rawComposer.includes(CURSOR_MARKER));
-  // Escape closes composer without closing detail view.
-  view.key("\u001b");
-  assert.match(view.render(), /f\/v follow up/u);
-
-  // Re-open composer with confirm key `v`, include letter `q` in the question, and submit with Enter.
-  view.key("v");
-  for (const ch of "Is quite 8080?") view.key(ch);
-  view.key("\r");
-  await t.waitFor(() => assert.match(view.render(), /Yes, 8080 from config\.json\./u));
-
-  // Verify Follow-up 1 replayed Turn 1's full tool transcript (including toolResult for config.json).
-  const followUp1Call = calls.at(-1);
-  assert.ok(followUp1Call);
-  assert.ok(
-    followUp1Call.context.messages.some(
-      (msg) => msg.role === "toolResult" && contentText(msg.content).includes("8080"),
-    ),
-  );
-
-  // Follow-up 2 streams partial text and gets cancelled with `q` (remapped cancel); partial text stays visible!
-  pauseNextBtw = true;
-  view.key("f");
-  for (const ch of "Stream and cancel") view.key(ch);
-  view.key("\r");
-  await cancelGate.ready;
-  await t.waitFor(() =>
-    assert.match(view.render(), /BTW ─+ Responding…[\s\S]*Partial before cancel/u),
-  );
-  view.key("q");
-  releaseCancelStream.release();
-  await t.waitFor(() => assert.match(view.render(), /BTW ─+ cancelled/u));
-  assert.match(view.render(), /Partial before cancel/u);
-
-  // Follow-up 3 after cancellation must fall back to visible Q/A text pairs (no toolResult replay).
-  faux.setResponses([reply("Recovered after cancel.")]);
-  view.key("f");
-  for (const ch of "Continue after cancel") view.key(ch);
-  view.key("\r");
-  await t.waitFor(() => assert.match(view.render(), /Recovered after cancel\./u));
-  const followUp3Call = calls.at(-1);
-  assert.ok(followUp3Call);
-  assert.equal(
-    followUp3Call.context.messages.some((msg) => msg.role === "toolResult"),
-    false,
-  );
-  assert.ok(
-    followUp3Call.context.messages.some(
-      (msg) => msg.role === "assistant" && contentText(msg.content) === "Partial before cancel",
-    ),
-  );
-
-  // Switching to another model also falls back cleanly to visible Q/A pairs.
-  const altModel = faux.getModel("alt");
-  assert.ok(altModel);
-  await session.setModel(altModel);
-  faux.setResponses([
-    reply([call("read", { path: "config.json" })], { stopReason: "toolUse" }),
-    reply("Read on alt."),
-  ]);
-  view.key("f");
-  for (const ch of "Read again on alt") view.key(ch);
-  view.key("\r");
-  await t.waitFor(() => assert.match(view.render(), /Read on alt\./u));
-  await session.setModel(faux.getModel("test") ?? faux.getModel());
-  faux.setResponses([reply("Back on test model.")]);
-  view.key("f");
-  for (const ch of "Back to test") view.key(ch);
-  view.key("\r");
-  await t.waitFor(() => assert.match(view.render(), /Back on test model\./u));
-  const switchedCall = calls.at(-1);
-  assert.ok(switchedCall);
-  assert.equal(switchedCall.modelId, "test");
-  assert.equal(
-    switchedCall.context.messages.some((msg) => msg.role === "toolResult"),
-    false,
-  );
-
-  // Close direct /btw <question> panel with single `q`.
-  view.key("q");
-  await firstOpen;
-  assert.equal(view.counts().closed, 1);
-
-  // Ask a second topic, close it, then open bare `/btw` history list (newest-first).
-  faux.setResponses([reply("Second topic answer.")]);
-  const secondOpen = session.prompt("/btw Second topic question");
-  await t.waitFor(() => assert.match(view.render(), /Second topic answer\./u));
-  view.key("q");
-  await secondOpen;
-
-  const historyOpen = session.prompt("/btw");
-  await t.waitFor(() => assert.match(view.render(), /BTW ─+ 2 topics/u));
-  assert.match(view.render(), /› Second topic question[\s\S]*What port is configured\?/u);
+  faux.setResponses([reply("First answer"), reply("Second answer"), reply("More detail")]);
+  for (const title of ["First", "Second"]) {
+    const panel = session.prompt(`/btw ${title} topic`);
+    await waitFor(new RegExp(`${title} answer`, "u"));
+    view.key("q");
+    await panel;
+  }
+  const history = session.prompt("/btw");
+  await waitFor(/2 topics/u);
+  assert.match(view.render(), /› Second topic[\s\S]*First topic/u);
   view.key("j");
-  assert.match(view.render(), /› What port is configured\? +6 turns/u);
   view.key("v");
-  assert.match(view.render(), /q back · f\/v follow up/u);
+  assert.match(view.render(), /First answer[\s\S]*q back · f\/v follow up/u);
+  view.key("v");
+  assert.ok(view.panel()?.render(80).join("\n").includes(CURSOR_MARKER));
   view.key("q");
-  assert.match(view.render(), /BTW ─+ 2 topics/u);
+  assert.match(view.render(), /q back · f\/v follow up/u);
+  view.key("f");
+  for (const ch of "Explain") view.key(ch);
+  view.key("\r");
+  await waitFor(/More detail/u);
+  assert.match(JSON.stringify(lastRequest().at(-1)), /Explain/u);
+  view.key("q");
+  assert.match(view.render(), /› First topic +2 turns/u);
 
-  // Starting a new session resets in-memory BTW history and dismisses the open inspector.
   await runtime.newSession();
   await runtime.session.bindExtensions({ mode: "tui", uiContext });
-  await historyOpen;
+  await history;
   await runtime.session.prompt("/btw");
   assert.equal(view.panel(), undefined);
 });

@@ -2,12 +2,11 @@ import type { Message, Model } from "@earendil-works/pi-ai";
 
 export const MAX_BTW_TOPICS = 32;
 
-export type BtwStatus = "running" | "complete" | "cancelled" | "error";
+export type BtwStatus = "running" | "complete" | "truncated" | "cancelled" | "error";
 export type BtwPhase = "thinking" | "reading" | "responding";
 
 export interface BtwTurn {
   question: string;
-  promptText: string;
   answer: string;
   status: BtwStatus;
   phase?: BtwPhase;
@@ -17,15 +16,9 @@ export interface BtwTurn {
 }
 
 export interface BtwTopic {
-  id: number;
   turns: BtwTurn[];
-  /**
-   * Full side-turn messages (including read-only tool calls and results) across cleanly
-   * completed turns on the same model. Cleared after cancel/error/truncation or model change
-   * so follow-ups fall back to visible question/answer pairs.
-   */
+  /** Only a cleanly finished exchange has a reusable tool transcript. */
   replay?: Message[];
-  replayModelKey?: string;
 }
 
 export function latestTurn(topic: BtwTopic): BtwTurn {
@@ -34,19 +27,23 @@ export function latestTurn(topic: BtwTopic): BtwTurn {
   return turn;
 }
 
-export function modelKeyOf(model: Pick<Model<string>, "provider" | "id" | "api">): string {
-  return `${model.provider}/${model.id}/${model.api}`;
-}
+export function topicHistory(topic: BtwTopic, model: Model<string>): Message[] {
+  const last = topic.replay?.at(-1);
+  // The last assistant message identifies the physical model that completed the exchange.
+  if (
+    topic.replay &&
+    last?.role === "assistant" &&
+    last.provider === model.provider &&
+    last.model === model.id &&
+    last.api === model.api
+  )
+    return topic.replay;
 
-export function fallbackHistoryMessages(
-  turns: readonly BtwTurn[],
-  model: Pick<Model<string>, "provider" | "id" | "api">,
-): Message[] {
   const messages: Message[] = [];
-  for (const turn of turns) {
+  for (const turn of topic.turns) {
     messages.push({
       role: "user",
-      content: [{ type: "text", text: turn.promptText }],
+      content: [{ type: "text", text: turn.question }],
       timestamp: turn.startedAt,
     });
     const text = turn.answer.trim();
@@ -74,7 +71,6 @@ export function fallbackHistoryMessages(
 
 export class BtwStore {
   readonly topics: BtwTopic[] = [];
-  private nextId = 1;
   private activeAbort: AbortController | undefined;
   private readonly listeners = new Set<(event: "update" | "reset") => void>();
 
@@ -87,39 +83,25 @@ export class BtwStore {
     for (const listener of this.listeners) listener(event);
   }
 
-  createTopic(question: string, promptText: string, now = Date.now()): BtwTopic {
+  beginTurn(question: string, existing?: BtwTopic) {
+    this.cancelActive();
+    const topic: BtwTopic = existing ?? { turns: [] };
+    if (!existing) {
+      this.topics.unshift(topic);
+      if (this.topics.length > MAX_BTW_TOPICS) this.topics.length = MAX_BTW_TOPICS;
+    }
     const turn: BtwTurn = {
       question,
-      promptText,
       answer: "",
       status: "running",
       phase: "thinking",
-      startedAt: now,
+      startedAt: Date.now(),
     };
-    const topic: BtwTopic = { id: this.nextId++, turns: [turn] };
-    this.topics.unshift(topic);
-    if (this.topics.length > MAX_BTW_TOPICS) this.topics.length = MAX_BTW_TOPICS;
-    return topic;
-  }
-
-  appendFollowUp(topic: BtwTopic, question: string, promptText: string, now = Date.now()): BtwTurn {
-    const turn: BtwTurn = {
-      question,
-      promptText,
-      answer: "",
-      status: "running",
-      phase: "thinking",
-      startedAt: now,
-    };
+    delete topic.replay;
     topic.turns.push(turn);
-    return turn;
-  }
-
-  beginRequest(): AbortController {
-    this.activeAbort?.abort();
     const controller = new AbortController();
     this.activeAbort = controller;
-    return controller;
+    return { topic, turn, controller };
   }
 
   finishRequest(controller: AbortController): void {

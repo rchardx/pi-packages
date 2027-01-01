@@ -43,8 +43,7 @@ function statusLabel(turn: BtwTurn): string {
     if (turn.phase === "responding") return "Responding…";
     return "Thinking…";
   }
-  if (turn.status === "cancelled") return "cancelled";
-  if (turn.status === "error") return "error";
+  if (turn.status !== "complete") return turn.status;
   return formatDuration(Math.max(0, (turn.finishedAt ?? Date.now()) - turn.startedAt));
 }
 
@@ -75,11 +74,6 @@ export async function inspectBtw(
   runner: BtwRunner,
   initialQuestion?: string,
 ): Promise<void> {
-  let activeTopic: BtwTopic | undefined;
-  if (initialQuestion) {
-    activeTopic = runner.start(ctx, initialQuestion).topic;
-  }
-
   await showPanel(ctx, (tui, theme, keys, close) => {
     const cancel = keys.getKeys("tui.select.cancel")[0];
     const confirm = keys.getKeys("tui.select.confirm")[0];
@@ -89,9 +83,9 @@ export async function inspectBtw(
     const picker = panelList(keys, 2, "wrap");
     const scroll = panelScroll(tui, keys, "end");
 
-    let detail = initialQuestion !== undefined;
-    let fromList = !detail;
-    let selected: BtwTopic | undefined = activeTopic ?? store.topics[0];
+    const fromList = initialQuestion === undefined;
+    let detail = !fromList;
+    let selected = initialQuestion ? runner(ctx, initialQuestion) : store.topics[0];
     let composing = false;
     let panelFocused = false;
     let turnCache: TurnRenderCache[] = [];
@@ -126,7 +120,7 @@ export async function inspectBtw(
         tui.requestRender();
         return;
       }
-      runner.start(ctx, next, selected);
+      runner(ctx, next, selected);
       scroll.scrollToEnd();
       tui.requestRender();
     };
@@ -206,7 +200,10 @@ export async function inspectBtw(
 
       let hints: string[];
       if (composing) {
-        hints = ["enter ask", `${cancel ?? "escape"} cancel`];
+        hints = [
+          `${keys.getKeys("tui.input.submit")[0] ?? "enter"} ask`,
+          `${cancel ?? "escape"} cancel`,
+        ];
       } else if (running) {
         hints = [`${cancel ?? "escape"} cancel`];
         if (position && arrows) hints.push(`${arrows} scroll`);
@@ -228,7 +225,7 @@ export async function inspectBtw(
     function listSelection() {
       const rows = store.topics;
       if (!rows.length) return { rows, index: 0 };
-      const index = selected ? rows.findIndex((item) => item.id === selected?.id) : 0;
+      const index = selected ? rows.indexOf(selected) : 0;
       const safeIndex = Math.max(index, 0);
       selected = rows[safeIndex];
       return { rows, index: safeIndex };
@@ -325,7 +322,6 @@ export async function inspectBtw(
         if (keys.matches(data, "tui.select.confirm")) {
           selected = rows[index];
           detail = true;
-          fromList = true;
           clearCache();
           scroll.reset();
           tui.requestRender();

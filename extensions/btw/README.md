@@ -18,7 +18,8 @@ notifies that it is interactive-only.
   follow-up, press `Escape` to return to the list, and press `Escape` again to
   close. When no topics exist yet, `/btw` prints usage instructions.
 - On a settled topic detail view, press `f` or `Enter` to open the single-line
-  follow-up input (`Enter` submits, `Escape` cancels editing).
+  follow-up input (`Enter` submits, `Escape` cancels editing). The inspector and
+  input follow Pi's configured keybindings.
 
 Topic history lives strictly in memory for the active session and clears on
 `/new`, `/resume`, `/fork`, `/reload`, and session shutdown.
@@ -31,20 +32,28 @@ configuration, session ID, and provider retry/timeout settings) via SSE with
 continuation disabled so provider thread state in the main conversation stays
 untouched. When the main agent is mid-response, `/btw` attaches the current
 streamed assistant text as `<in_flight_response>` inside the trailing `<btw>`
-prompt without mutating the cached prefix. On an empty session with no prior
-turns, `/btw` builds the initial system message from the active prompt and
-visible tool declarations.
+prompt without mutating the cached prefix. Before the first main turn, it builds
+the system message from the current prompt and visible tools, retaining any
+earlier shell output.
 
-Side turns may run as many rounds of local read-only lookups (`read`, `grep`,
-`find`, `ls`, intersected with the tools already declared in the session
-transcript) as needed until the model answers, cancels, errors, hits a `length`
-stop, or exhausts the model context window. Any other tool call receives an
-immediate read-only refusal result without modifying the workspace or session.
+Local lookups are limited to Pi's built-in `read`, `grep`, `find`, and `ls`.
+Each must be declared in the request and still active and visible when called.
+Disabled tools and same-named extension overrides are unavailable. Lookups run
+directly in the local working directory. Pi's command API does not run other
+extensions' `tool_call` or `tool_result` hooks for these lookups.
 
-Cleanly completed turns preserve their full side-turn tool transcript for
-follow-ups on the same model; after a cancelled, failed, or truncated turn—or
-after a model switch—follow-ups fall back to replaying visible question and
-answer text pairs. The inspector body shows only questions and rendered Markdown
-answers while the header status tracks `Thinking…`, `Reading…`, `Responding…`,
-and completion status. Each settled LLM round records token and cost usage
-through `pi.appendUsage({ kind: "btw" })`.
+There is no fixed round limit. Lookups stop on an answer, cancellation, error,
+truncation, or context exhaustion. The window check uses the responding model
+and counts fresh tool results on top of the reported usage.
+
+Cleanly completed exchanges preserve their tool transcript for follow-ups on
+the same physical model. After cancellation, failure, truncation, or a model
+change, follow-ups use the visible questions and answers. Virtual selections
+also use text history because each request can route to a different model.
+The current image-blocking setting applies to the entire request, including
+replayed tool results.
+
+The inspector shows questions and Markdown answers. The header tracks
+`Thinking…`, `Reading…`, `Responding…`, and completion status. Each LLM round
+with reported usage contributes to session totals through
+`pi.appendUsage({ kind: "btw" })`.

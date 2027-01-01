@@ -1,4 +1,4 @@
-import { contentText } from "@earendil-works/pi-ai";
+import { type AssistantMessage, contentText } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { inspectBtw } from "./src/panel.ts";
 import { BtwStore } from "./src/store.ts";
@@ -6,48 +6,40 @@ import { createBtwRunner } from "./src/turn.ts";
 
 export default function btwExtension(pi: ExtensionAPI) {
   const store = new BtwStore();
-  let inFlightText = "";
+  let inFlight: AssistantMessage | undefined;
   let sessionClosed = false;
 
   const runner = createBtwRunner(
     pi,
     store,
-    () => inFlightText,
+    () => inFlight && contentText(inFlight.content),
     () => sessionClosed,
   );
 
   pi.on("session_start", () => {
     sessionClosed = false;
-    inFlightText = "";
+    inFlight = undefined;
     store.reset();
   });
 
   pi.on("session_shutdown", () => {
     sessionClosed = true;
-    inFlightText = "";
+    inFlight = undefined;
     store.reset();
   });
 
-  pi.on("message_start", (event) => {
-    if (event.message.role === "assistant") {
-      inFlightText = contentText(event.message.content);
-    }
-  });
-
-  pi.on("message_update", (event) => {
-    if (event.message.role === "assistant") {
-      inFlightText = contentText(event.message.content);
-    }
+  pi.on("message_update", (event, ctx) => {
+    if (ctx.mode === "tui" && event.message.role === "assistant") inFlight = event.message;
   });
 
   pi.on("message_end", (event) => {
     if (event.message.role === "assistant") {
-      inFlightText = "";
+      inFlight = undefined;
     }
   });
 
   pi.on("agent_settled", () => {
-    inFlightText = "";
+    inFlight = undefined;
   });
 
   pi.registerCommand("btw", {

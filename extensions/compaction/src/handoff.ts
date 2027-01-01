@@ -1,5 +1,5 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import { contentText, normalizeContext } from "@earendil-works/pi-ai";
+import { contentText } from "@earendil-works/pi-ai";
 import {
   type CompactionEntry,
   type CompactionResult,
@@ -11,14 +11,8 @@ import {
   type SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 import { record } from "../../../shared/agents/payload.ts";
-import {
-  replayHandoff,
-  requestMessages,
-  requestStreamOptions,
-} from "../../../shared/agents/request.ts";
+import { projectSessionPrefix, streamRequest } from "../../../shared/agents/request.ts";
 import { renderHandoffPrompt } from "./prompts.ts";
-
-export { replayHandoff as replay };
 
 /** Pi carries its own file lists. Extend the same sets for hook-authored checkpoints,
  * including when the next summary falls back to Pi. */
@@ -37,7 +31,7 @@ export async function handoff(
   prompt: NormalizedBuildSystemPromptOptions,
   settings: SettingsManager,
 ): Promise<CompactionResult | undefined> {
-  const { model, sessionManager } = ctx;
+  const { model } = ctx;
   const { signal, preparation } = event;
   // Only Pi can route a virtual selection before sizing the summary request.
   if (!model || model.api === "pi-virtual" || prompt.forceSystemPrompt !== undefined) return;
@@ -48,19 +42,9 @@ export async function handoff(
   };
   if (preparation.tokensBefore + estimateTokens(instruction) + 2048 > model.contextWindow) return;
 
-  const transcript = replayHandoff(sessionManager.buildSessionProjection().messages, previous);
-  const messages = requestMessages(
-    [...transcript, instruction],
-    prompt.hiddenTools,
-    settings.getBlockImages(),
-  );
-  const response = await ctx.modelRegistry
-    .streamSimple(
-      model,
-      normalizeContext({ messages }),
-      requestStreamOptions(ctx, settings, signal),
-    )
-    .result();
+  const messages = projectSessionPrefix(ctx, prompt.hiddenTools, previous);
+  messages.push(instruction);
+  const response = await streamRequest(ctx, model, messages, settings, signal).result();
   signal.throwIfAborted();
   if (response.stopReason !== "stop" || response.content.some((block) => block.type === "toolCall"))
     return;

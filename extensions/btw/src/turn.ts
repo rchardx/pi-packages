@@ -3,36 +3,30 @@ import {
   contentText,
   createInitialSystemMessage,
   getCurrentTools,
-  type ImageContent,
   isContextOverflow,
   type Message,
-  normalizeContext,
-  type TextContent,
-  type Tool,
   type ToolCall,
   type ToolResultMessage,
   validateToolArguments,
 } from "@earendil-works/pi-ai";
 import {
+  calculateContextTokens,
   createReadOnlyTools,
   type ExtensionAPI,
   type ExtensionCommandContext,
   estimateTokens,
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
-import { projectSessionPrefix, requestStreamOptions } from "../../../shared/agents/request.ts";
+import { projectSessionPrefix, streamRequest } from "../../../shared/agents/request.ts";
 import {
   type BtwPhase,
+  type BtwStatus,
   type BtwStore,
   type BtwTopic,
-  type BtwTurn,
-  fallbackHistoryMessages,
-  modelKeyOf,
+  topicHistory,
 } from "./store.ts";
 
-const ALLOWED_READ_TOOLS = new Set(["read", "grep", "find", "ls"]);
-
-export function renderBtwPrompt(
+function renderBtwPrompt(
   question: string,
   options: {
     working: boolean;
@@ -59,337 +53,188 @@ export function renderBtwPrompt(
   return lines.join("\n");
 }
 
-function sanitizeToolContent(
-  content: readonly (TextContent | ImageContent)[],
-  blockImages: boolean,
-  supportsImages: boolean,
-): (TextContent | ImageContent)[] {
-  if (!blockImages && supportsImages) return [...content];
-  const replacement = blockImages
-    ? "Image reading is disabled."
-    : "Current model does not support image input.";
-  const filtered: TextContent[] = [];
-  for (const block of content) {
-    const text = block.type === "image" ? replacement : block.text;
-    if (text === replacement && filtered.at(-1)?.text === replacement) continue;
-    filtered.push({ type: "text", text });
-  }
-  return filtered;
+function loadout(pi: ExtensionAPI, ctx: ExtensionCommandContext) {
+  const hidden = ctx.getSystemPromptOptions().hiddenTools ?? [];
+  const active = new Set(pi.getActiveTools());
+  const visible = pi.getAllTools().filter(({ name }) => active.has(name) && !hidden.includes(name));
+  const builtins = new Set(
+    visible.filter((tool) => tool.sourceInfo.source === "builtin").map((tool) => tool.name),
+  );
+  return { hidden, visible, builtins };
 }
 
-function estimateTranscriptTokens(messages: readonly Message[]): number {
-  let total = 0;
-  for (const message of messages) total += estimateTokens(message);
-  return total;
-}
-
-function buildPrefix(
-  pi: ExtensionAPI,
-  ctx: ExtensionCommandContext,
-  settings: SettingsManager,
-): Message[] {
-  const promptOptions = ctx.getSystemPromptOptions();
-  const hidden = promptOptions.hiddenTools ?? [];
-  const prefix = projectSessionPrefix(ctx, hidden, settings);
-  if (prefix.length > 0) return prefix;
-
-  const hiddenSet = new Set(hidden);
-  const activeSet = new Set(pi.getActiveTools());
-  const tools: Tool[] = pi
-    .getAllTools()
-    .filter((tool) => activeSet.has(tool.name) && !hiddenSet.has(tool.name))
-    .map((tool) => ({
-      name: tool.name,
-      description: tool.description,
-      parameters: tool.parameters,
+function prepareLookups(pi: ExtensionAPI, ctx: ExtensionCommandContext, settings: SettingsManager) {
+  const { hidden, visible, builtins } = loadout(pi, ctx);
+  const prefix = projectSessionPrefix(ctx, hidden);
+  // Shell and extension messages can precede Pi's first system message.
+  if (!prefix.some((message) => message.role === "system")) {
+    const tools = visible.map(({ name, description, parameters }) => ({
+      name,
+      description,
+      parameters,
     }));
-  const initial = createInitialSystemMessage(ctx.getSystemPrompt(), tools);
-  return initial ? [initial] : [];
+    const initial = createInitialSystemMessage(ctx.getSystemPrompt(), tools);
+    if (initial) prefix.push(initial);
+  }
+
+  // Transcript declarations preserve the prefix. Only current built-ins can run locally.
+  const declared = new Set(getCurrentTools(prefix).map((tool) => tool.name));
+  const lookups = createReadOnlyTools(ctx.cwd, {
+    read: { autoResizeImages: settings.getImageAutoResize() },
+  }).filter((tool) => declared.has(tool.name) && builtins.has(tool.name));
+
+  async function lookup(call: ToolCall, signal: AbortSignal): Promise<ToolResultMessage> {
+    const result = {
+      role: "toolResult" as const,
+      toolCallId: call.id,
+      toolName: call.name,
+    };
+    try {
+      const tool = lookups.find((candidate) => candidate.name === call.name);
+      // The main turn may revoke access while the side request is streaming.
+      if (!tool || !loadout(pi, ctx).builtins.has(call.name)) {
+        throw new Error(
+          `Tool "${call.name}" is unavailable in /btw. Only read-only lookups are allowed.`,
+        );
+      }
+      const args = validateToolArguments(tool, call);
+      const { content } = await tool.execute(call.id, args, signal);
+      return { ...result, content, isError: false, timestamp: Date.now() };
+    } catch (error) {
+      const text = error instanceof Error ? error.message : String(error);
+      return { ...result, content: [{ type: "text", text }], isError: true, timestamp: Date.now() };
+    }
+  }
+
+  return { prefix, names: lookups.map((tool) => tool.name), lookup };
 }
 
-export interface BtwRunner {
-  start(
-    ctx: ExtensionCommandContext,
-    question: string,
-    existingTopic?: BtwTopic,
-  ): { topic: BtwTopic; done: Promise<void> };
-}
+export type BtwRunner = (
+  ctx: ExtensionCommandContext,
+  question: string,
+  existing?: BtwTopic,
+) => BtwTopic;
 
 export function createBtwRunner(
   pi: ExtensionAPI,
   store: BtwStore,
-  getInFlightText: () => string,
+  getInFlightText: () => string | undefined,
   isSessionClosed: () => boolean,
 ): BtwRunner {
-  function recordUsage(
-    response: AssistantMessage,
-    fallbackProvider: string,
-    fallbackModel: string,
-  ) {
-    if (isSessionClosed()) return;
-    const { usage } = response;
-    if (
-      usage.totalTokens <= 0 &&
-      usage.input <= 0 &&
-      usage.output <= 0 &&
-      usage.cacheRead <= 0 &&
-      usage.cacheWrite <= 0 &&
-      usage.cost.total <= 0
-    ) {
-      return;
-    }
-    try {
-      pi.appendUsage({
-        kind: "btw",
-        provider: response.provider || fallbackProvider,
-        model: response.model || fallbackModel,
-        usage,
-      });
-    } catch {
-      // Session closed while an ephemeral turn was finishing.
-    }
+  function recordUsage({ provider, model, usage }: AssistantMessage) {
+    if (isSessionClosed() || !(calculateContextTokens(usage) || usage.cost.total)) return;
+    pi.appendUsage({ kind: "btw", provider, model, usage });
   }
 
-  return {
-    start(ctx, question, existingTopic) {
-      const model = ctx.model;
-      if (!model) throw new Error("Select a model before running /btw.");
+  return (ctx, question, existing) => {
+    const model = ctx.model;
+    if (!model) throw new Error("Select a model before running /btw.");
 
-      const settings = SettingsManager.inMemory(pi.getSettings());
-      const prefix = buildPrefix(pi, ctx, settings);
-      const declaredMap = new Map<string, Tool>();
-      for (const tool of getCurrentTools(prefix)) {
-        if (ALLOWED_READ_TOOLS.has(tool.name)) declaredMap.set(tool.name, tool);
-      }
-      const allowedTools = new Map(
-        createReadOnlyTools(ctx.cwd)
-          .filter((tool) => declaredMap.has(tool.name))
-          .map((tool) => [tool.name, tool]),
-      );
-      const allowedNames = [...allowedTools.keys()];
+    const settings = SettingsManager.inMemory(pi.getSettings());
+    const { prefix, names, lookup } = prepareLookups(pi, ctx, settings);
+    const working = !ctx.isIdle();
+    const text = renderBtwPrompt(question, {
+      working,
+      inFlightText: working ? getInFlightText() : undefined,
+      allowedTools: names,
+    });
+    const history = existing ? topicHistory(existing, model) : [];
+    const { topic, turn, controller } = store.beginTurn(question, existing);
+    const { signal } = controller;
+    const messages: Message[] = [
+      ...prefix,
+      ...history,
+      { role: "user", content: [{ type: "text", text }], timestamp: turn.startedAt },
+    ];
 
-      const working = !ctx.isIdle();
-      const promptText = renderBtwPrompt(question, {
-        working,
-        inFlightText: working ? getInFlightText() : undefined,
-        allowedTools: allowedNames,
-      });
+    function setPhase(phase: BtwPhase) {
+      if (turn.phase === phase) return;
+      turn.phase = phase;
+      store.notify();
+    }
 
-      const priorTurns = existingTopic ? [...existingTopic.turns] : [];
-      const topic = existingTopic ?? store.createTopic(question, promptText);
-      const turn: BtwTurn = existingTopic
-        ? store.appendFollowUp(topic, question, promptText)
-        : (topic.turns[0] as BtwTurn);
-
-      const currentModelKey = modelKeyOf(model);
-      const history: Message[] =
-        existingTopic?.replay && existingTopic.replayModelKey === currentModelKey
-          ? [...existingTopic.replay]
-          : fallbackHistoryMessages(priorTurns, model);
-
-      const promptMessage: Message = {
-        role: "user",
-        content: [{ type: "text", text: promptText }],
-        timestamp: turn.startedAt,
-      };
-      const turnMessages: Message[] = [promptMessage];
-      const messages: Message[] = [...prefix, ...history, promptMessage];
-
-      const controller = store.beginRequest();
-      const { signal } = controller;
-      const blockImages = settings.getBlockImages();
-      const supportsImages = model.input.includes("image");
-
-      function setPhase(phase: BtwPhase | undefined) {
-        if (turn.phase === phase) return;
-        if (phase === undefined) delete turn.phase;
-        else turn.phase = phase;
-        store.notify();
-      }
-
-      function settle(
-        status: "complete" | "cancelled" | "error",
-        error?: string,
-        keepReplay = false,
-      ) {
-        turn.status = status;
-        delete turn.phase;
-        if (error !== undefined) turn.error = error;
-        turn.finishedAt = Date.now();
-        if (keepReplay) {
-          topic.replay = [...history, ...turnMessages];
-          topic.replayModelKey = currentModelKey;
-        } else {
-          delete topic.replay;
-          delete topic.replayModelKey;
+    const run = async (): Promise<Exclude<BtwStatus, "running" | "error">> => {
+      while (true) {
+        signal.throwIfAborted();
+        setPhase("thinking");
+        const stream = streamRequest(ctx, model, messages, settings, signal);
+        const prior = turn.answer ? `${turn.answer}\n\n` : "";
+        for await (const event of stream) {
+          if (signal.aborted) break;
+          if (event.type === "thinking_start" || event.type === "thinking_delta") {
+            setPhase("thinking");
+          } else if (event.type === "text_start") {
+            setPhase("responding");
+          } else if (event.type === "text_delta") {
+            turn.phase = "responding";
+            turn.answer = prior + contentText(event.partial.content);
+            store.notify();
+          } else if (event.type === "toolcall_start") {
+            setPhase("reading");
+          }
         }
+        const response = await stream.result();
+        recordUsage(response);
+        if (signal.aborted || response.stopReason === "aborted") return "cancelled";
+
+        const finalText = contentText(response.content).trim();
+        if (finalText) turn.answer = prior + finalText;
+        const contextWindow =
+          model.api === "pi-virtual"
+            ? ctx.modelRegistry.find(response.provider, response.model)?.contextWindow
+            : model.contextWindow;
+        if (isContextOverflow(response, contextWindow)) {
+          throw new Error(response.errorMessage || "Context window exceeded.");
+        }
+        if (response.stopReason === "error")
+          throw new Error(response.errorMessage || "Request failed.");
+        if (response.stopReason === "length") return "truncated";
+
+        messages.push(response);
+        const calls = response.content.filter((block) => block.type === "toolCall");
+        if (!calls.length) {
+          if (response.stopReason !== "stop")
+            throw new Error(`Unexpected response: ${response.stopReason}`);
+          return "complete";
+        }
+        setPhase("reading");
+        // Usage covers the full request and response. Only fresh tool results are uncounted.
+        let tokens =
+          calculateContextTokens(response.usage) ||
+          messages.reduce((total, message) => total + estimateTokens(message), 0);
+        for (const call of calls) {
+          signal.throwIfAborted();
+          const result = await lookup(call, signal);
+          signal.throwIfAborted();
+          messages.push(result);
+          tokens += estimateTokens(result);
+          if (contextWindow && tokens >= contextWindow) {
+            throw new Error("Side-question tool output exceeded the model context window.");
+          }
+        }
+      }
+    };
+
+    void run()
+      .then(
+        (status) => {
+          turn.status = status;
+          if (status === "complete" && model.api !== "pi-virtual") {
+            topic.replay = messages.slice(prefix.length);
+          }
+        },
+        (error) => {
+          turn.status = signal.aborted ? "cancelled" : "error";
+          if (!signal.aborted) turn.error = error instanceof Error ? error.message : String(error);
+        },
+      )
+      .finally(() => {
+        delete turn.phase;
+        turn.finishedAt = Date.now();
         store.finishRequest(controller);
         store.notify();
-      }
-
-      const done = (async () => {
-        const completedTextParts: string[] = [];
-        try {
-          while (true) {
-            if (signal.aborted) {
-              settle("cancelled");
-              return;
-            }
-            setPhase("thinking");
-            const stream = ctx.modelRegistry.streamSimple(
-              model,
-              normalizeContext({ messages }),
-              requestStreamOptions(ctx, settings, signal),
-            );
-            let roundText = "";
-            for await (const event of stream) {
-              if (signal.aborted) break;
-              if (event.type === "thinking_start" || event.type === "thinking_delta") {
-                setPhase("thinking");
-              } else if (event.type === "text_start") {
-                setPhase("responding");
-              } else if (event.type === "text_delta") {
-                roundText += event.delta;
-                turn.phase = "responding";
-                turn.answer = completedTextParts.length
-                  ? `${completedTextParts.join("\n\n")}\n\n${roundText}`
-                  : roundText;
-                store.notify();
-              } else if (event.type === "toolcall_start") {
-                setPhase("reading");
-              }
-            }
-
-            const response = await stream.result();
-            recordUsage(response, model.provider, model.id);
-
-            if (signal.aborted || response.stopReason === "aborted") {
-              settle("cancelled");
-              return;
-            }
-            if (response.stopReason === "error") {
-              if (isContextOverflow(response, model.contextWindow)) {
-                settle("error", response.errorMessage || "Context window exceeded.");
-              } else {
-                settle("error", response.errorMessage || "Request failed.");
-              }
-              return;
-            }
-
-            const finalRoundText = contentText(response.content).trim();
-            if (finalRoundText) {
-              completedTextParts.push(finalRoundText);
-              turn.answer = completedTextParts.join("\n\n");
-            }
-
-            const toolCalls = response.content.filter(
-              (block): block is ToolCall => block.type === "toolCall",
-            );
-            if (toolCalls.length === 0) {
-              turnMessages.push(response);
-              settle("complete", undefined, true);
-              return;
-            }
-            if (response.stopReason === "length") {
-              // Never execute truncated tool calls or replay dangling toolCall blocks.
-              settle("complete", undefined, false);
-              return;
-            }
-            if (isContextOverflow(response, model.contextWindow)) {
-              settle("error", "Context window exceeded.");
-              return;
-            }
-
-            messages.push(response);
-            turnMessages.push(response);
-            setPhase("reading");
-
-            for (const call of toolCalls) {
-              if (signal.aborted) {
-                settle("cancelled");
-                return;
-              }
-              const tool = allowedTools.get(call.name);
-              const decl = declaredMap.get(call.name);
-              let resultMessage: ToolResultMessage;
-              if (!tool || !decl) {
-                const permitted = allowedNames.length ? allowedNames.join(", ") : "none";
-                resultMessage = {
-                  role: "toolResult",
-                  toolCallId: call.id,
-                  toolName: call.name,
-                  content: [
-                    {
-                      type: "text",
-                      text: `Tool "${call.name}" is unavailable in /btw. Only read-only lookup tools (${permitted}) are permitted in side questions.`,
-                    },
-                  ],
-                  isError: true,
-                  timestamp: Date.now(),
-                };
-              } else {
-                try {
-                  const args = validateToolArguments(decl, call);
-                  const result = await tool.execute(call.id, args, signal);
-                  if (signal.aborted) {
-                    settle("cancelled");
-                    return;
-                  }
-                  resultMessage = {
-                    role: "toolResult",
-                    toolCallId: call.id,
-                    toolName: call.name,
-                    content: sanitizeToolContent(result.content, blockImages, supportsImages),
-                    isError: false,
-                    timestamp: Date.now(),
-                  };
-                } catch (error) {
-                  if (signal.aborted) {
-                    settle("cancelled");
-                    return;
-                  }
-                  resultMessage = {
-                    role: "toolResult",
-                    toolCallId: call.id,
-                    toolName: call.name,
-                    content: [
-                      {
-                        type: "text",
-                        text: error instanceof Error ? error.message : String(error),
-                      },
-                    ],
-                    isError: true,
-                    timestamp: Date.now(),
-                  };
-                }
-              }
-              messages.push(resultMessage);
-              turnMessages.push(resultMessage);
-            }
-
-            if (signal.aborted) {
-              settle("cancelled");
-              return;
-            }
-            if (
-              model.contextWindow > 0 &&
-              estimateTranscriptTokens(messages) >= model.contextWindow
-            ) {
-              settle("error", "Side-question tool output exceeded the model context window.");
-              return;
-            }
-          }
-        } catch (error) {
-          if (signal.aborted) {
-            settle("cancelled");
-            return;
-          }
-          settle("error", error instanceof Error ? error.message : String(error));
-        }
-      })();
-
-      store.notify();
-      return { topic, done };
-    },
+      });
+    store.notify();
+    return topic;
   };
 }
