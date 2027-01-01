@@ -20,6 +20,7 @@ import {
   type ExtensionAPI,
   type ExtensionUIContext,
   type InlineExtension,
+  initTheme,
   ModelRuntime,
   SessionManager,
   SettingsManager,
@@ -32,6 +33,7 @@ import { environment } from "../index.ts";
 import {
   CHILD_ENV,
   type DeliveryAck,
+  type Progress,
   type Result,
   SUBAGENT_TOOL_NAMES,
   subagentChildBridge,
@@ -43,7 +45,11 @@ const subagentsPath = fileURLToPath(new URL("../index.ts", import.meta.url));
 const childTest = { timeout: 30_000 };
 const waitOptions = { timeout: 10_000 };
 
-type ToolCall = { name: string; arguments: Record<string, unknown>; text?: string };
+type ToolCall = {
+  name: string;
+  arguments: Record<string, unknown>;
+  chunks?: { reasoning_content?: string; content: string }[];
+};
 type Step = string | ToolCall;
 type Request = {
   model: string;
@@ -55,25 +61,31 @@ type Request = {
 
 function sseResponse(model: string, step: Step, id: number): string {
   const chunk = { id: "mock", object: "chat.completion.chunk", created: 1, model };
-  const delta =
+  const deltas =
     typeof step === "string"
-      ? { role: "assistant", content: step }
-      : {
-          role: "assistant",
-          content: step.text,
-          tool_calls: [
-            {
-              index: 0,
-              id: `call-${id}`,
-              type: "function",
-              function: { name: step.name, arguments: JSON.stringify(step.arguments) },
-            },
-          ],
-        };
+      ? [{ content: step }]
+      : [
+          ...(step.chunks ?? []),
+          {
+            tool_calls: [
+              {
+                index: 0,
+                id: `call-${id}`,
+                type: "function",
+                function: { name: step.name, arguments: JSON.stringify(step.arguments) },
+              },
+            ],
+          },
+        ];
   const finish_reason = typeof step === "string" ? "stop" : "tool_calls";
   const usage = { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 };
   return (
-    `data: ${JSON.stringify({ ...chunk, choices: [{ index: 0, delta, finish_reason: null }] })}\n\n` +
+    deltas
+      .map((part, index) => {
+        const delta = index === 0 ? { role: "assistant", ...part } : part;
+        return `data: ${JSON.stringify({ ...chunk, choices: [{ index: 0, delta, finish_reason: null }] })}\n\n`;
+      })
+      .join("") +
     `data: ${JSON.stringify({ ...chunk, choices: [{ index: 0, delta: {}, finish_reason }], usage })}\n\n` +
     "data: [DONE]\n\n"
   );
@@ -391,11 +403,19 @@ test("a pending MCP server alone cannot enable MCP without a selected or indirec
 });
 
 test(
-  "the host bridge honors CLI restrictions and resets managed child usage on wake",
+  "the host bridge honors CLI restrictions, reports block transitions and resets progress on wake",
   childTest,
   async (t) => {
     const { dir, requests } = await setupServer(t, ({ toolCount, text }) => {
-      if (toolCount === 0) return { name: "worker_post", arguments: {} };
+      if (toolCount === 0)
+        return {
+          name: "worker_post",
+          arguments: {},
+          chunks: [
+            { reasoning_content: "PRIVATE_THOUGHT", content: "Sending" },
+            { reasoning_content: "PRIVATE_THOUGHT", content: " now." },
+          ],
+        };
       return text.includes("FOLLOW_UP") ? "Confirmed." : "Posted.";
     });
     const gate = join(dir, "gate.ts");
@@ -442,7 +462,17 @@ test(
     const host = subagentHostBridge.acquire(api.events);
     assert.equal(subagentChildBridge.tryAcquire(api.events), undefined);
     const reports: Result[] = [];
-    const worker = await host.spawn({ ...request, onIdle: (result) => reports.push(result) }, ctx);
+    const updates: Progress[] = [];
+    const worker = await host.spawn(
+      {
+        ...request,
+        onProgress() {
+          if (worker.progress) updates.push(worker.progress);
+        },
+        onIdle: (result) => reports.push(result),
+      },
+      ctx,
+    );
     t.after(() => worker.cancel());
     await t.waitFor(() => assert.equal(reports.length, 1), waitOptions);
     const [first, second] = requests;
@@ -453,11 +483,30 @@ test(
     assert.match(first.text, /APPEND_FILE_MARKER/u);
     assert.deepEqual(first.tools, ["worker_post"]);
     assert.match(second.text, /POSTED_OK/u);
+    assert.deepEqual(
+      updates.filter((update) => update.phase).map(({ requests, phase }) => [requests, phase]),
+      [
+        [1, "thinking"],
+        [1, "responding"],
+        [2, "responding"],
+      ],
+    );
+    const running = updates.find((update) => update.activity?.running);
+    assert.equal(running?.partial, "Sending now.");
+    assert.equal(running?.phase, undefined);
+    assert.doesNotMatch(JSON.stringify(updates), /PRIVATE_THOUGHT|POSTED_OK/u);
+    assert.equal(worker.progress, undefined);
 
     const acks: DeliveryAck[] = [];
+    updates.length = 0;
     worker.deliver("FOLLOW_UP", (ack) => acks.push(ack));
     await t.waitFor(() => assert.equal(reports.length, 2), waitOptions);
     assert.deepEqual(acks, [{ accepted: true }]);
+    assert.deepEqual(updates[0], {
+      requests: 1,
+      tokens: 0,
+      activity: { total: 0, running: 0, entries: [] },
+    });
     assert.deepEqual(reports, [
       { status: "completed", report: "Posted.", requests: 2, tokens: 30 },
       { status: "completed", report: "Confirmed.", requests: 1, tokens: 15 },
@@ -562,7 +611,7 @@ test(
         ? {
             name: "write",
             arguments: { path: "mod.txt", content: "v1" },
-            text: "Patched mod.txt; verifying next.",
+            chunks: [{ content: "Patched mod.txt; verifying next." }],
           }
         : "",
     );
@@ -719,7 +768,10 @@ test(
     await session.prompt("/subagents");
     assert.match(
       notices.at(-1) ?? "",
-      new RegExp(`^Subagents · 1 running\\n\\n${ask}  running  \\d+s\\n  ASK_MAIN_PORT$`, "u"),
+      new RegExp(
+        `^Subagents · 1 running\\n\\n${ask}  running  \\d+s · … subagent_wait\\n  ASK_MAIN_PORT$`,
+        "u",
+      ),
     );
     assert.deepEqual(
       await callTool(session, "subagent_send", { to: ask, message: "PORT_IS_9090" }),
@@ -743,10 +795,13 @@ test(
   "/subagents follows live activity and selection without waking or stopping children",
   childTest,
   async (t) => {
+    initTheme("dark");
     const { dir, requests, callTool, delegate } = await setupServer(t, ({ toolCount }) => ({
       name: "bash",
-      arguments: { command: ["true", "false"][toolCount] ?? "sleep 30" },
+      arguments: { command: ["true", "cat sample.txt; exit 7"][toolCount] ?? "sleep 30" },
+      ...(toolCount === 1 ? { chunks: [{ content: "**Checking** retry path." }] } : {}),
     }));
+    await writeFile(join(dir, "sample.txt"), "TOOL_STDOUT_MARKER\n");
     const view = mockInspector(
       new TuiBindings(TUI_KEYBINDINGS, {
         "tui.select.up": "k",
@@ -792,6 +847,7 @@ test(
     view.key("\r");
     assert.ok(!view.render().includes(second));
     view.key("v");
+    view.terminal.rows = 35;
     await t.waitFor(() => assert.match(view.render(), /… bash sleep 30/u), waitOptions);
     const detail = view.render();
     assert.ok(detail.includes(second) && !detail.includes("First sleeper"));
@@ -801,8 +857,9 @@ test(
     assert.match(view.render(20), /Turns +3\nTime +1m\d+s\n45 tokens/u);
     clock.mock.restore();
     assert.match(detail, /Second 行 é\uFFFD sleeper/u);
-    assert.ok(
-      detail.includes("Recent activity\n  ✓ bash true\n  ✗ bash false\n  … bash sleep 30\nq back"),
+    assert.match(
+      detail,
+      /Recent activity\n {2}✓ bash true\n {2}✗ bash cat sample\.txt; exit 7 — Command exited with code 7\n {2}… bash sleep 30\nLatest output\nChecking retry path\./u,
     );
     view.terminal.rows = 15;
     for (const width of [1, 20, 120]) view.render(width);
@@ -810,11 +867,11 @@ test(
     assert.ok(view.render().includes("Subagent ·"));
     assert.doesNotMatch(view.render(), /Turns/u);
     view.key("\u001b[F");
-    assert.match(view.render(), /… bash sleep 30/u);
+    assert.match(view.render(), /Checking retry path\./u);
     view.key("\u001b[5~");
-    assert.doesNotMatch(view.render(), /… bash sleep 30/u);
+    assert.doesNotMatch(view.render(), /Checking retry path\./u);
     view.key("\u001b[6~");
-    assert.match(view.render(), /… bash sleep 30/u);
+    assert.match(view.render(), /Checking retry path\./u);
     view.key("\u001b[H");
     assert.ok(view.render().includes(second));
     view.key("q");
@@ -833,6 +890,10 @@ test(
     const cancelled = await callTool(session, "subagent_cancel", { id: second });
     assert.ok(record(cancelled));
     assert.equal(cancelled.status, "cancelled");
+    assert.match(String(cancelled.report), /bash cat sample\.txt; exit 7 \(error\)/u);
+    for (const request of requests.filter((request) => !request.isChild)) {
+      assert.doesNotMatch(request.text, /TOOL_STDOUT_MARKER|Command exited with code/u);
+    }
     assert.deepEqual(view.counts(), afterClose);
     assert.equal(statuses.get("subagents"), undefined);
     await session.prompt("/subagents");
@@ -878,7 +939,8 @@ test(
     assert.ok(finished.includes(first) && !finished.includes(second));
     assert.match(finished, /completed/u);
     assert.match(finished, /Turns +3\nTime +\d+s\n45 tokens/u);
-    assert.doesNotMatch(finished, /Final report|Processing/u);
+    assert.match(finished, /Report\nFinal report\./u);
+    assert.doesNotMatch(finished, /Recent activity|Processing/u);
     const later = Date.now() + 60_000;
     const clock = t.mock.method(Date, "now", () => later);
     assert.equal(view.render(), finished);

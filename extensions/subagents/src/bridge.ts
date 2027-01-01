@@ -1,5 +1,8 @@
 import type { EventBus, ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 import { record } from "../../../shared/agents/payload.ts";
+import type { Progress } from "./activity.ts";
+
+export { formatActivity, formatActivityLines, type Progress } from "./activity.ts";
 
 /** The Subagents contract available to extensions that manage their own workers. */
 export const CHILD_ENV = "PI_SUBAGENTS_CHILD";
@@ -41,6 +44,7 @@ export interface ManagedSpawnRequest {
   env?: Record<string, string>;
   usageKind?: string;
   usageNote?: string;
+  onProgress?: () => void;
   onIdle?: (result: Result) => void;
   onExit?: (result: Result) => void;
   onExtensionCall?: (payload: unknown) => Promise<unknown> | unknown;
@@ -49,6 +53,7 @@ export interface ManagedSpawnRequest {
 export interface ManagedChildHandle {
   readonly id: string;
   readonly role?: string;
+  readonly progress: Progress | undefined;
   deliver(message: string, onAck: DeliveryCallback): void;
   cancel(): Promise<Result>;
 }

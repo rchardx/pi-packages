@@ -43,16 +43,22 @@ states (`starting`, `working`, `waiting`).
 Continue chatting or steering the coordinator directly in Pi's main editor on
 follow-up turns without repeating `/swarm`. Enter `/swarm` with no arguments to
 inspect the swarm without starting a model turn or consuming board posts. RPC
-returns a text summary.
+returns a text summary with current activity for workers in the `working` state.
+Generation phases and diagnostic previews stay out of board posts and the model's
+`swarm` status results.
 
 In the TUI, `/swarm` opens a live panel above the editor. Use Tab to switch
 between **Workers** and **Board**.
 
 - **Workers** shows each worker's state, role (if set), cycle time (including
-  time in `waiting`), and brief preview. Press Enter for the full brief and
-  previews of recent posts sent or received during this assignment. A selected
-  worker that exits stays marked `left` with its original brief until you move
-  the selection, even if another worker joins under the same name.
+  time in `waiting`), brief preview, and—while `working`—its current tool call,
+  generation phase (`Thinking…` / `Responding…`), or last tool outcome. Press
+  Enter for the full brief and previews of recent posts sent or received during
+  this assignment. While `working`, the detail view also shows turns, tokens,
+  recent tool activity and the latest completed assistant text as Markdown.
+  These values reset when the worker wakes. A selected worker that exits
+  stays marked `left` with its original brief until you move the selection, even
+  if another worker joins under the same name.
 - **Board** shows the latest 16 posts, including assignments, with the newest
   selected initially. Each preview shows the sender, recipients, and message.
   Press Enter to read the full post as Markdown. New posts don't move your

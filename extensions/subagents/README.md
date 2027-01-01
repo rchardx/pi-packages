@@ -67,20 +67,28 @@ without covering the conversation:
 Each heading shows the model turn count and elapsed time, including startup.
 Up/Down selects a child and scrolls as needed. Page Up/Down and Home/End
 navigate longer lists. Press Enter to see the turn count, elapsed time, token
-count, full UUID, task preview, and up to eight recent tool calls. Elapsed time
-updates on redraw without polling. If the selected child finishes, its status
-and final usage stay visible with elapsed time frozen until you change selection
-or close the list.
+count, full UUID, task preview, up to eight recent tool calls, and the latest
+completed assistant message rendered as Markdown. Elapsed time updates on redraw
+without polling. If the selected child finishes, its status, final usage, and
+available report stay visible with elapsed time frozen until you change
+selection or close the list.
 
 Scroll long details with Up/Down, Page Up/Down, or Home/End. Esc returns to the
 list or closes it without stopping a child. The inspector respects Pi's
 `tui.select.*` bindings.
 
-The list updates as children report progress. It shows a running tool and the
-number of other concurrent calls, or the most recently finished tool (`✓` success,
-`✗` error). Before any tool activity it shows `Processing…`. Neither view shows
-assistant text, reasoning, or tool output. Use the full UUID for commands.
-RPC snapshots retain the full UUID, running status, elapsed time, and task text.
+The list updates as children report discrete progress. It shows a running tool
+and the number of other concurrent calls, the active generation phase
+(`Thinking…` or `Responding…`), or the most recently finished tool (`✓` success,
+`✗` error with a single-line diagnostic when available). Before any model or
+tool activity it shows `Processing…`. Reasoning text and successful tool output
+bodies are not shown. Use the full UUID for commands. RPC snapshots retain the
+full UUID, running status, elapsed time, current activity summary, and task text.
+
+Phase changes follow the start of each content block. The inspector updates
+assistant text when a message ends. Shell failures show the exit code or final
+status line, and Codemode failures show `Script failed`. These diagnostic
+previews stay out of cancellation results and automatic completion reports.
 
 With no running children it displays `No subagents running.` To stop a running
 child from the prompt:

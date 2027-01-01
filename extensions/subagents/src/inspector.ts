@@ -1,14 +1,15 @@
-import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
-import { matchesKey } from "@earendil-works/pi-tui";
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { matchesKey, Text } from "@earendil-works/pi-tui";
 import { formatDuration } from "../../../shared/agents/text.ts";
 import {
   panelItem,
   panelList,
+  panelMarkdown,
   panelScroll,
   renderPanel,
   showPanel,
 } from "../../../shared/ui/panel.ts";
-import { activitySummary, formatActivity } from "./activity.ts";
+import { activitySummary, formatActivity, formatActivityLines } from "./activity.ts";
 import { statusPhrase } from "./notify.ts";
 import type { Task, Tasks } from "./tasks.ts";
 
@@ -26,30 +27,9 @@ function describe(task: Task) {
     tokens,
     elapsed: formatDuration(elapsedMs),
     task: activitySummary(task.task),
-    activity: progress?.activity,
+    progress,
     status: statusOf(task),
   };
-}
-
-function detailLines(task: Task, theme: Theme) {
-  const info = describe(task);
-  const lines = [
-    `Turns  ${info.turns}`,
-    `Time   ${info.elapsed}`,
-    theme.fg("muted", `${info.tokens} tokens`),
-    task.role ? `${activitySummary(task.role)} · ${task.id}` : task.id,
-    `${theme.fg("accent", "Task")}  ${info.task}`,
-  ];
-  if (info.status) return lines;
-
-  lines.push(theme.fg("accent", "Recent activity"));
-  const entries = info.activity?.entries ?? [];
-  if (!entries.length) lines.push("  Processing…");
-  for (const { state, summary } of entries) {
-    const mark = state === "running" ? "…" : state === "ok" ? "✓" : "✗";
-    lines.push(`  ${mark} ${summary}`);
-  }
-  return lines;
 }
 
 export async function inspectSubagents(ctx: ExtensionContext, tasks: Tasks, first: Task) {
@@ -66,6 +46,8 @@ export async function inspectSubagents(ctx: ExtensionContext, tasks: Tasks, firs
       let selected = first;
       let detail = false;
       const scroll = panelScroll(tui, keys);
+      const metaView = new Text("", 0, 0);
+      const markdown = panelMarkdown(theme);
       const unwatch = tasks.watch((event) => {
         if (event === "shutdown") close();
         else tui.requestRender();
@@ -81,11 +63,22 @@ export async function inspectSubagents(ctx: ExtensionContext, tasks: Tasks, firs
       }
 
       function renderDetail(width: number, height: number) {
-        const { lines, position } = scroll.render(
-          width,
-          height,
-          detailLines(selected, theme).join("\n"),
-        );
+        const info = describe(selected);
+        const meta = [
+          `Turns  ${info.turns}`,
+          `Time   ${info.elapsed}`,
+          theme.fg("muted", `${info.tokens} tokens`),
+          selected.role ? `${activitySummary(selected.role)} · ${selected.id}` : selected.id,
+          `${theme.fg("accent", "Task")}  ${info.task}`,
+        ];
+        if (!info.status) {
+          meta.push(theme.fg("accent", "Recent activity"), ...formatActivityLines(info.progress));
+        }
+        metaView.setText(meta.join("\n"));
+        const output = info.status
+          ? markdown("Report", selected.result?.report.trim())
+          : markdown("Latest output", info.progress?.partial);
+        const { lines, position } = scroll.render(width, height, [metaView, ...output]);
         const hints = [`${cancel ?? "escape"} back`];
         if (position) {
           if (arrows) hints.push(`${arrows} scroll`);
@@ -93,7 +86,7 @@ export async function inspectSubagents(ctx: ExtensionContext, tasks: Tasks, firs
         }
         return {
           title: `Subagent · ${selected.id.slice(0, 8)}`,
-          status: statusOf(selected) ?? "running",
+          status: info.status ?? "running",
           lines,
           hints,
         };
@@ -116,7 +109,7 @@ export async function inspectSubagents(ctx: ExtensionContext, tasks: Tasks, firs
               compact ? "" : metadata,
             ),
             info.task,
-            theme.fg("muted", info.status ?? formatActivity(info.activity)),
+            theme.fg("muted", info.status ?? formatActivity(info.progress)),
           ];
         });
         const hints = [`${cancel ?? "escape"} close`];

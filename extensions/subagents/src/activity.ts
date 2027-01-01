@@ -4,6 +4,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { boundedUtf8, record } from "../../../shared/agents/payload.ts";
 import { singleLine } from "../../../shared/agents/text.ts";
+import { toolDiagnostic } from "../../../shared/ui/diagnostic.ts";
 import { sanitizeToolText } from "../../../shared/ui/inline.ts";
 
 export const MAX_REPORT_BYTES = 32 * 1024;
@@ -13,10 +14,14 @@ export const MAX_PROGRESS_BYTES = 16 * 1024;
 export const MAX_HEADLINE_BYTES = 8 * 1024;
 export const MAX_ACTIVITY_ENTRIES = 8;
 export const MAX_ACTIVITY_SUMMARY_BYTES = 768;
+export const PHASES = ["thinking", "responding"] as const;
+export type Phase = (typeof PHASES)[number];
 
 interface ActivityEntry {
   summary: string;
   state: "running" | "ok" | "error";
+  /** For inspectors only. Interrupted reports retain the call and outcome. */
+  diagnostic?: string;
 }
 
 export interface ToolActivity {
@@ -29,9 +34,14 @@ export interface ToolActivity {
 export interface Progress {
   requests: number;
   tokens: number;
-  /** Opaque report text; tool lines are rendered from activity only on interruption. */
+  phase?: Phase;
+  /** Latest completed assistant text; tool lines are rendered from activity on interruption. */
   partial?: string;
   activity?: ToolActivity;
+}
+
+function phaseLabel(phase: Phase): string {
+  return phase === "thinking" ? "Thinking…" : "Responding…";
 }
 
 export function activitySummary(text: string): string {
@@ -69,6 +79,20 @@ function summarizeToolCall(toolName: string, args: unknown): string {
   return name;
 }
 
+/** Account for JSON escaping within each field's share of the IPC budget. */
+function boundedJsonText(text: string, maxBytes: number, suffix: string): string {
+  const clean = boundedUtf8(text, maxBytes, suffix);
+  const escaped = Buffer.byteLength(JSON.stringify(clean)) - 2;
+  if (escaped <= maxBytes) return clean;
+  const overhead = escaped - Buffer.byteLength(clean);
+  return boundedUtf8(clean, Math.max(maxBytes / 2, maxBytes - overhead), suffix);
+}
+
+export function activityDiagnostic(text: string): string {
+  // Eight entries share 8 KiB with the counters and JSON framing.
+  return boundedJsonText(activitySummary(text), 160, "…");
+}
+
 /** Match concurrent calls locally. Completion order, not start order, determines recency. */
 export class ActivityWindow {
   private readonly entries: (ActivityEntry & { id?: string })[] = [];
@@ -87,11 +111,17 @@ export class ActivityWindow {
     }
     if (start) this.total++;
     this.running += start ? 1 : -1;
+    const summary =
+      previous?.summary ??
+      activitySummary(summarizeToolCall(toolName, start ? event.args : undefined));
+    const diagnostic =
+      !start && event.isError
+        ? activityDiagnostic(toolDiagnostic(toolName, event.result).message)
+        : "";
     this.entries.push({
       ...(start ? { id: toolCallId } : {}),
-      summary:
-        previous?.summary ??
-        activitySummary(summarizeToolCall(toolName, start ? event.args : undefined)),
+      summary,
+      ...(diagnostic ? { diagnostic } : {}),
       state: start ? "running" : event.isError ? "error" : "ok",
     });
   }
@@ -100,40 +130,50 @@ export class ActivityWindow {
     return {
       total: this.total,
       running: this.running,
-      entries: this.entries.map(({ summary, state }) => ({ summary, state })),
+      entries: this.entries.map(({ id: _, ...entry }) => entry),
     };
   }
 }
 
 /** Reserve half the IPC budget for activity, including on quote-heavy JSON lines. */
 export function partialText(text: string): string {
-  const clean = boundedUtf8(
+  return boundedJsonText(
     sanitizeToolText(text).replace(/\p{Cs}/gu, "\uFFFD"),
     MAX_PARTIAL_TEXT_BYTES,
-  );
-  const escaped = Buffer.byteLength(JSON.stringify(clean)) - 2;
-  if (escaped <= MAX_PARTIAL_TEXT_BYTES) return clean;
-  const overhead = escaped - Buffer.byteLength(clean);
-  return boundedUtf8(
-    clean,
-    Math.max(MAX_PARTIAL_TEXT_BYTES / 2, MAX_PARTIAL_TEXT_BYTES - overhead),
+    "\n[truncated]",
   );
 }
 
-export function formatActivity(activity?: ToolActivity): string {
-  const last = activity?.entries.at(-1);
-  if (!activity || !last) return "Processing…";
-  if (activity.running > 0) {
+function formatCall({ state, summary, diagnostic }: ActivityEntry): string {
+  const mark = state === "running" ? "…" : state === "ok" ? "✓" : "✗";
+  return `${mark} ${summary}${diagnostic ? ` — ${diagnostic}` : ""}`;
+}
+
+export function formatActivity(progress?: Pick<Progress, "phase" | "activity">): string {
+  const { phase, activity } = progress ?? {};
+  if (activity && activity.running > 0) {
     const call = activity.entries.findLast((entry) => entry.state === "running");
     if (!call) return `… ${activity.running} tool${activity.running === 1 ? "" : "s"} running`;
-    return `… ${call.summary}${activity.running > 1 ? ` (+${activity.running - 1} more)` : ""}`;
+    return `${formatCall(call)}${activity.running > 1 ? ` (+${activity.running - 1} more)` : ""}`;
   }
-  return `${last.state === "error" ? "✗" : "✓"} ${last.summary}`;
+  if (phase) return phaseLabel(phase);
+  const last = activity?.entries.at(-1);
+  return last ? formatCall(last) : "Processing…";
+}
+
+export function formatActivityLines(progress?: Pick<Progress, "phase" | "activity">): string[] {
+  const { phase, activity } = progress ?? {};
+  const entries = activity?.entries ?? [];
+  if (!entries.length) return [`  ${formatActivity(progress)}`];
+  const lines = entries.map((entry) => `  ${formatCall(entry)}`);
+  if (phase && !activity?.running) lines.push(`  … ${phaseLabel(phase)}`);
+  return lines;
 }
 
 export function formatPartialProgress(progress?: Progress): string | undefined {
   const { partial, activity } = progress ?? {};
-  if (!activity?.entries.length) return partial;
+  const message = partial ? `Last assistant message:\n${partial}` : undefined;
+  if (!activity?.entries.length) return message;
   const { total, entries } = activity;
   const heading =
     total > entries.length
@@ -145,5 +185,5 @@ export function formatPartialProgress(progress?: Progress): string | undefined {
       state === "error" ? " (error)" : state === "running" ? " (completion unconfirmed)" : "";
     return `- ${summary}${suffix}`;
   });
-  return `${partial ? `${partial}\n\n` : ""}${heading}\n${lines.join("\n")}`;
+  return `${message ? `${message}\n\n` : ""}${heading}\n${lines.join("\n")}`;
 }

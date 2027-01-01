@@ -57,7 +57,7 @@ export interface TasksOptions {
 
 type ManagedLaunchOptions = Pick<
   ManagedSpawnRequest,
-  "usageKind" | "usageNote" | "onIdle" | "onExit" | "onExtensionCall"
+  "usageKind" | "usageNote" | "onProgress" | "onIdle" | "onExit" | "onExtensionCall"
 > & {
   maxConcurrent?: number;
   signal?: AbortSignal;
@@ -259,6 +259,7 @@ export class Tasks {
             usage,
             options.usageNote ?? launch.role,
           ),
+        ...(options.onProgress ? { onProgress: options.onProgress } : {}),
         ...(options.onIdle ? { onIdle: options.onIdle } : {}),
         ...(options.onExtensionCall ? { onExtensionCall: options.onExtensionCall } : {}),
       },
@@ -272,6 +273,9 @@ export class Tasks {
         return {
           id,
           ...(launch.role ? { role: launch.role } : {}),
+          get progress() {
+            return execution.progress;
+          },
           deliver(message, onAck) {
             validateMessage(message);
             execution.deliver({ id: randomUUID(), from: MAIN_AGENT_ID, to: id, message }, onAck);

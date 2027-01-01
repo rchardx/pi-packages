@@ -14,6 +14,7 @@ import {
   formatIncompleteReport,
   formatPartialProgress,
   MAX_REPORT_BYTES,
+  type Phase,
   type Progress,
   partialText,
 } from "./activity.ts";
@@ -314,6 +315,7 @@ export default async function child(pi: ExtensionAPI) {
 
   let requests = 0;
   let tokens = 0;
+  let phase: Phase | undefined;
   let lastStopReason: string | undefined;
   let lastAssistantText: string | undefined;
   let activity = new ActivityWindow();
@@ -350,7 +352,8 @@ export default async function child(pi: ExtensionAPI) {
   const currentProgress = (): Progress => ({
     requests,
     tokens,
-    ...(lastAssistantText ? { partial: `Last assistant message:\n${lastAssistantText}` } : {}),
+    ...(phase ? { phase } : {}),
+    ...(lastAssistantText ? { partial: lastAssistantText } : {}),
     activity: activity.snapshot(),
   });
 
@@ -420,11 +423,23 @@ export default async function child(pi: ExtensionAPI) {
     // Pi still announces the turn that follows a tool interrupted by an abort; that turn
     // never reaches the model.
     if (ctx.signal?.aborted) return;
+    phase = undefined;
     requests++;
     sendProgress();
   });
 
+  pi.on("message_update", ({ assistantMessageEvent: { type } }) => {
+    // Providers can interleave deltas and close earlier blocks at the end of the stream.
+    if (type !== "thinking_start" && type !== "text_start" && type !== "toolcall_start") return;
+    const next =
+      type === "thinking_start" ? "thinking" : type === "text_start" ? "responding" : undefined;
+    if (next === phase) return;
+    phase = next;
+    sendProgress();
+  });
+
   const onToolExecution = (event: ToolExecutionStartEvent | ToolExecutionEndEvent) => {
+    phase = undefined;
     activity.record(event);
     sendProgress();
   };
@@ -437,6 +452,7 @@ export default async function child(pi: ExtensionAPI) {
       return;
     }
     if (event.message.role !== "assistant") return;
+    phase = undefined;
     const message = event.message;
     lastStopReason = message.stopReason;
     tokens += message.usage.totalTokens;
@@ -504,6 +520,7 @@ export default async function child(pi: ExtensionAPI) {
       const batch = waitingDeliveries.splice(0);
       requests = 0;
       tokens = 0;
+      phase = undefined;
       lastStopReason = undefined;
       lastAssistantText = undefined;
       lastOutcome = undefined;

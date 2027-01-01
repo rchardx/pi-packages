@@ -17,6 +17,7 @@ import { completeSubagentArgs } from "../index.ts";
 import {
   ActivityWindow,
   formatActivity,
+  formatActivityLines,
   formatIncompleteReport,
   formatPartialProgress,
   MAX_ACTIVITY_ENTRIES,
@@ -312,40 +313,74 @@ test("command completion exposes running IDs", () => {
   assert.equal(completeSubagentArgs("unknown ", running, 13_000), null);
 });
 
-test("live tools show as running, but partial reports leave their completion unconfirmed", () => {
+test("live diagnostics stay out of reports and unfinished calls remain unconfirmed", () => {
   const calls = new ActivityWindow();
   assert.equal(formatActivity(), "Processing…");
-  assert.equal(formatActivity(calls.snapshot()), "Processing…");
+  assert.equal(formatActivity({ phase: "responding", activity: calls.snapshot() }), "Responding…");
   const read = { toolCallId: "private-id", toolName: "read" };
   const grep = { toolCallId: "b", toolName: "grep" };
   calls.record({ type: "tool_execution_start", ...read, args: { path: `${ESC}[31msrc\na.ts` } });
   calls.record({ type: "tool_execution_start", ...grep, args: { pattern: "TODO", path: "src" } });
-  assert.equal(formatActivity(calls.snapshot()), "… grep TODO in src (+1 more)");
+  assert.equal(
+    formatActivity({ phase: "responding", activity: calls.snapshot() }),
+    "… grep TODO in src (+1 more)",
+  );
   calls.record({ type: "tool_execution_end", ...grep, result: "private output", isError: false });
   const progress = {
     requests: 1,
     tokens: 2,
-    partial: "Last assistant message:\nChecking.",
+    phase: "responding" as const,
+    partial: "Checking.",
     activity: calls.snapshot(),
   };
   assert.equal(isProgress(progress), true);
-  assert.equal(formatActivity(progress.activity), "… read src a.ts");
+  assert.equal(isProgress({ ...progress, phase: "paused" }), false);
+  assert.equal(formatActivity(progress), "… read src a.ts");
   const partial = formatPartialProgress(progress);
   assert.equal(
     partial,
     "Last assistant message:\nChecking.\n\nRecent tool activity:\n- read src a.ts (completion unconfirmed)\n- grep TODO in src",
   );
   assert.doesNotMatch(JSON.stringify(progress), /private/u);
-  calls.record({ type: "tool_execution_end", ...read, result: {}, isError: true });
-  assert.equal(formatActivity(calls.snapshot()), "✗ read src a.ts");
-  assert.match(
-    formatPartialProgress({ ...progress, activity: calls.snapshot() }) ?? "",
-    /read src a\.ts \(error\)$/u,
+  calls.record({
+    type: "tool_execution_end",
+    ...read,
+    result: { content: [{ type: "text", text: `\n${ESC}[31mENOENT: missing\nstack trace` }] },
+    isError: true,
+  });
+  const activity = calls.snapshot();
+  const next = { ...progress, phase: "thinking" as const, activity };
+  assert.equal(isProgress(next), true);
+  assert.equal(formatActivity({ activity }), "✗ read src a.ts — ENOENT: missing");
+  assert.equal(formatActivity(next), "Thinking…");
+  assert.deepEqual(formatActivityLines(next), [
+    "  ✓ grep TODO in src",
+    "  ✗ read src a.ts — ENOENT: missing",
+    "  … Thinking…",
+  ]);
+  assert.equal(
+    formatPartialProgress(next),
+    "Last assistant message:\nChecking.\n\nRecent tool activity:\n- grep TODO in src\n- read src a.ts (error)",
   );
-  const other = { toolCallId: "c", toolName: "mcp__db__exec" };
+  const shell = { toolCallId: "c", toolName: "bash" };
+  calls.record({ type: "tool_execution_start", ...shell, args: { command: "check" } });
+  calls.record({
+    type: "tool_execution_end",
+    ...shell,
+    result: {
+      content: [{ type: "text", text: "build output" }],
+      structuredContent: { exit_code: 7 },
+    },
+    isError: true,
+  });
+  assert.equal(
+    formatActivity({ activity: calls.snapshot() }),
+    "✗ bash check — Command exited with code 7",
+  );
+  const other = { toolCallId: "d", toolName: "mcp__db__exec" };
   calls.record({ type: "tool_execution_start", ...other, args: { query: "SELECT 1" } });
-  calls.record({ type: "tool_execution_end", ...other, result: {}, isError: false });
-  assert.equal(formatActivity(calls.snapshot()), "✓ mcp__db__exec");
+  calls.record({ type: "tool_execution_end", ...other, result: { content: [] }, isError: true });
+  assert.equal(formatActivity({ activity: calls.snapshot() }), "✗ mcp__db__exec");
 });
 
 test("activity, assistant text and IPC stay bounded independently and reject invalid previews", () => {
@@ -362,16 +397,19 @@ test("activity, assistant text and IPC stay bounded independently and reject inv
   const activity = calls.snapshot();
   assert.equal(activity.entries.length, MAX_ACTIVITY_ENTRIES);
   assert.equal(activity.running, MAX_ACTIVITY_ENTRIES + 1);
-  assert.match(formatActivity(activity), /… \(\+8 more\)$/u);
-  const base = { requests: 1, tokens: 2, activity };
+  assert.match(formatActivity({ activity }), /… \(\+8 more\)$/u);
+  const base = { requests: 1, tokens: 2, phase: "responding" as const, activity };
   for (const text of [long.repeat(10), '"'.repeat(MAX_PROGRESS_BYTES)]) {
-    const progress = { ...base, partial: `Last assistant message:\n${partialText(text)}` };
+    const progress = { ...base, partial: partialText(text) };
     const wire = JSON.stringify({ type: "progress", progress });
     assert.ok(Buffer.byteLength(wire) <= MAX_PROGRESS_BYTES && !wire.includes("\uFFFD"));
     assert.equal(isProgress(progress), true);
     const partial = formatPartialProgress(progress);
     assert.ok(partial);
-    assert.match(partial, /\[truncated\]\n\nRecent tool activity \(last 8 of 9\):/u);
+    assert.match(
+      partial,
+      /^Last assistant message:\n[\s\S]*\[truncated\]\n\nRecent tool activity \(last 8 of 9\):/u,
+    );
     const longIncomplete = formatIncompleteReport("e".repeat(MAX_REPORT_BYTES), partial);
     assert.equal(
       Buffer.byteLength(longIncomplete),
@@ -390,6 +428,9 @@ test("activity, assistant text and IPC stay bounded independently and reject inv
   for (const entry of [
     { summary: "read", state: "maybe" },
     { summary: "read", state: "ok", args: { secret: true } },
+    { summary: "read", state: "ok", diagnostic: "unexpected" },
+    { summary: "read", state: "error", diagnostic: "bad\nline" },
+    { summary: "read", state: "error", diagnostic: long },
     { summary: "read\u202e", state: "ok" },
     { summary: "read\nbad", state: "ok" },
     { summary: `${ESC}[2Jread`, state: "ok" },
@@ -406,12 +447,15 @@ test("activity, assistant text and IPC stay bounded independently and reject inv
       type: "tool_execution_end",
       toolCallId: String(i),
       toolName: "grep",
-      result: {},
-      isError: false,
+      result: { content: [{ type: "text", text: i % 2 ? long : '"'.repeat(500) }] },
+      isError: true,
     });
-    if (i === 1) assert.equal(formatActivity(calls.snapshot()), "… 1 tool running");
+    if (i === 1) assert.equal(formatActivity({ activity: calls.snapshot() }), "… 1 tool running");
   }
-  assert.equal(formatActivity(calls.snapshot()), "✓ grep");
+  const failed = { ...base, activity: calls.snapshot(), partial: partialText(long.repeat(10)) };
+  assert.equal(isProgress(failed), true);
+  assert.ok(failed.activity.entries.every((entry) => entry.diagnostic?.endsWith("…")));
+  assert.match(formatActivity({ activity: failed.activity }), /^✗ grep — "/u);
 });
 
 const controls = `${ESC}_Gf=100;payload${ESC}\\${ESC}[2J${ESC}]52;c;YQ==\u0007${CURSOR_MARKER}\u0000`;
