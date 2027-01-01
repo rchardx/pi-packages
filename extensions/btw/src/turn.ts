@@ -158,15 +158,15 @@ export function createBtwRunner(
         signal.throwIfAborted();
         setPhase("thinking");
         const stream = streamRequest(ctx, model, messages, settings, signal);
-        const prior = turn.answer ? `${turn.answer}\n\n` : "";
+        const base = turn.answer.trim();
+        const prior = base ? `${base}\n\n` : "";
         for await (const event of stream) {
           if (signal.aborted) break;
-          if (event.type === "thinking_start" || event.type === "thinking_delta") {
+          if (event.type === "thinking_start") {
             setPhase("thinking");
           } else if (event.type === "text_start") {
             setPhase("responding");
           } else if (event.type === "text_delta") {
-            turn.phase = "responding";
             turn.answer = prior + contentText(event.partial.content);
             store.notify();
           } else if (event.type === "toolcall_start") {
@@ -175,10 +175,13 @@ export function createBtwRunner(
         }
         const response = await stream.result();
         recordUsage(response);
-        if (signal.aborted || response.stopReason === "aborted") return "cancelled";
+        if (signal.aborted || response.stopReason === "aborted") {
+          turn.answer = turn.answer.trim();
+          return "cancelled";
+        }
 
         const finalText = contentText(response.content).trim();
-        if (finalText) turn.answer = prior + finalText;
+        turn.answer = finalText ? prior + finalText : base;
         const contextWindow =
           model.api === "pi-virtual"
             ? ctx.modelRegistry.find(response.provider, response.model)?.contextWindow

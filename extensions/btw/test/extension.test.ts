@@ -145,8 +145,8 @@ test("before the first main turn, preserve shell context and execute only declar
   await writeFile(file, "original contents");
 
   faux.setResponses([
-    tools(call("ls", { path: "notes" })),
-    tools(read("notes/first.txt")),
+    reply([fauxText("Checking."), call("ls", { path: "notes" })], { stopReason: "toolUse" }),
+    reply([fauxText("  \n  "), read("notes/first.txt")], { stopReason: "toolUse" }),
     tools(
       call("write", { path: "notes/first.txt", content: "changed" }),
       call("bash", { command: "echo changed > notes/first.txt" }),
@@ -154,7 +154,7 @@ test("before the first main turn, preserve shell context and execute only declar
     reply("Finished checking."),
   ]);
   const panel = session.prompt("/btw Inspect notes");
-  await waitFor(/Finished checking\./u);
+  await waitFor(/Checking\.\n\nFinished checking\./u);
   const messages = lastRequest();
   assert.deepEqual(
     messages.slice(0, 3).map((m) => m.role),
@@ -291,16 +291,40 @@ test("only a clean turn on the same model replays tools, all other follow-ups us
   const first = faux.getModel();
   const other = faux.getModel("alt");
   assert.ok(other);
-  for (const outcome of ["stop", "length", "error", "aborted", "switch"] as const) {
+  for (const outcome of ["stop", "length", "empty-length", "error", "aborted", "switch"] as const) {
     const question = `Explain ${outcome}`;
+    const stopReason =
+      outcome === "switch" ? "stop" : outcome === "empty-length" ? "length" : outcome;
     faux.setResponses([
       tools(read("token.txt")),
-      reply([fauxThinking("private reasoning"), fauxText("Visible text")], {
-        stopReason: outcome === "switch" ? "stop" : outcome,
-      }),
+      reply(
+        outcome === "empty-length"
+          ? [fauxThinking("exhausted budget in thinking")]
+          : [fauxThinking("private reasoning"), fauxText("Visible text")],
+        { stopReason },
+      ),
       reply("Continued."),
     ]);
     const panel = session.prompt(`/btw ${question}`);
+    if (outcome === "empty-length") {
+      await waitFor(/truncated[\s\S]*\(Truncated\)[\s\S]*follow up/u);
+      view.key(esc);
+      await panel;
+      const list = session.prompt("/btw");
+      await waitFor(/› Explain empty-length +truncated\n {4}\(Truncated\)/u);
+      view.key("\r");
+      follow("Continue");
+      await waitFor(/Continued\./u);
+      const history = lastRequest().slice(1, -1);
+      assert.deepEqual(
+        history.map((m) => [m.role, contentText(m.content)]),
+        [["user", question]],
+      );
+      view.key(esc);
+      view.key(esc);
+      await list;
+      continue;
+    }
     await waitFor(/Visible text[\s\S]*follow up/u);
     if (outcome === "length") assert.match(view.render(), /truncated/u);
     if (outcome === "switch") await session.setModel(other);
@@ -340,6 +364,10 @@ test("cancelling the inspector keeps the main stream running and discards the st
       stream.push({ type: "start", partial: { ...partial, content: [] } });
       stream.push({ type: "text_start", contentIndex: 0, partial });
       stream.push({ type: "text_delta", contentIndex: 0, delta: text, partial });
+      if (text !== mainText) {
+        // Interleaved reasoning deltas after text_start must not revert the header to Thinking….
+        stream.push({ type: "thinking_delta", contentIndex: 1, delta: "late", partial });
+      }
       if (text === mainText) {
         finishMain = () => {
           stream.push({ type: "text_end", contentIndex: 0, content: text, partial });

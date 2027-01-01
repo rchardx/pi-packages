@@ -54,6 +54,7 @@ function topicPreview(topic: BtwTopic): string {
   if (turn.status === "running") return statusLabel(turn);
   if (turn.status === "error") return singleLine(turn.error ?? "Request failed.", 120);
   if (turn.status === "cancelled") return "(Cancelled)";
+  if (turn.status === "truncated") return "(Truncated)";
   return "";
 }
 
@@ -172,6 +173,8 @@ export async function inspectBtw(
             );
           } else if (!answer && turn.status === "cancelled") {
             items.push(new Text(currentTheme.fg("muted", "(Cancelled)"), 0, 0));
+          } else if (!answer && turn.status === "truncated") {
+            items.push(new Text(currentTheme.fg("muted", "(Truncated)"), 0, 0));
           }
           cached = { key, items };
           turnCache[index] = cached;
