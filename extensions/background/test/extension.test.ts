@@ -461,11 +461,11 @@ test("the footer counts pending results until handoff at a boundary or abort, ev
   assert.match(view.render(), /› .+… +\S+\n {4}bg_/u);
   assert.ok(view.render().includes(busyId));
   view.panel.handleInput?.("\r");
-  assert.match(view.render(), /No output yet\.\nFollowing output/u);
+  assert.match(view.render(24), /No output yet\.\nFollowing · esc back/u);
   const beforeOutput = view.renders();
   stream.write("streamed while busy\n");
   await waitFor(() => (view.renders() > beforeOutput ? true : undefined));
-  assert.match(view.render(), /streamed while busy\nFollowing output/u);
+  assert.match(view.render(), /streamed while busy\nFollowing/u);
 
   const failedJob = await executeBash("bg-failed", {
     command: "echo fatal >&2; exit 7",
@@ -631,10 +631,10 @@ test("/background list, RPC snapshots and explicit cancellation share the runnin
   assert.match(frame, /^Background ─+ 2 running ──\n› /u);
   assert.ok(frame.includes(`\n    ${srvId} · listening:${port}\n\n  `));
   assert.match(frame, /# styled-note +\S+\n/u);
-  assert.ok(frame.includes(`\n    ${keepId} · No output yet.\nescape close`));
+  assert.ok(frame.includes(`\n    ${keepId} · No output yet.\nesc close`));
   list.panel.handleInput?.("\u001b[B");
   list.panel.handleInput?.("\r");
-  assert.match(list.render(256), /# styled-note\nNo output yet\.\nFollowing output · escape back/u);
+  assert.match(list.render(256), /# styled-note\nNo output yet\.\nFollowing · esc back/u);
   list.panel.handleInput?.("\u001b");
   assert.match(list.render(256), /› .*# styled-note/u);
   list.panel.handleInput?.("\u001b");
@@ -734,7 +734,8 @@ test("The picker keeps job identity across resize, remapped navigation and exits
   await executeCancel("cancel-middle", { job_id: middle });
   panel.handleInput?.("v");
   assert.ok(render().includes(`${middle} no longer running.`));
-  assert.ok(!render().includes("› sleep 30 # last"));
+  assert.match(render(), /1 running[\s\S]*q close · k\/j select/u);
+  assert.doesNotMatch(render(), /› sleep 30 # last|v view/u);
   panel.handleInput?.("j");
   panel.handleInput?.("v");
   assert.ok(render().startsWith(`Background · ${last}`));
@@ -777,7 +778,7 @@ test("RPC snapshots and live TUI tails expose the same overflow and preserve rem
   const view = await openInspector(runtime, `/background tail ${id}`);
   const frame = view.render();
   assert.match(frame, /Earlier output discarded/u);
-  assert.match(frame, /行39 é\nFollowing output · q close · k\/down scroll/u);
+  assert.match(frame, /行39 é\nFollowing · q close · k\/down scroll/u);
   view.panel.handleInput?.("k");
   assert.ok(!view.render().includes("行39"));
   view.panel.handleInput?.("\u001b[5~");
@@ -831,7 +832,7 @@ test("Live output coalesces bursts, anchors to retained bytes and freezes at act
   assert.equal(job.tail.bytes, TAIL_BYTES);
   assert.equal(view.renders(), 2);
   assert.equal(read.mock.callCount(), 1);
-  assert.match(view.render(), /行511 é\nFollowing output/u);
+  assert.match(view.render(), /行511 é\nFollowing/u);
   panel.handleInput?.("\u001b[A");
   assert.match(view.render(), /discarded\n行503 é[\s\S]*行510 é\nPaused/u);
 
@@ -852,7 +853,7 @@ test("Live output coalesces bursts, anchors to retained bytes and freezes at act
   for (let i = 0; i < 32; i++) write(block);
   assert.match(view.render(), /Paused output discarded[\s\S]*Paused · new output/u);
   panel.handleInput?.("\u001b[F");
-  assert.match(view.render(), /行511 é\nFollowing output/u);
+  assert.match(view.render(), /行511 é\nFollowing/u);
   // Reflow around a position inside a long line without moving that position.
   view.terminal.rows = 15;
   write(Buffer.from("0123456789ABCDEFGHIJ\n"));
@@ -899,7 +900,7 @@ test("Only an open detail listens; session shutdown dismisses running and timed-
     const panel = view.panel();
     assert.ok(panel);
     panel.handleInput?.("\r");
-    assert.match(view.render(), /Following output/u);
+    assert.match(view.render(), /Following/u);
     panel.handleInput?.("\u001b");
     const list = view.render();
     const renders = view.renders();
@@ -908,7 +909,7 @@ test("Only an open detail listens; session shutdown dismisses running and timed-
     assert.equal(view.renders(), renders);
     assert.equal(view.render(), list);
     panel.handleInput?.("\r");
-    assert.match(view.render(), /updated\nFollowing output/u);
+    assert.match(view.render(), /updated\nFollowing/u);
     if (timeout) {
       await waitFor(() => job.result);
       assert.match(view.render(), /timeout \(0\.01s\)/u);

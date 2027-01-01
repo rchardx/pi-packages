@@ -1,11 +1,13 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { type Component, matchesKey, Text } from "@earendil-works/pi-tui";
+import { type Component, Text } from "@earendil-works/pi-tui";
 import { formatDuration, singleLine } from "../../../shared/agents/text.ts";
+import { agentDetail } from "../../../shared/ui/agent.ts";
 import { sanitizeToolText } from "../../../shared/ui/inline.ts";
 import {
   panelItem,
   panelList,
   panelMarkdown,
+  panelNavigation,
   panelScroll,
   renderPanel,
   showPanel,
@@ -26,13 +28,8 @@ export function inspectSwarm(
   setViewer: (viewer: SwarmViewer | undefined) => void,
 ) {
   return showPanel(ctx, (tui, theme, keys, close) => {
-    const cancel = keys.getKeys("tui.select.cancel")[0];
-    const confirm = keys.getKeys("tui.select.confirm")[0];
-    const tab = keys.getKeys("tui.input.tab")[0];
-    const arrows = [keys.getKeys("tui.select.up")[0], keys.getKeys("tui.select.down")[0]]
-      .filter(Boolean)
-      .join("/");
-    const workerList = panelList(keys, 3, "clamp");
+    const nav = panelNavigation(keys);
+    const workerList = panelList(keys, 3, "wrap");
     const postList = panelList(keys, 2, "clamp");
     let boardTab = false;
     const picker = () => (boardTab ? postList : workerList);
@@ -70,7 +67,6 @@ export function inspectSwarm(
       const { rows, departed, count, index } = list();
       const selected = rows[index];
       const paused = getBoard()?.isPeerWakePaused;
-      const hints = [`${cancel ?? "escape"} ${detail ? "back" : "close"}`];
       // Board changes request a render directly; tick only for visible cycle times.
       if (!boardTab && count && (!detail || (!paused && selected !== departed))) {
         clock ??= setInterval(() => tui.requestRender(), 1000).unref();
@@ -78,10 +74,12 @@ export function inspectSwarm(
         clearInterval(clock);
         clock = undefined;
       }
+      function state(worker: InspectorWorker) {
+        return worker === departed ? "left" : worker.state;
+      }
       function heading(worker: InspectorWorker) {
-        const state = worker === departed ? "left" : worker.state;
         const role = worker.role ? ` · ${singleLine(worker.role)}` : "";
-        return `@${worker.name} · ${state}${role}`;
+        return `@${worker.name} · ${state(worker)}${role}`;
       }
       function elapsed(worker: InspectorWorker) {
         return worker === departed ? "" : `cycle ${formatDuration(worker.elapsedMs)}`;
@@ -92,28 +90,32 @@ export function inspectSwarm(
 
       if (detail && selected !== undefined) {
         let title: string;
+        let shortTitle: string;
         let status: string;
+        let cycle = "";
         let content: string | readonly Component[];
         if (typeof selected === "number") {
           title = "Swarm · Board";
+          shortTitle = "Board";
           status = `${count} recent`;
           content = expired(selected);
         } else if ("brief" in selected) {
-          title = `Swarm · @${selected.name}`;
-          status = selected === departed ? "left" : `${selected.state} · ${elapsed(selected)}`;
-          const liveWorking = selected !== departed && selected.state === "working";
+          shortTitle = `@${selected.name}`;
+          title = `Swarm · ${shortTitle}`;
+          status = state(selected);
+          cycle = elapsed(selected);
+          const liveWorking = status === "working";
           const progress = liveWorking ? selected.progress : undefined;
-          const sections = [heading(selected)];
-          if (progress) {
-            sections.push(
-              `Turns  ${progress.requests} · ${theme.fg("muted", `${progress.tokens} tokens`)}`,
-            );
-          }
-          sections.push(theme.fg("accent", "Brief"), sanitizeToolText(selected.brief.message));
-          if (liveWorking) {
-            sections.push(theme.fg("accent", "Recent activity"), ...formatActivityLines(progress));
-          }
-          workerHeadView.setText(sections.join("\n"));
+          workerHeadView.setText(
+            agentDetail(
+              theme,
+              selected.role,
+              progress,
+              "Brief",
+              sanitizeToolText(selected.brief.message),
+              liveWorking ? formatActivityLines(progress) : undefined,
+            ),
+          );
           const components: Component[] = [
             workerHeadView,
             ...markdown("Latest output", progress?.partial),
@@ -136,18 +138,18 @@ export function inspectSwarm(
           }
           content = components;
         } else {
-          title = `Swarm · Board · #${selected.id}`;
+          shortTitle = `#${selected.id}`;
+          title = `Swarm · Board · ${shortTitle}`;
           status = `${count} recent`;
           content = markdown(postHeading(selected), selected.message);
         }
         const { lines, position } = scroll.render(width, height, content);
-        if (position) {
-          if (arrows) hints.push(`${arrows} scroll`);
-          hints.push(position);
-        }
+        const hints = [nav.back, ...nav.scrollHints(position)];
         return {
           title,
-          status: paused ? PAUSED : status,
+          shortTitle,
+          status: paused ? `${status} · ${PAUSED}` : status,
+          elapsed: paused ? "" : cycle,
           hints,
           lines,
         };
@@ -160,7 +162,7 @@ export function inspectSwarm(
             panelItem(theme, width, current, heading(row), elapsed(row)),
             theme.fg("muted", row.briefSummary),
           ];
-          if (row !== departed && row.state === "working") {
+          if (state(row) === "working") {
             item.push(theme.fg("muted", formatActivity(row.progress)));
           }
           return item;
@@ -179,18 +181,17 @@ export function inspectSwarm(
               : "No swarm workers active.",
         );
       }
-      if (tab) hints.push(`${tab} ${boardTab ? "Workers" : "Board"}`);
-      if (confirm && selected && typeof selected !== "number") hints.push(`${confirm} view`);
-      if (arrows && rows.length > 1) hints.push(`${arrows} select`);
-      if (position) hints.push(position);
+      const hints = nav.list(rows.length, position, {
+        tab: boardTab ? "Workers" : "Board",
+        canView: typeof selected !== "number",
+      });
       const active = boardTab ? "Board" : "Workers";
       const tabs = boardTab ? "Swarm · Workers  [Board]" : "Swarm · [Workers]  Board";
-      // Keep the current tab visible when the count and both tabs won't fit.
-      if (width < 24 && !paused) return { title: active, hints, lines };
       const workers = count ? `${count} active` : isActive() ? "idle" : "inactive";
       const status = boardTab ? `${count} recent` : workers;
       return {
-        title: width < 42 ? active : tabs,
+        title: tabs,
+        shortTitle: active,
         status: paused ? PAUSED : status,
         hints,
         lines,
@@ -204,7 +205,7 @@ export function inspectSwarm(
       },
       invalidate: scroll.invalidate,
       handleInput(data) {
-        if (keys.matches(data, "tui.select.cancel") || (!cancel && matchesKey(data, "escape"))) {
+        if (nav.isCancel(data)) {
           if (!detail) return close();
           detail = false;
         } else if (keys.matches(data, "tui.select.confirm")) {

@@ -70,7 +70,7 @@ command and its last nonblank output line:
 
   npm test                                                   18s
     bg_a812c903 · No output yet.
-── escape close · enter view · up/down select ──────────────────
+── esc close · enter view · ↑↓ select ──────────────────────────
 ```
 
 Up/Down selects a job and scrolls as needed. Page Up/Down and Home/End

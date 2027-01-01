@@ -632,7 +632,7 @@ test("/context snapshots the active window without sending a prompt or consuming
     output(),
     /Tool results\s+█{25}░{7}\s+~198\s+79%\nConversation\s+█{6}░{26}\s+~50\s+20%\nOther\s+░{32}\s+~2\s+<1%/u,
   );
-  assert.match(output(), /── tab tools · escape close .*──\s+─+\s+preserve me/u);
+  assert.match(output(), /── esc close · tab tools .*──\s+─+\s+preserve me/u);
   assert.doesNotMatch(output(), /inactive|latest/u);
   const reads = projection.mock.callCount();
   usage = { tokens: 84_000, contextWindow: 200_000, percent: 42 };
@@ -642,7 +642,7 @@ test("/context snapshots the active window without sending a prompt or consuming
   assert.match(output(), /read\s+×2 █{19}░{13}\s+~120\s+61%/u);
   assert.match(output(), /Other tools ×1 █░{31}\s+~8\s+4%/u);
   assert.match(output(), /~110\s+read\s+~40\s+bash\s+~20\s+grep\s+~10\s+read\s+~10\s+edit/u);
-  assert.match(output(), /tab back · escape close/u);
+  assert.match(output(), /esc close · tab back/u);
   assert.doesNotMatch(output(), /~8\s+write/u);
   clear();
   setColumns(30);
@@ -830,7 +830,7 @@ for (const tuiMode of ["regular", "fullscreen"] as const) {
     clear();
     input("j");
     await t.waitFor(() => assert.match(output(), /Largest retained tool results/u));
-    assert.match(output(), /t tools · q close/u);
+    assert.match(output(), /q close · t tools/u);
     clear();
     input("t");
     await t.waitFor(() => assert.match(output(), /Tool results by type/u));
@@ -930,7 +930,7 @@ test("the working clock follows stream phases and tool batches, not individual e
     "Thinking · 1s",
   ]);
   t.mock.timers.tick(82_000);
-  assert.equal(labels.at(-1), "Thinking · 1m 23s");
+  assert.equal(labels.at(-1), "Thinking · 1m23s");
   labels.length = 0;
   await stream("text_start");
   await stream("toolcall_start");

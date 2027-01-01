@@ -55,10 +55,11 @@ between **Workers** and **Board**.
   generation phase (`Thinking…` / `Responding…`), or last tool outcome. Press
   Enter for the full brief and previews of recent posts sent or received during
   this assignment. While `working`, the detail view also shows turns, tokens,
-  recent tool activity and the latest completed assistant text as Markdown.
-  These values reset when the worker wakes. A selected worker that exits
-  stays marked `left` with its original brief until you move the selection, even
-  if another worker joins under the same name.
+  recent activity and the latest completed assistant text as Markdown.
+  Running calls or the current phase appear before completed calls, which
+  are listed newest first. These values reset when the worker wakes.
+  A selected worker that exits stays marked `left` with its original brief
+  until you move the selection, even if another worker joins under the same name.
 - **Board** shows the latest 16 posts, including assignments, with the newest
   selected initially. Each preview shows the sender, recipients, and message.
   Press Enter to read the full post as Markdown. New posts don't move your

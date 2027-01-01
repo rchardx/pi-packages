@@ -81,10 +81,54 @@ export function showPanel(
 
 interface Panel {
   title: string;
+  /** Object or active tab to keep when the full title and status won't fit. */
+  shortTitle?: string;
   status?: string;
+  elapsed?: string;
   lines: readonly string[];
   /** Most important first. Omit whole optional hints rather than clipping shortcuts. */
   hints: readonly string[];
+}
+
+/** Use the same bindings for navigation and the shortcuts shown in the panel. */
+export function panelNavigation(keys: KeybindingsManager) {
+  const cancel = keys.getKeys("tui.select.cancel")[0];
+  const exit = !cancel || cancel === "escape" ? "esc" : cancel;
+  const confirm = keys.getKeys("tui.select.confirm")[0];
+  const tab = keys.getKeys("tui.input.tab")[0];
+  const up = keys.getKeys("tui.select.up")[0];
+  const down = keys.getKeys("tui.select.down")[0];
+  const arrows = up === "up" && down === "down" ? "↑↓" : [up, down].filter(Boolean).join("/");
+  const close = `${exit} close`;
+  const scroll = arrows ? `${arrows} scroll` : undefined;
+  return {
+    confirm,
+    tab,
+    close,
+    back: `${exit} back`,
+    cancel: `${exit} cancel`,
+    scroll,
+    scrollHints(position?: string) {
+      return position ? [scroll, position].filter((item): item is string => Boolean(item)) : [];
+    },
+    isCancel(data: string) {
+      return keys.matches(data, "tui.select.cancel") || (!cancel && matchesKey(data, "escape"));
+    },
+    list(
+      count: number,
+      position?: string,
+      options: { tab?: string; canView?: boolean; hasSelection?: boolean } = {},
+    ) {
+      const hints = [close];
+      if (tab && options.tab) hints.push(`${tab} ${options.tab}`);
+      if (!count) return hints;
+      const { hasSelection = true, canView = true } = options;
+      if (confirm && hasSelection && canView) hints.push(`${confirm} view`);
+      if (arrows && (!hasSelection || count > 1)) hints.push(`${arrows} select`);
+      if (position) hints.push(position);
+      return hints;
+    },
+  };
 }
 
 /** One selectable heading. Keep room for the label before optional metadata. */
@@ -230,28 +274,38 @@ export function renderPanel(
 ) {
   const height = Math.max(1, Math.floor(rows * 0.4));
   const available = Math.max(1, height - 2);
-  const { title, status, lines, hints } = layout(width, available);
+  const { title, shortTitle, status, elapsed, lines, hints } = layout(width, available);
   const body = lines.slice(0, available).map((line) => truncateToWidth(line, width, "…"));
   if (height === 1) return body;
 
   const rule = (count: number) => theme.fg("borderMuted", "─".repeat(count));
-  function divider(label: string, color: "accent" | "dim", right?: string) {
-    const gap = width - visibleWidth(label) - visibleWidth(right ?? "") - 8;
-    if (right && gap > 0) {
-      return `${rule(2)} ${theme.fg(color, label)} ${rule(gap)} ${theme.fg("muted", right)} ${rule(2)}`;
-    }
-    const text = right ?? label;
-    const remaining = width - visibleWidth(text) - 4;
-    if (remaining < 2) return theme.fg(color, truncateToWidth(text, width, "…"));
-    return `${rule(2)} ${theme.fg(color, text)} ${rule(remaining)}`;
+  function divider(label: string, color: "accent" | "dim") {
+    const remaining = width - visibleWidth(label) - 4;
+    if (remaining < 2) return theme.fg(color, truncateToWidth(label, width, "…"));
+    return `${rule(2)} ${theme.fg(color, label)} ${rule(remaining)}`;
   }
 
-  const header = divider(title, "accent", status);
+  function renderHeader() {
+    if (!status) return divider(title, "accent");
+    const full = elapsed ? `${status} · ${elapsed}` : status;
+    const compact = visibleWidth(title) + visibleWidth(full) + 9 > width;
+    const label = compact && shortTitle ? shortTitle : title;
+    const room = width - visibleWidth(label);
+    if (room < 4) return divider(label, "accent");
+    const right = visibleWidth(full) + 2 <= room ? full : status;
+    const gap = room - visibleWidth(right) - 8;
+    const left = theme.fg("accent", label);
+    const value = theme.fg("muted", truncateToWidth(right, room - 2, "…"));
+    if (gap < 1) return `${left}  ${value}`;
+    return `${rule(2)} ${left} ${rule(gap)} ${value} ${rule(2)}`;
+  }
+
+  const header = renderHeader();
   if (height === 2) return [header, ...body];
   let hint = "";
   for (const item of hints) {
     const next = hint ? `${hint} · ${item}` : item;
-    if (hint && visibleWidth(next) > width - 6) break;
+    if (hint && visibleWidth(next) > width) continue;
     hint = next;
   }
   return [header, ...body, divider(hint, "dim")];

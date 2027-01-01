@@ -8,11 +8,12 @@ import type {
 import {
   type Component,
   Container,
-  sliceByColumn,
   Spacer,
+  sliceByColumn,
   Text,
   visibleWidth,
 } from "@earendil-works/pi-tui";
+import { formatDuration } from "../agents/text.ts";
 import { INLINE_SGR_RESET, sanitizeToolText } from "./inline.ts";
 import { pathLabel } from "./path.ts";
 
@@ -53,7 +54,7 @@ const icons = {
   success: ["muted", "✓"],
   error: ["error", "✗"],
   warning: ["warning", "!"],
-  cancelled: ["muted", "-"],
+  cancelled: ["warning", "-"],
   skipped: ["muted", "-"],
   message: ["accent", "→"],
 } as const;
@@ -91,18 +92,7 @@ export function padComponent(inner: Component, outputPad: number): Component {
   };
 }
 
-function formatDuration(ms: number | undefined): string | undefined {
-  if (ms === undefined || !Number.isFinite(ms) || ms < 0) return undefined;
-  const seconds = ms / 1000;
-  if (seconds < 60) return `${seconds.toFixed(1)}s`;
-  const totalSeconds = Math.floor(seconds);
-  const minutes = Math.floor(totalSeconds / 60);
-  const remainder = totalSeconds % 60;
-  if (minutes < 60) return `${minutes}m ${remainder}s`;
-  return `${Math.floor(minutes / 60)}h ${minutes % 60}m ${remainder}s`;
-}
-
-function glyph(status: Outcome["status"], theme: Theme): string {
+export function statusGlyph(status: Outcome["status"], theme: Theme): string {
   const [color, icon] = icons[status];
   return theme.fg(color, icon);
 }
@@ -125,12 +115,16 @@ function metadata(
   options: Pick<MessageRenderOptions, "keyHint" | "expanded">,
   theme: Theme,
 ): string[] {
-  const duration = formatDuration(outcome.durationMs);
+  const ms = outcome.durationMs;
+  const duration =
+    ms !== undefined && Number.isFinite(ms) && ms >= 0
+      ? theme.fg("dim", formatDuration(ms, "result"))
+      : "";
   const hint =
     options.expanded || outcome.status === "error"
       ? options.keyHint("app.tools.expand", options.expanded ? "to collapse" : "to expand")
       : "";
-  return [outcome.meta ?? "", duration ? theme.fg("dim", duration) : "", hint].filter(Boolean);
+  return [outcome.meta ?? "", duration, hint].filter(Boolean);
 }
 
 function expanded(
@@ -141,7 +135,7 @@ function expanded(
 ): Component {
   const view = new Container();
   const title = call
-    ? `${glyph(outcome.status, theme)} ${heading(call, theme)}${call.suffix ?? ""}`
+    ? `${statusGlyph(outcome.status, theme)} ${heading(call, theme)}${call.suffix ?? ""}`
     : "";
   const header = [
     title,
@@ -165,7 +159,7 @@ function compactLine(
   theme: Theme,
 ): (width: number) => string {
   const flat = (text: string) => text.replace(/\r\n?|\n/gu, " ⏎ ").replaceAll("\t", "   ");
-  const prefix = `${glyph(outcome.status, theme)} `;
+  const prefix = `${statusGlyph(outcome.status, theme)} `;
   const detail = flat(outcome.summaryDetail ?? "");
   const label = call ? flat(title(call, theme)) : flat(outcome.summary) + detail;
   const path = call?.path ? flat(sanitizeToolText(call.path)) : "";
@@ -324,7 +318,7 @@ export function compactTool<Args = unknown, Details = unknown>(owner: {
   function expandedCall(args: Args, theme: Theme, context: CompactContext<Args>) {
     const state: RowState = context.state;
     if (owner.expandedCall) {
-      const icon = glyph(
+      const icon = statusGlyph(
         context.isError ? "error" : context.isPartial ? "pending" : "success",
         theme,
       );
@@ -380,7 +374,8 @@ export function compactTool<Args = unknown, Details = unknown>(owner: {
         return new Container();
       }
       // A default expanded heading shows just the arguments: the result owns its actual status.
-      if (!owner.expandedCall) outcome.summary = `${glyph(outcome.status, theme)} ${parts.summary}`;
+      if (!owner.expandedCall)
+        outcome.summary = `${statusGlyph(outcome.status, theme)} ${parts.summary}`;
       const output = expanded(undefined, outcome, context, theme);
       if (!state.compactCall) return output;
       // HTML toggles only results. Include the full call alongside the expanded result.

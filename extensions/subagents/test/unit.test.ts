@@ -336,6 +336,7 @@ test("live diagnostics stay out of reports and unfinished calls remain unconfirm
   assert.equal(isProgress(progress), true);
   assert.equal(isProgress({ ...progress, phase: "paused" }), false);
   assert.equal(formatActivity(progress), "… read src a.ts");
+  assert.deepEqual(formatActivityLines(progress), ["  … read src a.ts", "  ✓ grep TODO in src"]);
   const partial = formatPartialProgress(progress);
   assert.equal(
     partial,
@@ -354,9 +355,9 @@ test("live diagnostics stay out of reports and unfinished calls remain unconfirm
   assert.equal(formatActivity({ activity }), "✗ read src a.ts — ENOENT: missing");
   assert.equal(formatActivity(next), "Thinking…");
   assert.deepEqual(formatActivityLines(next), [
-    "  ✓ grep TODO in src",
+    "  Thinking…",
     "  ✗ read src a.ts — ENOENT: missing",
-    "  … Thinking…",
+    "  ✓ grep TODO in src",
   ]);
   assert.equal(
     formatPartialProgress(next),
@@ -450,7 +451,11 @@ test("activity, assistant text and IPC stay bounded independently and reject inv
       result: { content: [{ type: "text", text: i % 2 ? long : '"'.repeat(500) }] },
       isError: true,
     });
-    if (i === 1) assert.equal(formatActivity({ activity: calls.snapshot() }), "… 1 tool running");
+    if (i === 1) {
+      const progress = { activity: calls.snapshot() };
+      assert.equal(formatActivity(progress), "… 1 tool running");
+      assert.equal(formatActivityLines(progress)[0], "  … 1 tool running");
+    }
   }
   const failed = { ...base, activity: calls.snapshot(), partial: partialText(long.repeat(10)) };
   assert.equal(isProgress(failed), true);
@@ -525,11 +530,11 @@ test("result notifications show the terminal outcome and expand to usage and the
       const hint = icon === "✗" ? " · alt+o to expand" : "";
       assert.equal(
         wide,
-        `${" ".repeat(pad)}${icon} subagent ebb6911b (reviewer) · ${phrase} · Review changes Line 2 · 1m 12s${hint}`,
+        `${" ".repeat(pad)}${icon} subagent ebb6911b (reviewer) · ${phrase} · Review changes Line 2 · 1m12s${hint}`,
       );
       assert.ok(collapsed(40).includes(phrase));
       assert.ok(full.includes(CHILD_ID));
-      assert.match(full, /1 request · 95 tokens/u);
+      assert.match(full, /1 turn · 95 tokens/u);
       assert.ok(full.includes(status === "completed" ? "Clean pass." : "Recent activity"));
     }
   }
@@ -632,7 +637,7 @@ const toolCases = [
     cancelled,
     "- subagent_cancel ebb6911b",
     "cancelled",
-    "1 request · 42 tokens",
+    "1 turn · 42 tokens",
   ],
 ] as const;
 
@@ -753,7 +758,7 @@ test("waits distinguish scope, updates, idle and timeout, with one actual wait d
       { outcome: "timeout", ids, waitedMs: 2000 },
       "any ebb6911b, 11111111 · timeout · 2.0s",
     ],
-    [scoped, timeout, "all ebb6911b, 11111111  limit 300s · timeout · 1 still active · 5m 0s"],
+    [scoped, timeout, "all ebb6911b, 11111111  limit 300s · timeout · 1 still active · 5m0s"],
   ] as const) {
     assert.equal(toolRow(waitRenderer, args, details).compose()(), `✓ subagent_wait ${text}`);
   }

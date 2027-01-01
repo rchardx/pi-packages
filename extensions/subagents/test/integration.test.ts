@@ -821,18 +821,25 @@ test(
     await t.waitFor(() => assert.ok(view.render().includes(`› ${first.slice(0, 8)}`)), waitOptions);
     assert.equal(parentRequests(), beforeOpening);
     await writeFile(join(dir, "subagents.json"), JSON.stringify({ roles: { reviewer: {} } }));
-    const second = await delegate(session, "Second 行 é\u001b[31m\u202e\n sleeper", "reviewer");
+    const second = await delegate(
+      session,
+      `Second 行 é\u001b[31m\u202e\n sleeper ${"Inspect context carefully. ".repeat(12)}`,
+      "reviewer",
+    );
     assert.equal(statuses.get("subagents"), "subagents: 2 running");
     assert.ok(view.counts().renders > 0);
     const before = parentRequests();
     const messages = session.messages.length;
     const list = view.render();
     assert.match(list, /^Subagents ─+ 2 running ──\n› /u);
-    assert.match(list, /\n {4}First sleeper\n {4}.+\n\n {2}reviewer · /u);
-    assert.match(list, /\n {4}Second 行 é\uFFFD sleeper\n {4}.+\nq close · v view · k\/j select/u);
+    assert.match(list, /\n {4}First sleeper\n {4}.+\n\n {2}\w{8} · reviewer/u);
+    assert.match(
+      list,
+      /\n {4}Second 行 é\uFFFD sleeper .+\n {4}.+\nq close · v view · k\/j select/u,
+    );
     await t.waitFor(() => assert.match(view.render(), /3 turns · \d+s/u), waitOptions);
     view.key("k");
-    const selected = `› reviewer · ${second.slice(0, 8)}`;
+    const selected = `› ${second.slice(0, 8)} · reviewer`;
     view.terminal.rows = 20;
     assert.ok(view.render().includes(selected));
     assert.match(view.render(), /k\/j select · 2\/2/u);
@@ -840,40 +847,42 @@ test(
     assert.match(view.render(), /First sleeper[\s\S]*k\/j select · 1\/2/u);
     view.key("\u001b[F");
     view.terminal.rows = 30;
-    await t.waitFor(() => assert.match(view.render(20), /› 3 · \d+s/u), waitOptions);
+    assert.ok(view.render(20).includes(`› ${second.slice(0, 8)}`));
     view.key("j");
     assert.ok(view.render().includes(`› ${first.slice(0, 8)}`));
     view.key("j");
     view.key("\r");
     assert.ok(!view.render().includes(second));
     view.key("v");
-    view.terminal.rows = 35;
+    view.terminal.rows = 24;
     await t.waitFor(() => assert.match(view.render(), /… bash sleep 30/u), waitOptions);
+    assert.match(view.render(), /✗ bash cat sample.*exit 7 — Command exited with code 7/u);
+    view.terminal.rows = 40;
     const detail = view.render();
     assert.ok(detail.includes(second) && !detail.includes("First sleeper"));
-    assert.match(detail, /Turns +3\nTime +\d+s\n45 tokens/u);
+    assert.match(detail, /running · \d+s ──\nreviewer · 3 turns · 45 tokens/u);
     const later = Date.now() + 75_000;
     const clock = t.mock.method(Date, "now", () => later);
-    assert.match(view.render(20), /Turns +3\nTime +1m\d+s\n45 tokens/u);
+    assert.match(view.render(28), /^\w{8} +running · 1m\d+s/u);
     clock.mock.restore();
-    assert.match(detail, /Second 行 é\uFFFD sleeper/u);
     assert.match(
       detail,
-      /Recent activity\n {2}✓ bash true\n {2}✗ bash cat sample\.txt; exit 7 — Command exited with code 7\n {2}… bash sleep 30\nLatest output\nChecking retry path\./u,
+      /Recent activity\n {2}… bash sleep 30\n {2}✗ bash cat sample\.txt; exit 7 — Command exited with code 7\n {2}✓ bash true\nTask\nSecond 行 é\uFFFD sleeper [\s\S]*\nLatest output\nChecking retry path\./u,
     );
     view.terminal.rows = 15;
     for (const width of [1, 20, 120]) view.render(width);
     view.key("j");
     assert.ok(view.render().includes("Subagent ·"));
-    assert.doesNotMatch(view.render(), /Turns/u);
+    assert.doesNotMatch(view.render(), /45 tokens/u);
     view.key("\u001b[F");
     assert.match(view.render(), /Checking retry path\./u);
+    assert.ok(view.render().includes(second));
     view.key("\u001b[5~");
     assert.doesNotMatch(view.render(), /Checking retry path\./u);
     view.key("\u001b[6~");
     assert.match(view.render(), /Checking retry path\./u);
     view.key("\u001b[H");
-    assert.ok(view.render().includes(second));
+    assert.ok(view.render().includes(second.slice(0, 8)));
     view.key("q");
     assert.equal(view.counts().closed, 0);
     assert.ok(view.render().includes(selected));
@@ -925,7 +934,7 @@ test(
     await callTool(session, "subagent_send", { to: first, message: "Continue waiting." });
     await t.waitFor(() => {
       assert.ok(view.counts().renders > before);
-      assert.match(view.render(), /✓ subagent_wait\s+… subagent_wait/u);
+      assert.match(view.render(), /… subagent_wait\s+✓ subagent_wait/u);
     }, waitOptions);
     view.key("\u001b");
     await callTool(session, "subagent_send", { to: first, message: "FINISH_CHILD" });
@@ -938,7 +947,7 @@ test(
     const finished = view.render();
     assert.ok(finished.includes(first) && !finished.includes(second));
     assert.match(finished, /completed/u);
-    assert.match(finished, /Turns +3\nTime +\d+s\n45 tokens/u);
+    assert.match(finished, /completed · \d+s ──\n3 turns · 45 tokens/u);
     assert.match(finished, /Report\nFinal report\./u);
     assert.doesNotMatch(finished, /Recent activity|Processing/u);
     const later = Date.now() + 60_000;

@@ -16,7 +16,6 @@ import {
   cancelRenderer,
   type CancelDetails,
   type NotificationDetails,
-  formatDuration,
   isStartDetails,
   oneLine,
   renderNotification,
@@ -142,11 +141,7 @@ test("stop claims a job immediately and shutdown waits for every in-flight exit"
   assert.deepEqual(completed, [natural]);
 });
 
-test("VT500 sanitizers, durations and bounded output summaries preserve display text", () => {
-  assert.equal(formatDuration(45_000), "45s");
-  assert.equal(formatDuration(72_000), "1m12s");
-  assert.equal(formatDuration(271_500_000), "75h25m");
-
+test("VT500 sanitizers and bounded output summaries preserve display text", () => {
   assert.equal(sanitizeDisplay("line 1\t🚀\nline 2"), "line 1\t🚀\nline 2");
   for (const [raw, expected] of [
     [
@@ -293,7 +288,7 @@ test("standalone completion rows retain the job lifetime, actual outcome and exp
     const collapsed = render(details);
     assert.ok(collapsed);
     const ok = status === "exit 0";
-    const expected = ` ${ok ? "✓" : "✗"} background ${jobId} · ${status} · npm test 测试 e\u0301 ⏎ second · 1m 12s${ok ? "" : " · ctrl+o to expand"}`;
+    const expected = ` ${ok ? "✓" : "✗"} background ${jobId} · ${status} · npm test 测试 e\u0301 ⏎ second · 1m12s${ok ? "" : " · ctrl+o to expand"}`;
     for (const width of [120, 2, 16, 36, 40, 60, 80, 120]) {
       const lines = collapsed.render(width);
       const row = assertCompactRow(lines, width);
@@ -318,5 +313,8 @@ test("standalone completion rows retain the job lifetime, actual outcome and exp
   const missingExit = { ...details, exitCode: unsafe } as unknown as NotificationDetails;
   assert.match(assertCompactRow(render(missingExit)?.render(100) ?? [], 100), /exit \?/u);
   const aborted = { ...details, outcome: "aborted" as const, tail: "" };
-  assert.match(assertCompactRow(render(aborted)?.render(100) ?? [], 100), /aborted/u);
+  assert.match(
+    assertCompactRow(render(aborted)?.render(100) ?? [], 100),
+    /^ - background .* · cancelled/u,
+  );
 });

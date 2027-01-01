@@ -80,26 +80,27 @@ or building unpadded expanded components.
 
 ### Inspector panels
 
-The `/background`, `/subagents`, `/swarm`, `/context` and `/trace` inspectors open
+The `/background`, `/subagents`, `/swarm`, `/btw`, `/context` and `/trace` inspectors open
 above the editor. They span the terminal width without covering the conversation or
 replacing the draft. The panel takes at most 40% of the rows (minimum one).
-The title and shortcuts sit in horizontal rules when space allows. A `›`
-marks the selection without a background highlight.
+The header keeps the panel name, active tab or selected ID visible on
+narrow screens. Horizontal rules and elapsed times appear when space permits.
+A `›` marks the selection without a background highlight.
 
-Job, agent and Swarm lists separate entries with a blank line and indent
-details under bold headings. Up/Down moves the selection, scrolling only
-at the viewport edges. Page Up/Down moves by a page of entries; Home/End
-jumps to either end. When the list scrolls, the shortcut bar shows the
-position (for example `3/5`) if it fits.
+Up/Down wraps in the job, subagent, worker and BTW topic lists. On the Swarm
+board and request trace it stops at the oldest or newest entry. Page Up/Down
+moves by a page of entries. Home/End jumps to either end. Enter opens the
+selected item. The shortcut bar follows Pi's keybindings and shows the
+position (for example `3/5`) when space permits.
 
 The panel owns navigation until closed. A blocking question temporarily
 takes its place; the panel resumes when focus returns to the editor.
 Closing the panel returns keyboard input to the unchanged draft.
 
 The [shared panel module](../../shared/ui/panel.ts) provides `showPanel` for mounting and
-focus, `renderPanel` for layout, `panelItem` for headings, `panelSelection` and `panelList`
-for list navigation, and `panelScroll` for scrollable detail viewports. Callers own
-selection and updates.
+focus, `renderPanel` for layout, `panelNavigation` for shortcuts, `panelItem` for
+headings, `panelSelection` and `panelList` for list navigation, and `panelScroll` for
+scrollable detail viewports. Callers own selection and updates.
 
 ### Request trace
 
@@ -194,7 +195,7 @@ or fullscreen TUI mode to expand or collapse all tool rows.
 ## Behavior notes
 
 - **Working indicator.** The existing spinner shows the current phase and its
-  elapsed time, for example `Thinking · 1m 23s`. A turn starts as `Working`,
+  elapsed time, for example `Thinking · 1m23s`. A turn starts as `Working`,
   then shows `Waiting for response` when Pi prepares the provider request.
   Reasoning and text stream events select `Thinking` and `Responding`; tool
   arguments use `Working` until execution starts. `Running tools` covers the

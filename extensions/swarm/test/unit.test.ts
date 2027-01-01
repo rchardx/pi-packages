@@ -684,9 +684,10 @@ test("Board tracks post IDs through late startup, remapped navigation and live u
     }),
   );
   assert.match(view.render(), /\[Workers\].*Board[\s\S]*b Board/u);
-  view.key("j");
+  view.key("k"); // Roster navigation wraps to the last worker.
   view.key("b");
   view.terminal.rows = 18;
+  view.key("j"); // Board navigation stops at the newest post.
   assert.match(view.render(18), /Board[\s\S]*› #3/u);
   assert.match(
     view.render(),
@@ -804,9 +805,15 @@ test("Workers follows the selected assignment across roster changes, eviction an
     phase: "thinking",
     partial: "**Draft** notes.",
     activity: {
-      total: 1,
+      total: 8,
       running: 0,
-      entries: [{ summary: "bash test", state: "error", diagnostic: "exit 1" }],
+      entries: [
+        ...Array.from({ length: 7 }, (_, i) => ({
+          summary: `read file-${i}`,
+          state: "ok" as const,
+        })),
+        { summary: "bash test", state: "error", diagnostic: "exit 1" },
+      ],
     },
   });
   assert.ok(view.renders() > beforeProgress);
@@ -817,12 +824,14 @@ test("Workers follows the selected assignment across roster changes, eviction an
   );
   assert.doesNotMatch(JSON.stringify(board.consumeStatus()), /Thinking…|Draft|exit 1|progress/u);
   view.key("v");
-  assert.match(view.render(), /Turns {2}2 · 34 tokens\nBrief\nInspect/u);
-  view.key("\u001b[F");
+  view.terminal.rows = 24;
   assert.match(
     view.render(),
-    /Recent activity\n {2}✗ bash test — exit 1\n {2}… Thinking…\nLatest output\nDraft notes\./u,
+    /^Swarm · @second ─+ working · cycle 0s ──\nexplorer · 2 turns · 34 tokens\nRecent activity\n {2}Thinking…\n {2}✗ bash test — exit 1\n {2}✓ read file-6/u,
   );
+  view.key("\u001b[F");
+  assert.match(view.render(), /END_MARKER\nLatest output\nDraft notes\./u);
+  view.terminal.rows = 30;
   view.key("q");
   const renders = view.renders();
   t.mock.timers.tick(2000);
@@ -838,6 +847,7 @@ test("Workers follows the selected assignment across roster changes, eviction an
   view.key("v");
   view.terminal.rows = 15;
   for (const width of [1, 20, 80]) view.render(width);
+  assert.match(view.render(40), /^@second ─+ waiting · cycle 2s/u);
   assert.match(view.render(), /Brief\nInspect[\s\S]*k\/j scroll/u);
   view.key("\u001b[6~");
   assert.match(view.render(), /END_MARKER/u);
@@ -847,14 +857,14 @@ test("Workers follows the selected assignment across roster changes, eviction an
   await board.kill("second");
   const replacement = await add("second", { brief: "Replacement" });
   view.key("v");
-  assert.match(view.render(), /@second · left · explorer/u);
+  assert.match(view.render(), /@second ─+ left ──\nexplorer/u);
   assert.doesNotMatch(view.render(), /Replacement/u);
   view.key("q");
   view.key("j");
   assert.match(view.render(), /› @second · working[\s\S]*Replacement/u);
   view.key("v");
   replacement.request.onExit?.({ status: "completed", report: "Exited", requests: 1, tokens: 1 });
-  assert.match(view.render(), /@second · left[\s\S]*Replacement/u);
+  assert.match(view.render(), /@second ─+ left[\s\S]*Replacement/u);
   view.key("q");
   view.key("q");
   await view.done;

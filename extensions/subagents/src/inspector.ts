@@ -1,10 +1,12 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { matchesKey, Text } from "@earendil-works/pi-tui";
+import { Text } from "@earendil-works/pi-tui";
 import { formatDuration } from "../../../shared/agents/text.ts";
+import { agentDetail, turnCount } from "../../../shared/ui/agent.ts";
 import {
   panelItem,
   panelList,
   panelMarkdown,
+  panelNavigation,
   panelScroll,
   renderPanel,
   showPanel,
@@ -20,12 +22,10 @@ function statusOf(task: Task) {
 
 function describe(task: Task) {
   const progress = task.execution?.progress;
-  const { requests = 0, tokens = 0 } = task.result ?? progress ?? {};
-  const elapsedMs = Math.max(0, (task.finishedAt ?? Date.now()) - task.startedAt);
+  const usage = task.result ?? progress ?? { requests: 0, tokens: 0 };
   return {
-    turns: requests,
-    tokens,
-    elapsed: formatDuration(elapsedMs),
+    usage,
+    elapsed: formatDuration((task.finishedAt ?? Date.now()) - task.startedAt),
     task: activitySummary(task.task),
     progress,
     status: statusOf(task),
@@ -37,16 +37,13 @@ export async function inspectSubagents(ctx: ExtensionContext, tasks: Tasks, firs
     ctx,
     // Keep the selected task across list updates and detail navigation.
     (tui, theme, keys, close) => {
-      const cancel = keys.getKeys("tui.select.cancel")[0];
-      const confirm = keys.getKeys("tui.select.confirm")[0];
-      const up = keys.getKeys("tui.select.up")[0];
-      const down = keys.getKeys("tui.select.down")[0];
-      const arrows = [up, down].filter(Boolean).join("/");
+      const nav = panelNavigation(keys);
       const picker = panelList(keys, 3, "wrap");
       let selected = first;
       let detail = false;
       const scroll = panelScroll(tui, keys);
       const metaView = new Text("", 0, 0);
+      const idView = new Text("", 0, 0);
       const markdown = panelMarkdown(theme);
       const unwatch = tasks.watch((event) => {
         if (event === "shutdown") close();
@@ -64,29 +61,28 @@ export async function inspectSubagents(ctx: ExtensionContext, tasks: Tasks, firs
 
       function renderDetail(width: number, height: number) {
         const info = describe(selected);
-        const meta = [
-          `Turns  ${info.turns}`,
-          `Time   ${info.elapsed}`,
-          theme.fg("muted", `${info.tokens} tokens`),
-          selected.role ? `${activitySummary(selected.role)} · ${selected.id}` : selected.id,
-          `${theme.fg("accent", "Task")}  ${info.task}`,
-        ];
-        if (!info.status) {
-          meta.push(theme.fg("accent", "Recent activity"), ...formatActivityLines(info.progress));
-        }
-        metaView.setText(meta.join("\n"));
+        const shortTitle = selected.id.slice(0, 8);
+        metaView.setText(
+          agentDetail(
+            theme,
+            selected.role,
+            info.usage,
+            "Task",
+            info.task,
+            info.status ? undefined : formatActivityLines(info.progress),
+          ),
+        );
+        idView.setText(theme.fg("muted", `ID  ${selected.id}`));
         const output = info.status
           ? markdown("Report", selected.result?.report.trim())
           : markdown("Latest output", info.progress?.partial);
-        const { lines, position } = scroll.render(width, height, [metaView, ...output]);
-        const hints = [`${cancel ?? "escape"} back`];
-        if (position) {
-          if (arrows) hints.push(`${arrows} scroll`);
-          hints.push(position);
-        }
+        const { lines, position } = scroll.render(width, height, [metaView, ...output, idView]);
+        const hints = [nav.back, ...nav.scrollHints(position)];
         return {
-          title: `Subagent · ${selected.id.slice(0, 8)}`,
+          title: `Subagent · ${shortTitle}`,
+          shortTitle,
           status: info.status ?? "running",
+          elapsed: info.elapsed,
           lines,
           hints,
         };
@@ -97,25 +93,15 @@ export async function inspectSubagents(ctx: ExtensionContext, tasks: Tasks, firs
         const { lines, position } = picker.render(rows, index, height, (task, current) => {
           const info = describe(task);
           const id = task.id.slice(0, 8);
-          const label = task.role ? `${activitySummary(task.role)} · ${id}` : id;
-          const metadata = `${info.turns} turn${info.turns === 1 ? "" : "s"} · ${info.elapsed}`;
-          const compact = width < metadata.length + 20;
+          const label = task.role ? `${id} · ${task.role}` : id;
+          const metadata = `${turnCount(info.usage.requests)} · ${info.elapsed}`;
           return [
-            panelItem(
-              theme,
-              width,
-              current,
-              compact ? `${info.turns} · ${info.elapsed}  ${id}` : label,
-              compact ? "" : metadata,
-            ),
+            panelItem(theme, width, current, label, metadata),
             info.task,
             theme.fg("muted", info.status ?? formatActivity(info.progress)),
           ];
         });
-        const hints = [`${cancel ?? "escape"} close`];
-        if (confirm) hints.push(`${confirm} view`);
-        if (arrows) hints.push(`${arrows} select`);
-        if (position) hints.push(position);
+        const hints = nav.list(rows.length, position);
         return { title: "Subagents", status: `${running} running`, lines, hints };
       }
 
@@ -123,7 +109,7 @@ export async function inspectSubagents(ctx: ExtensionContext, tasks: Tasks, firs
         dispose: unwatch,
         invalidate: scroll.invalidate,
         handleInput(data) {
-          if (keys.matches(data, "tui.select.cancel") || (!cancel && matchesKey(data, "escape"))) {
+          if (nav.isCancel(data)) {
             if (!detail) return close();
             detail = false;
           } else if (detail) {

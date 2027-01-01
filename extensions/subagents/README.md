@@ -58,20 +58,22 @@ without covering the conversation:
     Implement config validation and run tests.
     … bash npm test (+1 more)
 
-  explorer · 6ba7b810                              2 turns · 18s
+  6ba7b810 · explorer                              2 turns · 18s
     Review documentation changes.
     ✓ read README.md
-── escape close · enter view · up/down select ──────────────────
+── esc close · enter view · ↑↓ select ──────────────────────────
 ```
 
-Each heading shows the model turn count and elapsed time, including startup.
+Each heading starts with a short ID and shows the role, model turn count
+and elapsed time (including startup) when space permits.
 Up/Down selects a child and scrolls as needed. Page Up/Down and Home/End
-navigate longer lists. Press Enter to see the turn count, elapsed time, token
-count, full UUID, task preview, up to eight recent tool calls, and the latest
-completed assistant message rendered as Markdown. Elapsed time updates on redraw
-without polling. If the selected child finishes, its status, final usage, and
-available report stay visible with elapsed time frozen until you change
-selection or close the list.
+navigate longer lists. Press Enter for status, elapsed time, usage, recent
+activity, the task preview and the latest completed assistant message as
+Markdown. While the child runs, activity shows running calls or the current
+generation phase first, then completed calls newest first. It retains up to
+eight calls. Press End to reach the full UUID. Elapsed time updates on redraw
+without polling. When the selected child finishes, its status, final usage,
+report and elapsed time stay visible until you change selection or close the list.
 
 Scroll long details with Up/Down, Page Up/Down, or Home/End. Esc returns to the
 list or closes it without stopping a child. The inspector respects Pi's
@@ -110,7 +112,7 @@ messages and results count separately from launch and management calls.
 
 Press `Ctrl+O` (`app.tools.expand`) to see full UUIDs, tasks, wait targets and
 outcomes. A `subagent:message` shows both endpoints and the Markdown body.
-A `subagent:result` includes elapsed time, request and token counts, and the
+A `subagent:result` includes elapsed time, model turn and token counts, and the
 available report, including partial progress if the run was interrupted.
 `(completion unconfirmed)` means the last update recorded the tool's start
 but not its outcome. Do not assume the tool stopped when the child exited.

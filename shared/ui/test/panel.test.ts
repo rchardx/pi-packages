@@ -3,7 +3,14 @@ import { test } from "node:test";
 import { stripVTControlCharacters } from "node:util";
 import { KeybindingsManager, Text, type TUI, TUI_KEYBINDINGS } from "@earendil-works/pi-tui";
 import { ansiTheme, assertPanel, cardKeybindings } from "../../../scripts/card-assertions.ts";
-import { panelItem, panelList, panelScroll, panelSelection, renderPanel } from "../panel.ts";
+import {
+  panelItem,
+  panelList,
+  panelNavigation,
+  panelScroll,
+  panelSelection,
+  renderPanel,
+} from "../panel.ts";
 
 test("multiline lists scroll at the edges and leave exactly one gap between whole items", () => {
   const picker = panelList(cardKeybindings(), 3, "wrap");
@@ -15,7 +22,7 @@ test("multiline lists scroll at the edges and leave exactly one gap between whol
         "Task",
         "Running",
       ]).lines,
-      hints: ["escape close"],
+      hints: [],
     }));
     const text = assertPanel(lines, 40, rows).split("\n");
     if (rows === 1) return text;
@@ -44,6 +51,26 @@ test("panelSelection and panelScroll share remapped navigation, preserve resize 
     "tui.select.pageUp": "u",
     "tui.select.pageDown": "d",
   });
+
+  const nav = panelNavigation(keys);
+  assert.deepEqual(nav.list(0, undefined, { tab: "Board" }), ["esc close", "tab Board"]);
+  assert.deepEqual(nav.list(1), ["esc close", "enter view"]);
+  assert.deepEqual(nav.list(1, undefined, { canView: false }), ["esc close"]);
+  assert.deepEqual(nav.list(1, undefined, { hasSelection: false }), ["esc close", "k/j select"]);
+  assert.deepEqual(nav.list(2, "2/2", { canView: false }), ["esc close", "k/j select", "2/2"]);
+  assert.deepEqual(nav.scrollHints("1–3/8"), ["k/j scroll", "1–3/8"]);
+  const stripped = panelNavigation(
+    new KeybindingsManager(TUI_KEYBINDINGS, {
+      "tui.input.tab": [],
+      "tui.select.cancel": [],
+      "tui.select.confirm": [],
+      "tui.select.up": [],
+      "tui.select.down": [],
+    }),
+  );
+  assert.equal(stripped.isCancel("\u001b"), true);
+  assert.deepEqual(stripped.list(3, "1/3", { tab: "Board" }), ["esc close", "1/3"]);
+  assert.deepEqual(stripped.scrollHints("1–3/8"), ["1–3/8"]);
 
   // Empty lists never yield a selection; wrap and clamp only diverge at arrow boundaries.
   assert.equal(panelSelection(keys, "j", 0, 0, 2, "wrap"), undefined);
@@ -127,6 +154,7 @@ test("panelSelection and panelScroll share remapped navigation, preserve resize 
 
 test("inline panels use full width and bound their height across blank, styled and wide rows", () => {
   const theme = ansiTheme;
+  const nav = panelNavigation(cardKeybindings());
   for (const rows of [1, 2, 3, 6, 7, 24]) {
     for (let width = 1; width <= 120; width++) {
       const lines = renderPanel(theme, width, rows, (inner, height) => {
@@ -134,7 +162,9 @@ test("inline panels use full width and bound their height across blank, styled a
         assert.ok(height >= 1);
         return {
           title: "Background · bg_6a34d185",
-          status: "running · 1m26s",
+          shortTitle: "bg_6a34d185",
+          status: "running",
+          elapsed: "1m26s",
           lines: [
             panelItem(theme, inner, true, "npm test", "1m26s"),
             "",
@@ -142,16 +172,19 @@ test("inline panels use full width and bound their height across blank, styled a
             "é".repeat(inner),
             panelItem(theme, inner, false, "文".repeat(70), "2s"),
           ],
-          hints: ["escape close", "enter view", "up/down select"],
+          hints: nav.list(2),
         };
       });
       const content = assertPanel(lines, width, rows);
-      if (rows === 24 && width >= 26) {
-        assert.match(stripVTControlCharacters(lines[0] ?? ""), /^── .*──$/u);
-        assert.match(stripVTControlCharacters(lines.at(-1) ?? ""), /^── .*──$/u);
-        assert.ok(content.includes("escape close"));
-      }
-      if (rows === 24 && width >= 50) {
+      if (rows !== 24) continue;
+      const header = stripVTControlCharacters(lines[0] ?? "");
+      const footer = stripVTControlCharacters(lines.at(-1) ?? "");
+      if (width >= 11) assert.ok(header.includes("bg_6a34d185"));
+      if (width >= 20) assert.ok(header.includes("running"));
+      if (width >= 28) assert.ok(header.includes("running · 1m26s"));
+      if (width >= 22) assert.ok(footer.includes("esc close · enter view"));
+      if (width >= 34) assert.ok(footer.includes("↑↓ select"));
+      if (width >= 50) {
         assert.match(
           content,
           /^Background · bg_6a34d185 ─+ running · 1m26s ──\n› npm test +1m26s\n\n行+…\n/u,

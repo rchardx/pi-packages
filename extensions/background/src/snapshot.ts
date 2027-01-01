@@ -1,8 +1,15 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { matchesKey, visibleWidth } from "@earendil-works/pi-tui";
-import { panelItem, panelList, renderPanel, showPanel } from "../../../shared/ui/panel.ts";
+import { formatDuration } from "../../../shared/agents/text.ts";
+import {
+  panelItem,
+  panelList,
+  panelNavigation,
+  renderPanel,
+  showPanel,
+} from "../../../shared/ui/panel.ts";
 import { type JobRecord, type SessionJobs, sanitizeDisplay } from "./jobs.ts";
-import { formatDuration, oneLine } from "./notify.ts";
+import { oneLine } from "./notify.ts";
 
 const EMPTY = "No background jobs running.";
 const NO_OUTPUT = "No output yet.";
@@ -113,18 +120,13 @@ export async function showInspector(
       const picker = panelList(keys, 2, "wrap");
       let selectedId = items[0]?.id;
       const selectedIndex = () => items.findIndex(({ id }) => id === selectedId);
-      const cancel = keys.getKeys("tui.select.cancel")[0];
-      const confirm = keys.getKeys("tui.select.confirm")[0];
-      const up = keys.getKeys("tui.select.up")[0];
-      const down = keys.getKeys("tui.select.down")[0];
-      const cancelKey = cancel ?? "escape";
-      const closeHint = `${cancelKey} close`;
+      const nav = panelNavigation(keys);
       let detail = directJob && openDetail(directJob);
       session.events.on("shutdown", close);
 
       function renderList(width: number, height: number) {
         const title = "Background";
-        if (!items.length) return { title, lines: [EMPTY], hints: [closeHint] };
+        if (!items.length) return { title, lines: [EMPTY], hints: [nav.close] };
         const index = selectedIndex();
         const lines = [];
         if (index < 0) lines.push(theme.fg("warning", `${selectedId} no longer running.`));
@@ -133,10 +135,7 @@ export async function showInspector(
           theme.fg("muted", `${item.id} · ${item.preview}`),
         ]);
         lines.push(...jobs.lines);
-        const hints = [closeHint];
-        if (confirm && index >= 0) hints.push(`${confirm} view`);
-        if (up && down) hints.push(`${up}/${down} select`);
-        if (jobs.position) hints.push(jobs.position);
+        const hints = nav.list(items.length, jobs.position, { hasSelection: index >= 0 });
         return { title, status: `${items.length} running`, lines, hints };
       }
 
@@ -194,9 +193,6 @@ export async function showInspector(
             }
             const { rows, end } = frame;
             const elapsed = job.result?.durationMs ?? Date.now() - job.startedAtMs;
-            const status = `${jobStatus(job)} · ${formatDuration(elapsed)}`;
-            const full = `Background · ${job.id}`;
-            const title = visibleWidth(full) + visibleWidth(status) + 9 <= width ? full : job.id;
             const header = [];
             if (height >= (job.tail.truncated ? 3 : 2)) header.push(theme.fg("muted", command));
             const gap = paused && paused.offset < (rows[0]?.offset ?? 0);
@@ -225,12 +221,19 @@ export async function showInspector(
                 : "Paused"
               : job.result
                 ? "End of output"
-                : "Following output";
+                : "Following";
             const hints = [gap && height < 2 ? "Paused · gap" : state];
             if (paused) hints.push("end resume");
-            hints.push(direct ? closeHint : `${cancelKey} back`);
-            if (up && down && rows.length > page) hints.push(`${up}/${down} scroll`);
-            return { title, status, lines: [...header, ...lines], hints };
+            hints.push(direct ? nav.close : nav.back);
+            if (nav.scroll && rows.length > page) hints.push(nav.scroll);
+            return {
+              title: `Background · ${job.id}`,
+              shortTitle: job.id,
+              status: jobStatus(job),
+              elapsed: formatDuration(elapsed),
+              lines: [...header, ...lines],
+              hints,
+            };
           },
         };
       }
@@ -242,7 +245,7 @@ export async function showInspector(
         },
         invalidate() {},
         handleInput(data) {
-          if (keys.matches(data, "tui.select.cancel") || (!cancel && matchesKey(data, "escape"))) {
+          if (nav.isCancel(data)) {
             if (!detail || direct) return close();
             detail.dispose();
             detail = undefined;

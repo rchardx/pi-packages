@@ -426,9 +426,8 @@ test("cancelling the inspector keeps the main stream running and discards the st
 
 test("the inspector and input share remapped keys, focus and history until session reset", async (t) => {
   const bindings = new KeybindingsManager(TUI_KEYBINDINGS, {
-    "tui.select.down": "j",
-    "tui.select.confirm": "v",
-    "tui.select.cancel": "f",
+    "tui.input.submit": [],
+    "tui.select.cancel": [],
   });
   const { session, runtime, view, faux, waitFor, uiContext, lastRequest } = await harness(t, {
     bindings,
@@ -436,14 +435,35 @@ test("the inspector and input share remapped keys, focus and history until sessi
   faux.setResponses([
     reply([fauxThinking("private")], { stopReason: "length" }),
     reply("Second answer"),
+    reply("Follow-up received"),
     reply("More detail"),
   ]);
-  for (const title of ["First", "Second"]) {
-    const panel = session.prompt(`/btw ${title} topic`);
-    await waitFor(/follow up/u);
-    view.key("f");
-    await panel;
-  }
+  const unbound = session.prompt("/btw First topic");
+  await waitFor(/follow up/u);
+  view.key("f");
+  assert.ok(view.panel()?.render(80).join("\n").includes(CURSOR_MARKER));
+  assert.match(view.render(), /\nesc cancel ─+$/u);
+  view.key(esc);
+  assert.match(view.render(), /esc close · f\/enter follow up/u);
+  view.key(esc);
+  await unbound;
+
+  bindings.setUserBindings({ "tui.input.submit": "escape", "tui.select.cancel": [] });
+  const second = session.prompt("/btw Second topic");
+  await waitFor(/follow up/u);
+  view.key("f");
+  assert.match(view.render(), /\nescape ask ─+$/u);
+  for (const ch of "Why?") view.key(ch);
+  view.key(esc);
+  await waitFor(/Follow-up received/u);
+  view.key(esc);
+  await second;
+
+  bindings.setUserBindings({
+    "tui.select.down": "j",
+    "tui.select.confirm": "v",
+    "tui.select.cancel": "f",
+  });
   const history = session.prompt("/btw");
   await waitFor(/2 topics/u);
   assert.match(view.render(), /› Second topic[\s\S]*First topic\s+truncated\s+\(Truncated\)/u);

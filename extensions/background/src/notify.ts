@@ -5,6 +5,7 @@ import type {
   ToolRenderResultOptions,
 } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
+import { formatDuration } from "../../../shared/agents/text.ts";
 import { compactMessage, compactTool } from "../../../shared/ui/compact.ts";
 import { type JobOutcome, type JobRecord, sanitizeDisplay } from "./jobs.ts";
 
@@ -53,15 +54,6 @@ function hasJobSummary(details: CancelDetails | undefined): details is CancelDet
     typeof details.command === "string" &&
     typeof details.tail === "string"
   );
-}
-
-export function formatDuration(ms: number): string {
-  const seconds = Math.max(0, Math.round(ms / 1000));
-  if (seconds < 60) return `${seconds}s`;
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return `${minutes}m${seconds % 60}s`;
-  const hours = Math.floor(minutes / 60);
-  return `${hours}h${minutes % 60}m`;
 }
 
 /** Single-line, codepoint-safe command preview for notifications and the TUI. */
@@ -129,7 +121,7 @@ export function renderStartResult(
   context: { durationMs: number | undefined },
 ) {
   const parts = [`Started background job ${sanitizeDisplay(details.jobId)}`];
-  if (context.durationMs !== undefined) parts.push(`${(context.durationMs / 1000).toFixed(1)}s`);
+  if (context.durationMs !== undefined) parts.push(formatDuration(context.durationMs, "result"));
   return new Text(theme.fg("dim", parts.join(" · ")), 0, 0);
 }
 
@@ -189,22 +181,25 @@ export function renderNotification(
   let status: string;
   if (outcome === "completed" || outcome === "failed") {
     status = `exit ${Number.isInteger(exitCode) ? exitCode : "?"}`;
-  } else if (outcome === "aborted" || outcome === "timeout" || outcome === "error") {
+  } else if (outcome === "aborted") {
+    status = "cancelled";
+  } else if (outcome === "timeout" || outcome === "error") {
     status = outcome;
   } else {
     return undefined;
   }
 
   const error = typeof details.error === "string" ? sanitizeDisplay(details.error).trim() : "";
+  const cancelled = outcome === "aborted";
   const ok = outcome === "completed";
   return compactMessage(
     {
       label: "background",
       target: theme.fg("accent", sanitizeDisplay(details.jobId)),
-      status: ok ? "success" : "error",
+      status: ok ? "success" : cancelled ? "cancelled" : "error",
       durationMs,
       ...jobSummary(
-        theme.fg(ok ? "muted" : "error", status),
+        theme.fg(ok || cancelled ? "muted" : "error", status),
         details,
         options.expanded,
         theme,

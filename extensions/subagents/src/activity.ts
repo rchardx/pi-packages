@@ -164,10 +164,16 @@ export function formatActivity(progress?: Pick<Progress, "phase" | "activity">):
 export function formatActivityLines(progress?: Pick<Progress, "phase" | "activity">): string[] {
   const { phase, activity } = progress ?? {};
   const entries = activity?.entries ?? [];
-  if (!entries.length) return [`  ${formatActivity(progress)}`];
-  const lines = entries.map((entry) => `  ${formatCall(entry)}`);
-  if (phase && !activity?.running) lines.push(`  … ${phaseLabel(phase)}`);
-  return lines;
+  const live: string[] = [];
+  const finished: string[] = [];
+  for (const entry of entries) {
+    const lines = entry.state === "running" ? live : finished;
+    lines.unshift(`  ${formatCall(entry)}`);
+  }
+  if (!live.length && (!entries.length || activity?.running || phase)) {
+    live.push(`  ${formatActivity(progress)}`);
+  }
+  return [...live, ...finished];
 }
 
 export function formatPartialProgress(progress?: Progress): string | undefined {
