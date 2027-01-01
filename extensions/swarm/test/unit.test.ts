@@ -818,15 +818,14 @@ test("Workers follows the selected assignment across roster changes, eviction an
   );
   assert.doesNotMatch(JSON.stringify(board.consumeStatus()), /Thinking…|Draft|exit 1|progress/u);
   view.key("v");
+  view.terminal.rows = 24;
   assert.match(
     view.render(),
-    /^Swarm · @second ─+ working · cycle 0s ──\nexplorer · 2 turns · 34 tokens\nBrief\nInspect/u,
+    /^Swarm · @second ─+ working · cycle 0s ──\nexplorer · 2 turns · 34 tokens\nRecent activity\n {2}✗ bash test — exit 1\n {2}Thinking…\nBrief\nInspect/u,
   );
   view.key("\u001b[F");
-  assert.match(
-    view.render(),
-    /Recent activity\n {2}✗ bash test — exit 1\n {2}Thinking…\nLatest output\nDraft notes\./u,
-  );
+  assert.match(view.render(), /END_MARKER\nLatest output\nDraft notes\./u);
+  view.terminal.rows = 30;
   view.key("q");
   const renders = view.renders();
   t.mock.timers.tick(2000);

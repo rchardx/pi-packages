@@ -68,9 +68,9 @@ Each heading starts with a short ID and shows the role, model turn count
 and elapsed time (including startup) when space permits.
 Up/Down selects a child and scrolls as needed. Page Up/Down and Home/End
 navigate longer lists. Press Enter to see the status and elapsed time in
-the header, followed by usage, the task preview, up to eight recent tool calls
-and the latest completed assistant message rendered as Markdown. Press End to
-reach the full UUID. Elapsed time updates on redraw without polling. When the
+the header, followed by usage, up to eight recent tool calls while running,
+the task preview and the latest completed assistant message rendered as
+Markdown. Press End to reach the full UUID. Elapsed time updates on redraw without polling. When the
 selected child finishes, its status, final usage, report and elapsed time stay
 visible until you change selection or close the list.
 

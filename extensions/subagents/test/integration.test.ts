@@ -821,7 +821,11 @@ test(
     await t.waitFor(() => assert.ok(view.render().includes(`› ${first.slice(0, 8)}`)), waitOptions);
     assert.equal(parentRequests(), beforeOpening);
     await writeFile(join(dir, "subagents.json"), JSON.stringify({ roles: { reviewer: {} } }));
-    const second = await delegate(session, "Second 行 é\u001b[31m\u202e\n sleeper", "reviewer");
+    const second = await delegate(
+      session,
+      `Second 行 é\u001b[31m\u202e\n sleeper ${"Inspect context carefully. ".repeat(12)}`,
+      "reviewer",
+    );
     assert.equal(statuses.get("subagents"), "subagents: 2 running");
     assert.ok(view.counts().renders > 0);
     const before = parentRequests();
@@ -829,7 +833,10 @@ test(
     const list = view.render();
     assert.match(list, /^Subagents ─+ 2 running ──\n› /u);
     assert.match(list, /\n {4}First sleeper\n {4}.+\n\n {2}\w{8} · reviewer/u);
-    assert.match(list, /\n {4}Second 行 é\uFFFD sleeper\n {4}.+\nq close · v view · k\/j select/u);
+    assert.match(
+      list,
+      /\n {4}Second 行 é\uFFFD sleeper .+\n {4}.+\nq close · v view · k\/j select/u,
+    );
     await t.waitFor(() => assert.match(view.render(), /3 turns · \d+s/u), waitOptions);
     view.key("k");
     const selected = `› ${second.slice(0, 8)} · reviewer`;
@@ -850,7 +857,7 @@ test(
     view.terminal.rows = 24;
     await t.waitFor(() => assert.match(view.render(), /… bash sleep 30/u), waitOptions);
     assert.match(view.render(), /✗ bash cat sample.*exit 7 — Command exited with code 7/u);
-    view.terminal.rows = 35;
+    view.terminal.rows = 40;
     const detail = view.render();
     assert.ok(detail.includes(second) && !detail.includes("First sleeper"));
     assert.match(detail, /running · \d+s ──\nreviewer · 3 turns · 45 tokens/u);
@@ -858,10 +865,9 @@ test(
     const clock = t.mock.method(Date, "now", () => later);
     assert.match(view.render(28), /^\w{8} +running · 1m\d+s/u);
     clock.mock.restore();
-    assert.match(detail, /Second 行 é\uFFFD sleeper/u);
     assert.match(
       detail,
-      /Recent activity\n {2}✓ bash true\n {2}✗ bash cat sample\.txt; exit 7 — Command exited with code 7\n {2}… bash sleep 30\nLatest output\nChecking retry path\./u,
+      /Recent activity\n {2}✓ bash true\n {2}✗ bash cat sample\.txt; exit 7 — Command exited with code 7\n {2}… bash sleep 30\nTask\nSecond 行 é\uFFFD sleeper [\s\S]*\nLatest output\nChecking retry path\./u,
     );
     view.terminal.rows = 15;
     for (const width of [1, 20, 120]) view.render(width);

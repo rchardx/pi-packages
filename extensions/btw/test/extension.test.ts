@@ -438,12 +438,27 @@ test("the inspector and input share remapped keys, focus and history until sessi
     reply("Second answer"),
     reply("More detail"),
   ]);
-  for (const title of ["First", "Second"]) {
-    const panel = session.prompt(`/btw ${title} topic`);
-    await waitFor(/follow up/u);
-    view.key("f");
-    await panel;
-  }
+  bindings.setUserBindings({ "tui.input.submit": [], "tui.select.cancel": [] });
+  const unbound = session.prompt("/btw First topic");
+  await waitFor(/follow up/u);
+  view.key("f");
+  assert.ok(view.panel()?.render(80).join("\n").includes(CURSOR_MARKER));
+  assert.match(view.render(), /\nesc cancel ─+$/u);
+  view.key(esc);
+  assert.match(view.render(), /esc close · f\/enter follow up/u);
+  view.key(esc);
+  await unbound;
+
+  bindings.setUserBindings({
+    "tui.select.down": "j",
+    "tui.select.confirm": "v",
+    "tui.select.cancel": "f",
+  });
+  const second = session.prompt("/btw Second topic");
+  await waitFor(/follow up/u);
+  view.key("f");
+  await second;
+
   const history = session.prompt("/btw");
   await waitFor(/2 topics/u);
   assert.match(view.render(), /› Second topic[\s\S]*First topic\s+truncated\s+\(Truncated\)/u);

@@ -53,9 +53,25 @@ test("panelSelection and panelScroll share remapped navigation, preserve resize 
   });
 
   const nav = panelNavigation(keys);
+  assert.deepEqual(nav.list(0, undefined, { tab: "Board" }), ["esc close", "tab Board"]);
   assert.deepEqual(nav.list(1), ["esc close", "enter view"]);
-  assert.deepEqual(nav.list(1, undefined, { canView: false }), ["esc close", "k/j select"]);
+  assert.deepEqual(nav.list(1, undefined, { canView: false }), ["esc close"]);
+  assert.deepEqual(nav.list(2, "2/2", { canView: false }), ["esc close", "k/j select", "2/2"]);
   assert.deepEqual(nav.scrollHints("1–3/8"), ["k/j scroll", "1–3/8"]);
+  const stripped = panelNavigation(
+    new KeybindingsManager(TUI_KEYBINDINGS, {
+      "tui.input.submit": [],
+      "tui.input.tab": [],
+      "tui.select.cancel": [],
+      "tui.select.confirm": [],
+      "tui.select.up": [],
+      "tui.select.down": [],
+    }),
+  );
+  assert.equal(stripped.submit, undefined);
+  assert.equal(stripped.isCancel("\u001b"), true);
+  assert.deepEqual(stripped.list(3, "1/3", { tab: "Board" }), ["esc close", "1/3"]);
+  assert.deepEqual(stripped.scrollHints("1–3/8"), ["1–3/8"]);
 
   // Empty lists never yield a selection; wrap and clamp only diverge at arrow boundaries.
   assert.equal(panelSelection(keys, "j", 0, 0, 2, "wrap"), undefined);

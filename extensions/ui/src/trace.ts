@@ -114,13 +114,14 @@ function table(theme: Theme, width: number) {
     heading: theme.fg("dim", `    ${row()}`),
     render(item: Request | string, selected: boolean) {
       if (typeof item === "string") return theme.fg("muted", `    ── ${item}`);
+      const pointer = selected ? theme.fg("accent", "›") : " ";
       const marker =
         item.stopReason === "error"
           ? statusGlyph("error", theme)
           : item.stopReason === "aborted"
             ? statusGlyph("cancelled", theme)
             : " ";
-      return (selected ? theme.fg("accent", "› ") : "  ") + marker + " " + row(item);
+      return `${pointer} ${marker} ${row(item)}`;
     },
   };
 }

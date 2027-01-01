@@ -80,7 +80,7 @@ export const renderNotification: MessageRenderer<ResultDetails> = ({ details }, 
       durationMs,
       ...(expanded
         ? {
-            meta: theme.fg("dim", sanitizeToolText(agentUsage(details))),
+            meta: theme.fg("dim", agentUsage(details)),
             ...markdown(details.report),
           }
         : {}),

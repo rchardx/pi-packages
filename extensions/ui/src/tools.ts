@@ -22,6 +22,7 @@ import {
   type CompactContext,
   type CompactResult,
   compactTool,
+  statusGlyph,
 } from "../../../shared/ui/compact.ts";
 import { toolDiagnostic } from "../../../shared/ui/diagnostic.ts";
 import { INLINE_SGR_RESET, sanitizeToolText } from "../../../shared/ui/inline.ts";
@@ -422,12 +423,12 @@ function formatCodemodeCalls(calls: CodemodeCalls, theme: Theme): string[] {
   const rows = calls.map((call) => {
     const icon =
       call.status === "running"
-        ? theme.fg("warning", "…")
+        ? statusGlyph("working", theme)
         : call.status === "ok"
-          ? theme.fg("success", "✓")
+          ? statusGlyph("success", theme)
           : call.status === "error"
-            ? theme.fg("error", "✗")
-            : theme.fg("muted", "- cancelled");
+            ? statusGlyph("error", theme)
+            : `${statusGlyph("cancelled", theme)} ${theme.fg("muted", "cancelled")}`;
     const name = theme.fg("toolTitle", sanitizeToolText(call.name));
     const argPreview = call.args ? ` ${theme.fg("muted", sanitizeToolText(call.args))}` : "";
     const dur =

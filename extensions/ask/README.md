@@ -63,7 +63,7 @@ ask({
   remappable TUI keybindings (`tui.select.*` and `tui.input.submit`), and
   `Tab` / `Shift+Tab` / `←` / `→` tab navigation across multi-question prompts
   before final review on `✓ Submit`. Returning to a single-select question
-  places the cursor (`>`) on the saved answer. A `✓` marks that answer even
+  places the cursor (`›`) on the saved answer. A `✓` marks that answer even
   when you move the cursor. Confirming `Other…` reopens the saved text for
   editing. Press `Escape` (or your configured `tui.select.cancel` key) to
   leave the `Other…` editor without saving, or to cancel the entire prompt

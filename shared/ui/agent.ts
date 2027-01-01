@@ -26,8 +26,9 @@ export function agentDetail(
   const summary = [role && singleLine(role), usage && theme.fg("muted", agentUsage(usage))]
     .filter(Boolean)
     .join(" · ");
-  const lines = [theme.fg("accent", label), task];
-  if (summary) lines.unshift(summary);
+  const lines: string[] = [];
+  if (summary) lines.push(summary);
   if (activity) lines.push(theme.fg("accent", "Recent activity"), ...activity);
+  lines.push(theme.fg("accent", label), task);
   return lines.join("\n");
 }

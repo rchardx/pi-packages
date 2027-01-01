@@ -117,12 +117,14 @@ function metadata(
 ): string[] {
   const ms = outcome.durationMs;
   const duration =
-    ms !== undefined && Number.isFinite(ms) && ms >= 0 && formatDuration(ms, "result");
+    ms !== undefined && Number.isFinite(ms) && ms >= 0
+      ? theme.fg("dim", formatDuration(ms, "result"))
+      : "";
   const hint =
     options.expanded || outcome.status === "error"
       ? options.keyHint("app.tools.expand", options.expanded ? "to collapse" : "to expand")
       : "";
-  return [outcome.meta ?? "", duration ? theme.fg("dim", duration) : "", hint].filter(Boolean);
+  return [outcome.meta ?? "", duration, hint].filter(Boolean);
 }
 
 function expanded(

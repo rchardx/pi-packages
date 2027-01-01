@@ -95,21 +95,23 @@ export function panelNavigation(keys: KeybindingsManager) {
   const cancel = keys.getKeys("tui.select.cancel")[0];
   const exit = !cancel || cancel === "escape" ? "esc" : cancel;
   const confirm = keys.getKeys("tui.select.confirm")[0];
+  const submit = keys.getKeys("tui.input.submit")[0];
   const tab = keys.getKeys("tui.input.tab")[0];
   const up = keys.getKeys("tui.select.up")[0];
   const down = keys.getKeys("tui.select.down")[0];
   const arrows = up === "up" && down === "down" ? "↑↓" : [up, down].filter(Boolean).join("/");
   const close = `${exit} close`;
-  const scroll = arrows && `${arrows} scroll`;
+  const scroll = arrows ? `${arrows} scroll` : undefined;
   return {
     confirm,
+    submit,
     tab,
     close,
     back: `${exit} back`,
     cancel: `${exit} cancel`,
     scroll,
     scrollHints(position?: string) {
-      return position ? [scroll, position].filter(Boolean) : [];
+      return position ? [scroll, position].filter((item): item is string => Boolean(item)) : [];
     },
     isCancel(data: string) {
       return keys.matches(data, "tui.select.cancel") || (!cancel && matchesKey(data, "escape"));
@@ -118,9 +120,8 @@ export function panelNavigation(keys: KeybindingsManager) {
       const hints = [close];
       if (tab && options.tab) hints.push(`${tab} ${options.tab}`);
       if (!count) return hints;
-      const canView = options.canView ?? true;
-      if (confirm && canView) hints.push(`${confirm} view`);
-      if (arrows && (count > 1 || !canView)) hints.push(`${arrows} select`);
+      if (confirm && (options.canView ?? true)) hints.push(`${confirm} view`);
+      if (arrows && count > 1) hints.push(`${arrows} select`);
       if (position) hints.push(position);
       return hints;
     },

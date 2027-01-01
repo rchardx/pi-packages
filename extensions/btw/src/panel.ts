@@ -184,7 +184,7 @@ export async function inspectBtw(
             : bodyLines;
 
       const hints = composing
-        ? [`${keys.getKeys("tui.input.submit")[0] ?? "enter"} ask`, nav.cancel]
+        ? [...(nav.submit ? [`${nav.submit} ask`] : []), nav.cancel]
         : [running ? nav.cancel : fromList ? nav.back : nav.close];
       if (!composing) {
         if (!running && followKeys) hints.push(`${followKeys} follow up`);
@@ -246,7 +246,8 @@ export async function inspectBtw(
       },
       handleInput(data) {
         if (composing) {
-          input.handleInput(data);
+          if (nav.isCancel(data)) input.onEscape?.();
+          else input.handleInput(data);
           tui.requestRender();
           return;
         }

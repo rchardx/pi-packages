@@ -2,8 +2,12 @@ import { sanitizeToolText } from "../ui/inline.ts";
 
 /** Result cards keep tenths for short calls and seconds for long ones. */
 export function formatDuration(ms: number, mode: "clock" | "result" = "clock"): string {
-  if (mode === "result" && ms < 60_000) return `${(ms / 1000).toFixed(1)}s`;
-  const seconds = Math.max(0, Math.round(ms / 1000));
+  const clamped = Math.max(0, ms);
+  if (mode === "result") {
+    const tenths = Math.round(clamped / 100);
+    if (tenths < 600) return `${(tenths / 10).toFixed(1)}s`;
+  }
+  const seconds = Math.round(clamped / 1000);
   if (seconds < 60) return `${seconds}s`;
   const minutes = Math.floor(seconds / 60);
   if (minutes < 60) return `${minutes}m${seconds % 60}s`;
