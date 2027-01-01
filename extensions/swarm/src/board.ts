@@ -30,6 +30,11 @@ import {
   type WorkerState,
 } from "./protocol.ts";
 
+export interface InspectorWorker extends WorkerSnapshot {
+  brief: BoardPost;
+  progress: Progress | undefined;
+}
+
 interface WorkerRecord {
   name: string;
   role?: string;
@@ -120,11 +125,11 @@ export class SwarmBoard {
   }
 
   // The original brief identifies this assignment even during startup or after history eviction.
-  inspectorWorkers(now = Date.now()) {
+  inspectorWorkers(now = Date.now()): InspectorWorker[] {
     return [...this.workers.values()].map((worker) => ({
       ...snapshot(worker, now),
       brief: worker.briefPost,
-      progress: worker.state === "working" ? worker.handle?.progress?.() : undefined,
+      progress: worker.state === "working" ? worker.handle?.progress : undefined,
     }));
   }
 
@@ -663,10 +668,9 @@ export class SwarmBoard {
 }
 
 export function formatStatusReport(
-  snapshots: readonly (WorkerSnapshot & { progress?: Progress | undefined })[],
+  snapshots: readonly (WorkerSnapshot | InspectorWorker)[],
   posts: readonly BoardPost[],
   active = false,
-  includeActivity = false,
 ): string {
   if (snapshots.length === 0 && posts.length === 0) {
     return active
@@ -680,7 +684,7 @@ export function formatStatusReport(
     const workerLines = snapshots.map((item) => {
       const roleTag = item.role ? `, role: ${item.role}` : "";
       const activityTag =
-        includeActivity && item.state === "working" ? `, ${formatActivity(item.progress)}` : "";
+        "progress" in item && item.state === "working" ? `, ${formatActivity(item.progress)}` : "";
       return `- ${item.name} [${item.state}${roleTag}${activityTag}]: ${item.briefSummary}`;
     });
     sections.push(`Workers:\n${workerLines.join("\n")}`);

@@ -149,7 +149,7 @@ test("startChild handles IPC handshake, stdout draining, startup timeout, cancel
        process.on('message', m => {
          if (m.type === 'run') {
            process.send({type:'progress', progress:{requests:1, tokens:12, activity:{total:2,running:1,entries:[
-             {summary:'write out.txt',state:'error'},
+             {summary:'write out.txt',state:'error',diagnostic:'inspector only'},
              {summary:'bash generate.sh',state:'running'}
            ]}}}, () => {
              process.stderr.write('boom\\n');
@@ -165,6 +165,7 @@ test("startChild handles IPC handshake, stdout draining, startup timeout, cancel
   assert.equal(failure.status, "failed");
   assert.match(failure.report, /exit 2[\s\S]*boom[\s\S]*write out\.txt \(error\)/u);
   assert.match(failure.report, /bash generate\.sh \(completion unconfirmed\)/u);
+  assert.doesNotMatch(failure.report, /inspector only/u);
   assert.deepEqual(crashed.progress, { requests: 1, tokens: 12 });
 });
 

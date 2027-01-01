@@ -45,10 +45,6 @@ export function postHeading(post: BoardPost): string {
   return sanitizeToolText(`#${post.id} [${post.from} → ${addresses(post.to)}]`);
 }
 
-export function postMarkdown(post: BoardPost) {
-  return new Markdown(sanitizeToolText(post.message), 0, 0, getMarkdownTheme());
-}
-
 function boardBody(
   workers: BoardUpdateDetails["workers"] | WorkerSnapshot[],
   posts: BoardPost[],
@@ -68,7 +64,7 @@ function boardBody(
       post.kind === "notice" ? theme.fg("warning", `! ${header}`) : theme.fg("accent", header);
     body.addChild(new Text(title, 0, 0));
     // Each post owns its Markdown scope, even if a worker left a fence open.
-    body.addChild(postMarkdown(post));
+    body.addChild(new Markdown(sanitizeToolText(post.message), 0, 0, getMarkdownTheme()));
   }
   return body;
 }

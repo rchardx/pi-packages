@@ -13,11 +13,11 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { CURSOR_MARKER } from "@earendil-works/pi-tui";
 import { ansiTheme, assertCardLines, assertCompactRow } from "../../../scripts/card-assertions.ts";
-import { boundedUtf8 } from "../../../shared/agents/payload.ts";
 import { completeSubagentArgs } from "../index.ts";
 import {
   ActivityWindow,
   formatActivity,
+  formatActivityLines,
   formatIncompleteReport,
   formatPartialProgress,
   MAX_ACTIVITY_ENTRIES,
@@ -313,11 +313,9 @@ test("command completion exposes running IDs", () => {
   assert.equal(completeSubagentArgs("unknown ", running, 13_000), null);
 });
 
-test("live tools, generation phases, and tool error summaries format cleanly while partial reports stay unconfirmed", () => {
+test("live diagnostics stay out of reports and unfinished calls remain unconfirmed", () => {
   const calls = new ActivityWindow();
   assert.equal(formatActivity(), "Processing…");
-  assert.equal(formatActivity({ activity: calls.snapshot() }), "Processing…");
-  assert.equal(formatActivity({ phase: "thinking", activity: calls.snapshot() }), "Thinking…");
   assert.equal(formatActivity({ phase: "responding", activity: calls.snapshot() }), "Responding…");
   const read = { toolCallId: "private-id", toolName: "read" };
   const grep = { toolCallId: "b", toolName: "grep" };
@@ -350,16 +348,39 @@ test("live tools, generation phases, and tool error summaries format cleanly whi
     result: { content: [{ type: "text", text: `\n${ESC}[31mENOENT: missing\nstack trace` }] },
     isError: true,
   });
-  assert.equal(formatActivity({ activity: calls.snapshot() }), "✗ read src a.ts — ENOENT: missing");
-  assert.equal(formatActivity({ phase: "thinking", activity: calls.snapshot() }), "Thinking…");
-  assert.match(
-    formatPartialProgress({ ...progress, activity: calls.snapshot() }) ?? "",
-    /read src a\.ts — ENOENT: missing \(error\)$/u,
+  const activity = calls.snapshot();
+  const next = { ...progress, phase: "thinking" as const, activity };
+  assert.equal(isProgress(next), true);
+  assert.equal(formatActivity({ activity }), "✗ read src a.ts — ENOENT: missing");
+  assert.equal(formatActivity(next), "Thinking…");
+  assert.deepEqual(formatActivityLines(next), [
+    "  ✓ grep TODO in src",
+    "  ✗ read src a.ts — ENOENT: missing",
+    "  … Thinking…",
+  ]);
+  assert.equal(
+    formatPartialProgress(next),
+    "Last assistant message:\nChecking.\n\nRecent tool activity:\n- grep TODO in src\n- read src a.ts (error)",
   );
-  const other = { toolCallId: "c", toolName: "mcp__db__exec" };
+  const shell = { toolCallId: "c", toolName: "bash" };
+  calls.record({ type: "tool_execution_start", ...shell, args: { command: "check" } });
+  calls.record({
+    type: "tool_execution_end",
+    ...shell,
+    result: {
+      content: [{ type: "text", text: "build output" }],
+      structuredContent: { exit_code: 7 },
+    },
+    isError: true,
+  });
+  assert.equal(
+    formatActivity({ activity: calls.snapshot() }),
+    "✗ bash check — Command exited with code 7",
+  );
+  const other = { toolCallId: "d", toolName: "mcp__db__exec" };
   calls.record({ type: "tool_execution_start", ...other, args: { query: "SELECT 1" } });
-  calls.record({ type: "tool_execution_end", ...other, result: {}, isError: false });
-  assert.equal(formatActivity({ activity: calls.snapshot() }), "✓ mcp__db__exec");
+  calls.record({ type: "tool_execution_end", ...other, result: { content: [] }, isError: true });
+  assert.equal(formatActivity({ activity: calls.snapshot() }), "✗ mcp__db__exec");
 });
 
 test("activity, assistant text and IPC stay bounded independently and reject invalid previews", () => {
@@ -392,7 +413,7 @@ test("activity, assistant text and IPC stay bounded independently and reject inv
     const longIncomplete = formatIncompleteReport("e".repeat(MAX_REPORT_BYTES), partial);
     assert.equal(
       Buffer.byteLength(longIncomplete),
-      MAX_HEADLINE_BYTES + Buffer.byteLength(`\n\n${boundedUtf8(partial, MAX_PROGRESS_BYTES)}`),
+      MAX_HEADLINE_BYTES + Buffer.byteLength(`\n\n${partial}`),
     );
   }
   assert.equal(isProgress({ ...base, partial: "x".repeat(MAX_PROGRESS_BYTES) }), false);
@@ -407,6 +428,9 @@ test("activity, assistant text and IPC stay bounded independently and reject inv
   for (const entry of [
     { summary: "read", state: "maybe" },
     { summary: "read", state: "ok", args: { secret: true } },
+    { summary: "read", state: "ok", diagnostic: "unexpected" },
+    { summary: "read", state: "error", diagnostic: "bad\nline" },
+    { summary: "read", state: "error", diagnostic: long },
     { summary: "read\u202e", state: "ok" },
     { summary: "read\nbad", state: "ok" },
     { summary: `${ESC}[2Jread`, state: "ok" },
@@ -423,12 +447,15 @@ test("activity, assistant text and IPC stay bounded independently and reject inv
       type: "tool_execution_end",
       toolCallId: String(i),
       toolName: "grep",
-      result: {},
-      isError: false,
+      result: { content: [{ type: "text", text: i % 2 ? long : '"'.repeat(500) }] },
+      isError: true,
     });
     if (i === 1) assert.equal(formatActivity({ activity: calls.snapshot() }), "… 1 tool running");
   }
-  assert.equal(formatActivity({ activity: calls.snapshot() }), "✓ grep");
+  const failed = { ...base, activity: calls.snapshot(), partial: partialText(long.repeat(10)) };
+  assert.equal(isProgress(failed), true);
+  assert.ok(failed.activity.entries.every((entry) => entry.diagnostic?.endsWith("…")));
+  assert.match(formatActivity({ activity: failed.activity }), /^✗ grep — "/u);
 });
 
 const controls = `${ESC}_Gf=100;payload${ESC}\\${ESC}[2J${ESC}]52;c;YQ==\u0007${CURSOR_MARKER}\u0000`;

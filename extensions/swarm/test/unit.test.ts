@@ -93,7 +93,9 @@ function fixture(onCoordinatorWake = () => {}) {
     let currentProgress: Progress | undefined;
     const handle: ManagedChildHandle = {
       id: name,
-      progress: () => currentProgress,
+      get progress() {
+        return currentProgress;
+      },
       deliver(message, onAck) {
         assert.equal(pending, undefined, "only one batch may be in flight");
         deliveries.push(message);
@@ -795,6 +797,7 @@ test("Workers follows the selected assignment across roster changes, eviction an
   startup.release();
   const second = await pending;
   await board.kill("first");
+  const beforeProgress = view.renders();
   second.setProgress({
     requests: 2,
     tokens: 34,
@@ -803,15 +806,16 @@ test("Workers follows the selected assignment across roster changes, eviction an
     activity: {
       total: 1,
       running: 0,
-      entries: [{ summary: "bash test — exit 1", state: "error" }],
+      entries: [{ summary: "bash test", state: "error", diagnostic: "exit 1" }],
     },
   });
+  assert.ok(view.renders() > beforeProgress);
   assert.match(view.render(), /› @second · working · explorer[\s\S]*Thinking…/u);
   assert.match(
-    formatStatusReport(board.inspectorWorkers(), [], true, true),
+    formatStatusReport(board.inspectorWorkers(), [], true),
     /- second \[working, role: explorer, Thinking…\]:/u,
   );
-  assert.doesNotMatch(board.consumeStatus().text, /Thinking…/u);
+  assert.doesNotMatch(JSON.stringify(board.consumeStatus()), /Thinking…|Draft|exit 1|progress/u);
   view.key("v");
   assert.match(view.render(), /Turns {2}2 · 34 tokens\nBrief\nInspect/u);
   view.key("\u001b[F");
@@ -825,6 +829,7 @@ test("Workers follows the selected assignment across roster changes, eviction an
   assert.ok(view.renders() > renders);
   second.settle("Done");
   assert.match(view.render(), /› @second · waiting · explorer +cycle 2s/u);
+  assert.doesNotMatch(view.render(), /Thinking…/u);
 
   for (let i = 0; i < MAX_BOARD_POSTS; i++) await second.post(["coordinator"], "Report");
   assert.ok(!board.recentPosts(Infinity).some((post) => post.kind === "brief"));

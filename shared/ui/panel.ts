@@ -1,10 +1,15 @@
-import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
+import {
+  type ExtensionContext,
+  getMarkdownTheme,
+  type Theme,
+} from "@earendil-works/pi-coding-agent";
 import {
   type Component,
   Container,
   getKeybindings,
   getSelectPageIndex,
   type KeybindingsManager,
+  Markdown,
   matchesKey,
   ScrollView,
   Text,
@@ -14,6 +19,7 @@ import {
   truncateToWidth,
   visibleWidth,
 } from "@earendil-works/pi-tui";
+import { sanitizeToolText } from "./inline.ts";
 
 const INSPECTOR = "pi-ui:inspector";
 
@@ -130,6 +136,22 @@ export function panelList(keys: KeybindingsManager, itemHeight: number, arrows: 
     select(data: string, index: number, count: number) {
       return panelSelection(keys, data, index, count, page, arrows);
     },
+  };
+}
+
+/** Keep the parsed Markdown across progress and clock updates in the same detail. */
+export function panelMarkdown(theme: Theme) {
+  const heading = new Text("", 0, 0);
+  const body = new Markdown("", 0, 0, getMarkdownTheme());
+  let previous = "";
+  return (label: string, text?: string): Component[] => {
+    if (!text) return [];
+    heading.setText(theme.fg("accent", label));
+    if (text !== previous) {
+      body.setText(sanitizeToolText(text));
+      previous = text;
+    }
+    return [heading, body];
   };
 }
 

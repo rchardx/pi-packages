@@ -273,7 +273,9 @@ export class Tasks {
         return {
           id,
           ...(launch.role ? { role: launch.role } : {}),
-          progress: () => execution.progress,
+          get progress() {
+            return execution.progress;
+          },
           deliver(message, onAck) {
             validateMessage(message);
             execution.deliver({ id: randomUUID(), from: MAIN_AGENT_ID, to: id, message }, onAck);

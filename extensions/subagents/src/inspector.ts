@@ -1,14 +1,10 @@
-import {
-  type ExtensionContext,
-  getMarkdownTheme,
-  type Theme,
-} from "@earendil-works/pi-coding-agent";
-import { type Component, Markdown, matchesKey, Text } from "@earendil-works/pi-tui";
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { matchesKey, Text } from "@earendil-works/pi-tui";
 import { formatDuration } from "../../../shared/agents/text.ts";
-import { sanitizeToolText } from "../../../shared/ui/inline.ts";
 import {
   panelItem,
   panelList,
+  panelMarkdown,
   panelScroll,
   renderPanel,
   showPanel,
@@ -36,27 +32,6 @@ function describe(task: Task) {
   };
 }
 
-function detailSummary(task: Task, theme: Theme) {
-  const info = describe(task);
-  const lines = [
-    `Turns  ${info.turns}`,
-    `Time   ${info.elapsed}`,
-    theme.fg("muted", `${info.tokens} tokens`),
-    task.role ? `${activitySummary(task.role)} · ${task.id}` : task.id,
-    `${theme.fg("accent", "Task")}  ${info.task}`,
-  ];
-  if (info.status) {
-    const report = task.result?.report.trim();
-    return { meta: lines.join("\n"), ...(report ? { heading: "Report", body: report } : {}) };
-  }
-  lines.push(theme.fg("accent", "Recent activity"), ...formatActivityLines(info.progress));
-  const latest = info.progress?.partial?.trim();
-  return {
-    meta: lines.join("\n"),
-    ...(latest ? { heading: "Latest output", body: latest } : {}),
-  };
-}
-
 export async function inspectSubagents(ctx: ExtensionContext, tasks: Tasks, first: Task) {
   await showPanel(
     ctx,
@@ -72,8 +47,7 @@ export async function inspectSubagents(ctx: ExtensionContext, tasks: Tasks, firs
       let detail = false;
       const scroll = panelScroll(tui, keys);
       const metaView = new Text("", 0, 0);
-      let metaValue = "";
-      let outputView: { key: string; heading: Text; body: Markdown } | undefined;
+      const markdown = panelMarkdown(theme);
       const unwatch = tasks.watch((event) => {
         if (event === "shutdown") close();
         else tui.requestRender();
@@ -88,29 +62,23 @@ export async function inspectSubagents(ctx: ExtensionContext, tasks: Tasks, firs
         return { rows, running, index: Math.max(0, index) };
       }
 
-      function detailComponents(task: Task): readonly Component[] {
-        const { meta, heading, body } = detailSummary(task, theme);
-        if (meta !== metaValue) {
-          metaValue = meta;
-          metaView.setText(meta);
-        }
-        if (!heading || !body) {
-          outputView = undefined;
-          return [metaView];
-        }
-        const key = `${heading}\0${body}`;
-        if (outputView?.key !== key) {
-          outputView = {
-            key,
-            heading: new Text(theme.fg("accent", heading), 0, 0),
-            body: new Markdown(sanitizeToolText(body), 0, 0, getMarkdownTheme()),
-          };
-        }
-        return [metaView, outputView.heading, outputView.body];
-      }
-
       function renderDetail(width: number, height: number) {
-        const { lines, position } = scroll.render(width, height, detailComponents(selected));
+        const info = describe(selected);
+        const meta = [
+          `Turns  ${info.turns}`,
+          `Time   ${info.elapsed}`,
+          theme.fg("muted", `${info.tokens} tokens`),
+          selected.role ? `${activitySummary(selected.role)} · ${selected.id}` : selected.id,
+          `${theme.fg("accent", "Task")}  ${info.task}`,
+        ];
+        if (!info.status) {
+          meta.push(theme.fg("accent", "Recent activity"), ...formatActivityLines(info.progress));
+        }
+        metaView.setText(meta.join("\n"));
+        const output = info.status
+          ? markdown("Report", selected.result?.report.trim())
+          : markdown("Latest output", info.progress?.partial);
+        const { lines, position } = scroll.render(width, height, [metaView, ...output]);
         const hints = [`${cancel ?? "escape"} back`];
         if (position) {
           if (arrows) hints.push(`${arrows} scroll`);
@@ -118,7 +86,7 @@ export async function inspectSubagents(ctx: ExtensionContext, tasks: Tasks, firs
         }
         return {
           title: `Subagent · ${selected.id.slice(0, 8)}`,
-          status: statusOf(selected) ?? "running",
+          status: info.status ?? "running",
           lines,
           hints,
         };
@@ -152,15 +120,8 @@ export async function inspectSubagents(ctx: ExtensionContext, tasks: Tasks, firs
       }
 
       return {
-        dispose() {
-          outputView = undefined;
-          unwatch();
-        },
-        invalidate() {
-          metaValue = "";
-          outputView = undefined;
-          scroll.invalidate();
-        },
+        dispose: unwatch,
+        invalidate: scroll.invalidate,
         handleInput(data) {
           if (keys.matches(data, "tui.select.cancel") || (!cancel && matchesKey(data, "escape"))) {
             if (!detail) return close();

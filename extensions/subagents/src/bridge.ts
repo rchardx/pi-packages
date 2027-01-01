@@ -1,14 +1,8 @@
 import type { EventBus, ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 import { record } from "../../../shared/agents/payload.ts";
-import {
-  formatActivity,
-  formatActivityLines,
-  type Phase,
-  type Progress,
-  type ToolActivity,
-} from "./activity.ts";
+import type { Progress } from "./activity.ts";
 
-export { formatActivity, formatActivityLines, type Phase, type Progress, type ToolActivity };
+export { formatActivity, formatActivityLines, type Progress } from "./activity.ts";
 
 /** The Subagents contract available to extensions that manage their own workers. */
 export const CHILD_ENV = "PI_SUBAGENTS_CHILD";
@@ -59,7 +53,7 @@ export interface ManagedSpawnRequest {
 export interface ManagedChildHandle {
   readonly id: string;
   readonly role?: string;
-  progress?(): Progress | undefined;
+  readonly progress: Progress | undefined;
   deliver(message: string, onAck: DeliveryCallback): void;
   cancel(): Promise<Result>;
 }

@@ -429,13 +429,10 @@ export default async function child(pi: ExtensionAPI) {
   });
 
   pi.on("message_update", ({ assistantMessageEvent: { type } }) => {
-    const next: Phase | undefined = type.startsWith("thinking_")
-      ? "thinking"
-      : type.startsWith("text_")
-        ? "responding"
-        : type.startsWith("toolcall_")
-          ? undefined
-          : phase;
+    // Providers can interleave deltas and close earlier blocks at the end of the stream.
+    if (type !== "thinking_start" && type !== "text_start" && type !== "toolcall_start") return;
+    const next =
+      type === "thinking_start" ? "thinking" : type === "text_start" ? "responding" : undefined;
     if (next === phase) return;
     phase = next;
     sendProgress();

@@ -23,6 +23,7 @@ import {
   type CompactResult,
   compactTool,
 } from "../../../shared/ui/compact.ts";
+import { toolDiagnostic } from "../../../shared/ui/diagnostic.ts";
 import { INLINE_SGR_RESET, sanitizeToolText } from "../../../shared/ui/inline.ts";
 
 const CODEMODE_SCRIPT_HEADER = /^Script (?:completed|failed)\nWall time [\d.]+ seconds\nOutput:\n$/;
@@ -500,19 +501,16 @@ function summarizeResult(
     }
   }
 
-  // Script output and diagnostics are combined before truncation. Only the
-  // execution status is reliable, never a marker in the resulting text.
-  if (isError && script && !expanded) return pack(theme.fg("error", "Script failed"));
+  if (isError && !expanded) {
+    const { message, extraLines } = toolDiagnostic(toolName, result);
+    const extra = extraLines ? dim(`+${lineLabel(extraLines)}`) : "";
+    const summary = script ? message : `Error: ${singleLine(message || "Tool execution failed")}`;
+    return pack(theme.fg("error", summary), "", extra);
+  }
   const output = extractOutput(result, context.showImages, script);
   if (isError) {
     const message = output.trimEnd() || "Tool execution failed";
-    if (expanded) {
-      return pack(theme.fg("error", "Error"), theme.fg("error", message.replaceAll("\t", "   ")));
-    }
-    const lines = message.split("\n");
-    const diagnostic = shell ? lines.at(-1) : lines[0];
-    const extra = lines.length > 1 ? dim(`+${lineLabel(lines.length - 1)}`) : "";
-    return pack(theme.fg("error", `Error: ${singleLine(diagnostic ?? message)}`), "", extra);
+    return pack(theme.fg("error", "Error"), theme.fg("error", message.replaceAll("\t", "   ")));
   }
 
   const count = lineCount(output);

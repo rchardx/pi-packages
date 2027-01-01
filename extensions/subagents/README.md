@@ -85,6 +85,11 @@ tool activity it shows `Processing…`. Reasoning text and successful tool outpu
 bodies are not shown. Use the full UUID for commands. RPC snapshots retain the
 full UUID, running status, elapsed time, current activity summary, and task text.
 
+Phase changes follow the start of each content block. The inspector updates
+assistant text when a message ends. Shell failures show the exit code or final
+status line, and Codemode failures show `Script failed`. These diagnostic
+previews stay out of cancellation results and automatic completion reports.
+
 With no running children it displays `No subagents running.` To stop a running
 child from the prompt:
 

@@ -4,6 +4,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { boundedUtf8, record } from "../../../shared/agents/payload.ts";
 import { singleLine } from "../../../shared/agents/text.ts";
+import { toolDiagnostic } from "../../../shared/ui/diagnostic.ts";
 import { sanitizeToolText } from "../../../shared/ui/inline.ts";
 
 export const MAX_REPORT_BYTES = 32 * 1024;
@@ -19,6 +20,8 @@ export type Phase = (typeof PHASES)[number];
 interface ActivityEntry {
   summary: string;
   state: "running" | "ok" | "error";
+  /** For inspectors only. Interrupted reports retain the call and outcome. */
+  diagnostic?: string;
 }
 
 export interface ToolActivity {
@@ -37,7 +40,7 @@ export interface Progress {
   activity?: ToolActivity;
 }
 
-export function phaseLabel(phase: Phase): string {
+function phaseLabel(phase: Phase): string {
   return phase === "thinking" ? "Thinking…" : "Responding…";
 }
 
@@ -76,26 +79,18 @@ function summarizeToolCall(toolName: string, args: unknown): string {
   return name;
 }
 
-function summarizeToolError(result: unknown): string {
-  const raw =
-    typeof result === "string"
-      ? result
-      : record(result) && Array.isArray(result.content)
-        ? result.content
-            .map((block) =>
-              record(block) && block.type === "text" && typeof block.text === "string"
-                ? block.text
-                : "",
-            )
-            .join("\n")
-        : "";
-  const first = sanitizeToolText(raw)
-    .split("\n")
-    .find((line) => {
-      const trimmed = line.trim();
-      return trimmed.length > 0 && trimmed !== "(no output)";
-    });
-  return first ? singleLine(first, 160) : "";
+/** Account for JSON escaping within each field's share of the IPC budget. */
+function boundedJsonText(text: string, maxBytes: number, suffix: string): string {
+  const clean = boundedUtf8(text, maxBytes, suffix);
+  const escaped = Buffer.byteLength(JSON.stringify(clean)) - 2;
+  if (escaped <= maxBytes) return clean;
+  const overhead = escaped - Buffer.byteLength(clean);
+  return boundedUtf8(clean, Math.max(maxBytes / 2, maxBytes - overhead), suffix);
+}
+
+export function activityDiagnostic(text: string): string {
+  // Eight entries share 8 KiB with the counters and JSON framing.
+  return boundedJsonText(activitySummary(text), 160, "…");
 }
 
 /** Match concurrent calls locally. Completion order, not start order, determines recency. */
@@ -116,13 +111,17 @@ export class ActivityWindow {
     }
     if (start) this.total++;
     this.running += start ? 1 : -1;
-    const base =
+    const summary =
       previous?.summary ??
       activitySummary(summarizeToolCall(toolName, start ? event.args : undefined));
-    const reason = !start && event.isError ? summarizeToolError(event.result) : "";
+    const diagnostic =
+      !start && event.isError
+        ? activityDiagnostic(toolDiagnostic(toolName, event.result).message)
+        : "";
     this.entries.push({
       ...(start ? { id: toolCallId } : {}),
-      summary: reason ? activitySummary(`${base} — ${reason}`) : base,
+      summary,
+      ...(diagnostic ? { diagnostic } : {}),
       state: start ? "running" : event.isError ? "error" : "ok",
     });
   }
@@ -131,24 +130,23 @@ export class ActivityWindow {
     return {
       total: this.total,
       running: this.running,
-      entries: this.entries.map(({ summary, state }) => ({ summary, state })),
+      entries: this.entries.map(({ id: _, ...entry }) => entry),
     };
   }
 }
 
 /** Reserve half the IPC budget for activity, including on quote-heavy JSON lines. */
 export function partialText(text: string): string {
-  const clean = boundedUtf8(
+  return boundedJsonText(
     sanitizeToolText(text).replace(/\p{Cs}/gu, "\uFFFD"),
     MAX_PARTIAL_TEXT_BYTES,
+    "\n[truncated]",
   );
-  const escaped = Buffer.byteLength(JSON.stringify(clean)) - 2;
-  if (escaped <= MAX_PARTIAL_TEXT_BYTES) return clean;
-  const overhead = escaped - Buffer.byteLength(clean);
-  return boundedUtf8(
-    clean,
-    Math.max(MAX_PARTIAL_TEXT_BYTES / 2, MAX_PARTIAL_TEXT_BYTES - overhead),
-  );
+}
+
+function formatCall({ state, summary, diagnostic }: ActivityEntry): string {
+  const mark = state === "running" ? "…" : state === "ok" ? "✓" : "✗";
+  return `${mark} ${summary}${diagnostic ? ` — ${diagnostic}` : ""}`;
 }
 
 export function formatActivity(progress?: Pick<Progress, "phase" | "activity">): string {
@@ -156,22 +154,18 @@ export function formatActivity(progress?: Pick<Progress, "phase" | "activity">):
   if (activity && activity.running > 0) {
     const call = activity.entries.findLast((entry) => entry.state === "running");
     if (!call) return `… ${activity.running} tool${activity.running === 1 ? "" : "s"} running`;
-    return `… ${call.summary}${activity.running > 1 ? ` (+${activity.running - 1} more)` : ""}`;
+    return `${formatCall(call)}${activity.running > 1 ? ` (+${activity.running - 1} more)` : ""}`;
   }
   if (phase) return phaseLabel(phase);
   const last = activity?.entries.at(-1);
-  if (!last) return "Processing…";
-  return `${last.state === "error" ? "✗" : "✓"} ${last.summary}`;
+  return last ? formatCall(last) : "Processing…";
 }
 
 export function formatActivityLines(progress?: Pick<Progress, "phase" | "activity">): string[] {
   const { phase, activity } = progress ?? {};
   const entries = activity?.entries ?? [];
   if (!entries.length) return [`  ${formatActivity(progress)}`];
-  const lines = entries.map(({ state, summary }) => {
-    const mark = state === "running" ? "…" : state === "ok" ? "✓" : "✗";
-    return `  ${mark} ${summary}`;
-  });
+  const lines = entries.map((entry) => `  ${formatCall(entry)}`);
   if (phase && !activity?.running) lines.push(`  … ${phaseLabel(phase)}`);
   return lines;
 }

@@ -294,7 +294,6 @@ export default function swarm(pi: ExtensionAPI) {
             board?.inspectorWorkers() ?? [],
             board?.recentPosts() ?? [],
             isSwarmActive(),
-            true,
           ),
           "info",
         );
