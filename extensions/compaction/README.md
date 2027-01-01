@@ -10,14 +10,13 @@ when automatic compaction is disabled.
 
 After a completed turn, Pi's context usage must exceed
 `contextWindow - reserveTokens` before the extension considers a reduction.
-If the model advertises a prompt cache lifetime or the response reports cache
-reads or writes, only the current batch of tool results is eligible. These
-results have yet to enter a request. Otherwise earlier results in the active
-projection are also eligible, oldest first.
+If the response reports cache reads or writes, only the current batch of tool
+results is eligible. These results have yet to enter a request. Otherwise
+earlier results in the active projection are also eligible, oldest first.
 
-A digest keeps the beginning, end and selected diagnostic or structural lines
-of text outputs of at least 400 estimated tokens. Each digest starts with a
-recovery path and region number. The extension leaves images, answers from
+A digest keeps the beginning, end and evenly sampled diagnostic or structural
+lines of text outputs of at least 400 estimated tokens. Each digest starts with
+a recovery path and region number. The extension leaves images, answers from
 `ask`, skill instructions, reads of recovery logs and previously edited results
 alone. Repeated reads are treated separately, even for the same path.
 
@@ -43,9 +42,9 @@ The checkpoint carries cumulative read and modified file lists and replays as
 `<handoff>` working memory. Native summaries keep Pi's usual framing.
 
 Pi generates its own summary when there is no current prompt loadout (for
-example, immediately after resume), a forced prompt replaces the transcript
-prompt, space is insufficient, or the handoff fails. Cancellation ends the
-attempt without another request.
+example, immediately after resume or after an in-run tool-set change), a
+forced prompt replaces the transcript prompt, space is insufficient, or the
+handoff fails. Cancellation ends the attempt without another request.
 
 For overflow recovery the extension applies the same digest rules to the
 history and split-turn prefix Pi has selected for summarization. Pi's

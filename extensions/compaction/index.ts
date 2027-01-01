@@ -8,11 +8,18 @@ import { cleanupArtifacts } from "./src/artifacts.ts";
 import { carryFiles, handoff, overflow, replay } from "./src/handoff.ts";
 import { shake } from "./src/shake.ts";
 
+function sameTools(a: readonly string[], b: readonly string[]) {
+  return a.length === b.length && a.every((tool, i) => tool === b[i]);
+}
+
 export default function compactionExtension(pi: ExtensionAPI) {
   let prompt: NormalizedBuildSystemPromptOptions | undefined;
 
   pi.on("before_agent_start", (event) => {
     prompt = event.systemPromptOptions;
+  });
+  pi.on("turn_start", () => {
+    if (prompt && !sameTools(pi.getActiveTools(), prompt.selectedTools)) prompt = undefined;
   });
   pi.on("session_tree", () => {
     prompt = undefined;

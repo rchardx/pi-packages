@@ -1,6 +1,6 @@
 import { basename } from "node:path";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import { contentText, getCurrentSystemMessage, getPromptCacheTtlMs } from "@earendil-works/pi-ai";
+import { contentText, getCurrentSystemMessage } from "@earendil-works/pi-ai";
 import {
   type ContextEditEntryDraft,
   estimateTokens,
@@ -79,10 +79,9 @@ export async function shake(
   const { model } = ctx;
   if (!model || threshold <= 0) return;
 
-  // Only the latest batch is guaranteed to be outside a cached request. Some providers
-  // report hits without publishing a TTL.
+  // Only the latest batch is guaranteed to be outside a cached request.
   const usage = event.message.role === "assistant" ? event.message.usage : undefined;
-  const cached = getPromptCacheTtlMs(model, undefined) || usage?.cacheRead || usage?.cacheWrite;
+  const cached = Boolean(usage?.cacheRead || usage?.cacheWrite);
   const fresh = cached ? new Set(event.toolResultEntryIds) : undefined;
   if (fresh?.size === 0 || (ctx.getContextUsage()?.tokens ?? 0) <= threshold) return;
 

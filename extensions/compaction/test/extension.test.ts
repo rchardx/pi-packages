@@ -21,6 +21,7 @@ import {
   createAgentSessionServices,
   createCodemodeExtension,
   type ExtensionContext,
+  type ExtensionFactory,
   type TurnEndEvent,
   getLatestCompactionEntry,
   ModelRuntime,
@@ -36,7 +37,11 @@ const read = (path: string) => call("read", { path });
 const tools = (...calls: ReturnType<typeof call>[]) => reply(calls, { stopReason: "toolUse" });
 const log = (name: string, width = 96) =>
   Array.from({ length: 400 }, (_, i) =>
-    i === 140 ? "Error: expected one migration" : `${name} ${i} ${"x".repeat(width)}`,
+    i >= 20 && i < 35
+      ? `Warning: deprecated flag ${i} ${"x".repeat(width)}`
+      : i === 340
+        ? "Error: expected one migration"
+        : `${name} ${i} ${"x".repeat(width)}`,
   ).join("\n");
 
 async function harness(
@@ -46,6 +51,7 @@ async function harness(
     codemode?: boolean;
     persisted?: boolean;
     contextWindow?: number;
+    extensions?: ExtensionFactory[];
   } = {},
 ) {
   const cwd = await mkdtemp(join(tmpdir(), "compaction-suite-"));
@@ -114,7 +120,10 @@ async function harness(
           noPromptTemplates: true,
           noThemes: true,
           noContextFiles: true,
-          extensionFactories: options.codemode ? [createCodemodeExtension({ mode: "only" })] : [],
+          extensionFactories: [
+            ...(options.codemode ? [createCodemodeExtension({ mode: "only" })] : []),
+            ...(options.extensions ?? []),
+          ],
         },
       });
       const created = await createAgentSessionFromServices({
@@ -234,6 +243,40 @@ test("successive handoffs carry file operations through replay, edits and native
   assert.match(JSON.stringify(calls.at(-1)?.context.messages), /<summary>/);
 });
 
+test("mid-run tool loadout changes fall back safely until the next run refreshes hidden tools", async (t) => {
+  let mutate = true;
+  const { session, faux, calls, latest } = await harness(t, {
+    codemode: true,
+    extensions: [
+      (pi) => {
+        pi.on("turn_end", () => {
+          if (!mutate) return;
+          mutate = false;
+          pi.setActiveTools(["codemode", "read", "write"]);
+        });
+      },
+    ],
+  });
+  session.setActiveToolsByName(["codemode", "read"]);
+  faux.setResponses([
+    reply([fauxText("Plan. ".repeat(300)), read("a.ts")], { stopReason: "toolUse" }),
+    tail,
+    reply("Native checkpoint"),
+    tail,
+    tail,
+    reply(handoff),
+  ]);
+  await session.prompt("Start.");
+  await session.compact();
+  assert.equal(latest()?.fromHook, false);
+  await session.prompt("Next.");
+  await session.prompt("Finish.");
+  await session.compact();
+  assert.equal(latest()?.fromHook, true);
+  const names = assertPrefix(calls);
+  assert.deepEqual(names, ["codemode"]);
+});
+
 test("only finished text can replace history and cancellation never requests a fallback", async (t) => {
   const { session, calls, faux, latest } = await harness(t);
   const partial = [fauxText(handoff), read("pending.ts")];
@@ -305,6 +348,7 @@ test("boundary edits fit Pi's recovery band and point to private, recoverable or
   for (const [i, [, data]] of files.slice(0, 2).entries()) {
     assert.ok(stored.includes(data));
     assert.ok(results[i]?.includes(`${path} (region ${i + 1})`));
+    assert.match(results[i] ?? "", /Warning: deprecated flag 20/);
     assert.match(results[i] ?? "", /Error: expected one migration/);
     assert.doesNotMatch(results[i] ?? "", / 200 /);
   }
@@ -432,9 +476,26 @@ test("uncached reduction uses reported usage for triggering and the complete pro
     },
   } as const;
   assert.equal(session.getContextUsage()?.tokens, 22_920);
-  const attempt = (threshold: number) => shake(event, session, threshold);
+  assert.ok(session.model);
+  const advertised = {
+    getContextUsage: () => session.getContextUsage(),
+    sessionManager: manager,
+    model: { ...session.model, promptCache: { short: 300, long: 3600 } },
+  };
+  const attempt = (threshold: number) => shake(event, advertised, threshold);
   assert.equal(await attempt(23_000), undefined);
   assert.equal(await attempt(16_000), undefined);
+  assert.equal(
+    await shake(
+      {
+        ...event,
+        message: { ...message, usage: { ...message.usage, cacheWrite: 1 } },
+      },
+      session,
+      20_000,
+    ),
+    undefined,
+  );
   const result = await attempt(20_000);
   assert.ok(result);
   assert.equal(result.entries.length, 1);
