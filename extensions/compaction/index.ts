@@ -2,113 +2,61 @@ import {
   DEFAULT_COMPACTION_SETTINGS,
   type ExtensionAPI,
   getLatestCompactionEntry,
+  type NormalizedBuildSystemPromptOptions,
 } from "@earendil-works/pi-coding-agent";
-import {
-  cleanupEphemeralArtifacts,
-  reserveArtifactFile,
-  resolveArtifactDirectory,
-} from "./src/artifacts.ts";
-import {
-  applyHandoffReplayFraming,
-  type ExtensionSettings,
-  runOverflowTrimmedSummary,
-  runWarmPrefixHandoff,
-} from "./src/handoff.ts";
-import { planShake } from "./src/shake.ts";
-
-function resolveReserveTokens(
-  settings: ExtensionSettings,
-  model: { provider: string; id: string },
-): number {
-  const compaction = settings.compaction;
-  const override = compaction?.modelOverrides?.[`${model.provider}/${model.id}`]?.reserveTokens;
-  return override ?? compaction?.reserveTokens ?? DEFAULT_COMPACTION_SETTINGS.reserveTokens;
-}
+import { cleanupArtifacts } from "./src/artifacts.ts";
+import { carryFiles, handoff, overflow, replay } from "./src/handoff.ts";
+import { shake } from "./src/shake.ts";
 
 export default function compactionExtension(pi: ExtensionAPI) {
-  pi.on("turn_end", async (event, ctx) => {
-    if (event.outcome !== "completed") return undefined;
+  let prompt: NormalizedBuildSystemPromptOptions | undefined;
+
+  pi.on("before_agent_start", (event) => {
+    prompt = event.systemPromptOptions;
+  });
+  pi.on("session_tree", () => {
+    prompt = undefined;
+  });
+
+  pi.on("turn_end", (event, ctx) => {
     const model = ctx.model;
-    if (!model || model.contextWindow <= 0) return undefined;
-
-    const settings = pi.getSettings();
-    const enabled = settings.compaction?.enabled ?? DEFAULT_COMPACTION_SETTINGS.enabled;
-    if (!enabled) return undefined;
-
-    const reserveTokens = resolveReserveTokens(settings, model);
-    const thresholdTokens = model.contextWindow - reserveTokens;
-    if (thresholdTokens <= 0) return undefined;
-
-    const artifactDir = resolveArtifactDirectory({
-      sessionFile: ctx.sessionManager.getSessionFile(),
-      sessionId: ctx.sessionManager.getSessionId(),
-    });
-
-    const branchEntries = ctx.sessionManager.getBranch();
-    const plan = planShake({
-      projectedEntries: event.context.contextEntries,
-      branchEntries,
-      model,
-      thresholdTokens,
-      cwd: ctx.cwd,
-      artifactDir,
-    });
-
-    if (!plan) return undefined;
-
-    let artifactPath: string | undefined;
-    if (plan.artifactRegions.length > 0) {
-      let reserved: Awaited<ReturnType<typeof reserveArtifactFile>> | undefined;
-      try {
-        reserved = await reserveArtifactFile(artifactDir);
-        await reserved.commit(plan.artifactRegions);
-        artifactPath = reserved.path;
-      } catch {
-        await reserved?.discard();
-        artifactPath = undefined;
-      }
-    }
-
-    const drafts = plan.materialize(artifactPath);
-    if (drafts.length === 0) return undefined;
-
-    return {
-      entries: [...event.entries, ...drafts],
-    };
+    if (!model || event.outcome !== "completed") return;
+    const { compaction } = pi.getSettings();
+    if (compaction?.enabled === false) return;
+    const override = compaction?.modelOverrides?.[`${model.provider}/${model.id}`];
+    const reserve =
+      override?.reserveTokens ??
+      compaction?.reserveTokens ??
+      DEFAULT_COMPACTION_SETTINGS.reserveTokens;
+    return shake(event, ctx, model.contextWindow - reserve);
   });
 
   pi.on("session_before_compact", async (event, ctx) => {
-    const settings = pi.getSettings();
-
-    if (event.reason === "overflow") {
-      const result = await runOverflowTrimmedSummary(event, ctx, settings);
-      return result ? { compaction: result } : undefined;
+    const previous = getLatestCompactionEntry(event.branchEntries);
+    carryFiles(event.preparation.fileOps, previous);
+    if (event.signal.aborted) return { cancel: true };
+    try {
+      const compaction =
+        event.reason === "overflow"
+          ? await overflow(event, ctx, pi.getSettings())
+          : prompt && (await handoff(event, ctx, previous, prompt, pi.getSettings()));
+      if (compaction) return { compaction };
+    } catch {
+      // A failed optimization leaves Pi's original summary input available.
     }
-
-    const handoffResult = await runWarmPrefixHandoff(event, ctx, {
-      settings,
-      activeTools: pi.getActiveTools(),
-      allTools: pi.getAllTools(),
-    });
-    if (handoffResult) {
-      return { compaction: handoffResult };
-    }
-
-    // If warm-prefix handoff could not fit or failed validation, try trimmed summary
-    // when heavy tool results exist before falling back to Pi's raw summarizer.
-    const trimmedFallback = await runOverflowTrimmedSummary(event, ctx, settings);
-    return trimmedFallback ? { compaction: trimmedFallback } : undefined;
+    return event.signal.aborted ? { cancel: true } : undefined;
   });
 
-  pi.on("context", (event, ctx) => {
-    const latestCompaction = getLatestCompactionEntry(ctx.sessionManager.getBranch());
-    const framed = applyHandoffReplayFraming(event.messages, latestCompaction);
-    return framed.changed ? { messages: framed.messages } : undefined;
+  pi.on("context_with_system", (event, ctx) => {
+    const messages = replay(
+      event.messages,
+      getLatestCompactionEntry(ctx.sessionManager.getBranch()),
+    );
+    if (messages !== event.messages) return { messages };
   });
 
   pi.on("session_shutdown", async (event, ctx) => {
-    if (event.reason !== "reload" && !ctx.sessionManager.getSessionFile()) {
-      await cleanupEphemeralArtifacts(ctx.sessionManager.getSessionId());
-    }
+    prompt = undefined;
+    if (event.reason !== "reload") await cleanupArtifacts(ctx.sessionManager);
   });
 }
