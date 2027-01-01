@@ -26,6 +26,7 @@
     "extensions": [
       "./extensions/ask/index.ts",
       "./extensions/background/index.ts",
+      "./extensions/btw/index.ts",
       "./extensions/compaction/index.ts",
       "./extensions/subagents/index.ts",
       "./extensions/swarm/index.ts",

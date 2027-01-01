@@ -5,6 +5,7 @@ import {
   type Component,
   CURSOR_MARKER,
   getKeybindings,
+  isFocusable,
   type KeyId,
   KeybindingsManager,
   setKeybindings,
@@ -62,9 +63,21 @@ export function mockInspector(bindings: KeybindingsManager = getKeybindings(), r
     addInputListener: () => () => {},
     getFocusedComponent: () => focus,
     setFocus: (target: Component | null) => {
+      if (isFocusable(focus)) focus.focused = false;
       focus = target;
+      if (isFocusable(target)) target.focused = true;
     },
   } as unknown as TUI;
+  // Pi's Input reads the current keybindings on every keystroke.
+  function withBindings<T>(action: () => T): T {
+    const original = getKeybindings();
+    setKeybindings(bindings);
+    try {
+      return action();
+    } finally {
+      setKeybindings(original);
+    }
+  }
   const setWidget: ExtensionUIContext["setWidget"] = (key, content, options) => {
     assert.equal(key, "pi-ui:inspector");
     assert.equal(options?.placement ?? "aboveEditor", "aboveEditor");
@@ -76,15 +89,9 @@ export function mockInspector(bindings: KeybindingsManager = getKeybindings(), r
     }
     if (!content) return;
     assert.ok(!Array.isArray(content));
-    const original = getKeybindings();
-    setKeybindings(bindings);
-    try {
-      widget = content(tui, ansiTheme);
-      assert.equal(focus, widget);
-      assert.equal(widget.capturesViewportInput, true);
-    } finally {
-      setKeybindings(original);
-    }
+    widget = withBindings(() => content(tui, ansiTheme));
+    assert.equal(focus, widget);
+    assert.equal(widget.capturesViewportInput, true);
   };
   return {
     setWidget,
@@ -92,7 +99,7 @@ export function mockInspector(bindings: KeybindingsManager = getKeybindings(), r
     panel: () => widget,
     counts: () => ({ renders, closed }),
     renders: () => renders,
-    key: (data: string) => focus?.handleInput?.(data),
+    key: (data: string) => withBindings(() => focus?.handleInput?.(data)),
     render(width = 80) {
       assert.ok(widget);
       return assertPanel(widget.render(width), width, terminal.rows);

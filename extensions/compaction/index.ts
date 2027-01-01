@@ -4,7 +4,8 @@ import {
   type NormalizedBuildSystemPromptOptions,
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
-import { carryFiles, handoff, replay } from "./src/handoff.ts";
+import { replayHandoff } from "../../shared/agents/request.ts";
+import { carryFiles, handoff } from "./src/handoff.ts";
 import { shake } from "./src/shake.ts";
 
 function sameTools(a: readonly string[], b: readonly string[]) {
@@ -46,7 +47,7 @@ export default function compactionExtension(pi: ExtensionAPI) {
   });
 
   pi.on("context_with_system", (event, ctx) => {
-    const messages = replay(
+    const messages = replayHandoff(
       event.messages,
       getLatestCompactionEntry(ctx.sessionManager.getBranch()),
     );
