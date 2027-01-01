@@ -734,7 +734,8 @@ test("The picker keeps job identity across resize, remapped navigation and exits
   await executeCancel("cancel-middle", { job_id: middle });
   panel.handleInput?.("v");
   assert.ok(render().includes(`${middle} no longer running.`));
-  assert.ok(!render().includes("› sleep 30 # last"));
+  assert.match(render(), /1 running[\s\S]*q close · k\/j select/u);
+  assert.doesNotMatch(render(), /› sleep 30 # last|v view/u);
   panel.handleInput?.("j");
   panel.handleInput?.("v");
   assert.ok(render().startsWith(`Background · ${last}`));

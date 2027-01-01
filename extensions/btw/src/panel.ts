@@ -3,7 +3,15 @@ import {
   getMarkdownTheme,
   type Theme,
 } from "@earendil-works/pi-coding-agent";
-import { type Component, Input, Markdown, matchesKey, Spacer, Text } from "@earendil-works/pi-tui";
+import {
+  type Component,
+  Input,
+  type Keybinding,
+  Markdown,
+  matchesKey,
+  Spacer,
+  Text,
+} from "@earendil-works/pi-tui";
 import { formatDuration, singleLine } from "../../../shared/agents/text.ts";
 import { sanitizeToolText } from "../../../shared/ui/inline.ts";
 import {
@@ -71,6 +79,18 @@ export async function inspectBtw(
     const nav = panelNavigation(keys);
     const shortcut = SELECT_ACTIONS.some((action) => keys.matches("f", action)) ? undefined : "f";
     const followKeys = [shortcut, nav.confirm].filter(Boolean).join("/");
+    const submit = keys.getKeys("tui.input.submit")[0];
+    const cancel = keys.getKeys("tui.select.cancel")[0];
+    // Let Input handle all configured keys. Only borrow a free Escape for cancellation.
+    const escapeFallback =
+      !cancel &&
+      !Object.keys(keys.getResolvedBindings()).some(
+        (action) =>
+          (action.startsWith("tui.input.") || action.startsWith("tui.editor.")) &&
+          keys.matches("\u001b", action as Keybinding),
+      );
+    const inputHints = submit ? [`${submit} ask`] : [];
+    if (cancel || escapeFallback) inputHints.push(nav.cancel);
     const picker = panelList(keys, 2, "wrap");
     const scroll = panelScroll(tui, keys, "end");
 
@@ -184,7 +204,7 @@ export async function inspectBtw(
             : bodyLines;
 
       const hints = composing
-        ? [...(nav.submit ? [`${nav.submit} ask`] : []), nav.cancel]
+        ? inputHints
         : [running ? nav.cancel : fromList ? nav.back : nav.close];
       if (!composing) {
         if (!running && followKeys) hints.push(`${followKeys} follow up`);
@@ -246,8 +266,8 @@ export async function inspectBtw(
       },
       handleInput(data) {
         if (composing) {
-          if (nav.isCancel(data)) input.onEscape?.();
-          else input.handleInput(data);
+          if (escapeFallback && matchesKey(data, "escape")) return input.onEscape?.();
+          input.handleInput(data);
           tui.requestRender();
           return;
         }

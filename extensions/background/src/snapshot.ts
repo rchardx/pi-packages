@@ -135,8 +135,7 @@ export async function showInspector(
           theme.fg("muted", `${item.id} · ${item.preview}`),
         ]);
         lines.push(...jobs.lines);
-        const count = items.length + (index < 0 ? 1 : 0);
-        const hints = nav.list(count, jobs.position, { canView: index >= 0 });
+        const hints = nav.list(items.length, jobs.position, { hasSelection: index >= 0 });
         return { title, status: `${items.length} running`, lines, hints };
       }
 

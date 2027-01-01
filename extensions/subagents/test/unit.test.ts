@@ -336,6 +336,7 @@ test("live diagnostics stay out of reports and unfinished calls remain unconfirm
   assert.equal(isProgress(progress), true);
   assert.equal(isProgress({ ...progress, phase: "paused" }), false);
   assert.equal(formatActivity(progress), "… read src a.ts");
+  assert.deepEqual(formatActivityLines(progress), ["  … read src a.ts", "  ✓ grep TODO in src"]);
   const partial = formatPartialProgress(progress);
   assert.equal(
     partial,
@@ -354,9 +355,9 @@ test("live diagnostics stay out of reports and unfinished calls remain unconfirm
   assert.equal(formatActivity({ activity }), "✗ read src a.ts — ENOENT: missing");
   assert.equal(formatActivity(next), "Thinking…");
   assert.deepEqual(formatActivityLines(next), [
-    "  ✓ grep TODO in src",
-    "  ✗ read src a.ts — ENOENT: missing",
     "  Thinking…",
+    "  ✗ read src a.ts — ENOENT: missing",
+    "  ✓ grep TODO in src",
   ]);
   assert.equal(
     formatPartialProgress(next),
@@ -450,7 +451,11 @@ test("activity, assistant text and IPC stay bounded independently and reject inv
       result: { content: [{ type: "text", text: i % 2 ? long : '"'.repeat(500) }] },
       isError: true,
     });
-    if (i === 1) assert.equal(formatActivity({ activity: calls.snapshot() }), "… 1 tool running");
+    if (i === 1) {
+      const progress = { activity: calls.snapshot() };
+      assert.equal(formatActivity(progress), "… 1 tool running");
+      assert.equal(formatActivityLines(progress)[0], "  … 1 tool running");
+    }
   }
   const failed = { ...base, activity: calls.snapshot(), partial: partialText(long.repeat(10)) };
   assert.equal(isProgress(failed), true);

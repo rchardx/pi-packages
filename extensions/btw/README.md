@@ -19,7 +19,8 @@ notifies that it is interactive-only.
   close. When no topics exist yet, `/btw` prints usage instructions.
 - On a settled topic detail view, press `f` or `Enter` to open the single-line
   follow-up input (`Enter` submits, `Escape` cancels editing). The inspector and
-  input follow Pi's configured keybindings.
+  input follow Pi's configured keybindings. If you unbind cancel, `Escape`
+  still cancels editing unless you assign it to an input or editor action.
 
 Topic history lives strictly in memory for the active session and clears on
 `/new`, `/resume`, `/fork`, `/reload`, and session shutdown.

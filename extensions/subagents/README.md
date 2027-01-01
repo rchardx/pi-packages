@@ -67,12 +67,13 @@ without covering the conversation:
 Each heading starts with a short ID and shows the role, model turn count
 and elapsed time (including startup) when space permits.
 Up/Down selects a child and scrolls as needed. Page Up/Down and Home/End
-navigate longer lists. Press Enter to see the status and elapsed time in
-the header, followed by usage, up to eight recent tool calls while running,
-the task preview and the latest completed assistant message rendered as
-Markdown. Press End to reach the full UUID. Elapsed time updates on redraw without polling. When the
-selected child finishes, its status, final usage, report and elapsed time stay
-visible until you change selection or close the list.
+navigate longer lists. Press Enter for status, elapsed time, usage, recent
+activity, the task preview and the latest completed assistant message as
+Markdown. While the child runs, activity shows running calls or the current
+generation phase first, then completed calls newest first. It retains up to
+eight calls. Press End to reach the full UUID. Elapsed time updates on redraw
+without polling. When the selected child finishes, its status, final usage,
+report and elapsed time stay visible until you change selection or close the list.
 
 Scroll long details with Up/Down, Page Up/Down, or Home/End. Esc returns to the
 list or closes it without stopping a child. The inspector respects Pi's

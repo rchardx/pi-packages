@@ -805,9 +805,15 @@ test("Workers follows the selected assignment across roster changes, eviction an
     phase: "thinking",
     partial: "**Draft** notes.",
     activity: {
-      total: 1,
+      total: 8,
       running: 0,
-      entries: [{ summary: "bash test", state: "error", diagnostic: "exit 1" }],
+      entries: [
+        ...Array.from({ length: 7 }, (_, i) => ({
+          summary: `read file-${i}`,
+          state: "ok" as const,
+        })),
+        { summary: "bash test", state: "error", diagnostic: "exit 1" },
+      ],
     },
   });
   assert.ok(view.renders() > beforeProgress);
@@ -821,7 +827,7 @@ test("Workers follows the selected assignment across roster changes, eviction an
   view.terminal.rows = 24;
   assert.match(
     view.render(),
-    /^Swarm · @second ─+ working · cycle 0s ──\nexplorer · 2 turns · 34 tokens\nRecent activity\n {2}✗ bash test — exit 1\n {2}Thinking…\nBrief\nInspect/u,
+    /^Swarm · @second ─+ working · cycle 0s ──\nexplorer · 2 turns · 34 tokens\nRecent activity\n {2}Thinking…\n {2}✗ bash test — exit 1\n {2}✓ read file-6/u,
   );
   view.key("\u001b[F");
   assert.match(view.render(), /END_MARKER\nLatest output\nDraft notes\./u);

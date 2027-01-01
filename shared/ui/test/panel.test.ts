@@ -60,7 +60,6 @@ test("panelSelection and panelScroll share remapped navigation, preserve resize 
   assert.deepEqual(nav.scrollHints("1–3/8"), ["k/j scroll", "1–3/8"]);
   const stripped = panelNavigation(
     new KeybindingsManager(TUI_KEYBINDINGS, {
-      "tui.input.submit": [],
       "tui.input.tab": [],
       "tui.select.cancel": [],
       "tui.select.confirm": [],
@@ -68,7 +67,6 @@ test("panelSelection and panelScroll share remapped navigation, preserve resize 
       "tui.select.down": [],
     }),
   );
-  assert.equal(stripped.submit, undefined);
   assert.equal(stripped.isCancel("\u001b"), true);
   assert.deepEqual(stripped.list(3, "1/3", { tab: "Board" }), ["esc close", "1/3"]);
   assert.deepEqual(stripped.scrollHints("1–3/8"), ["1–3/8"]);

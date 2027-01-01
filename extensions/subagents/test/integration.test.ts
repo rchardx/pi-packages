@@ -867,7 +867,7 @@ test(
     clock.mock.restore();
     assert.match(
       detail,
-      /Recent activity\n {2}✓ bash true\n {2}✗ bash cat sample\.txt; exit 7 — Command exited with code 7\n {2}… bash sleep 30\nTask\nSecond 行 é\uFFFD sleeper [\s\S]*\nLatest output\nChecking retry path\./u,
+      /Recent activity\n {2}… bash sleep 30\n {2}✗ bash cat sample\.txt; exit 7 — Command exited with code 7\n {2}✓ bash true\nTask\nSecond 行 é\uFFFD sleeper [\s\S]*\nLatest output\nChecking retry path\./u,
     );
     view.terminal.rows = 15;
     for (const width of [1, 20, 120]) view.render(width);
@@ -934,7 +934,7 @@ test(
     await callTool(session, "subagent_send", { to: first, message: "Continue waiting." });
     await t.waitFor(() => {
       assert.ok(view.counts().renders > before);
-      assert.match(view.render(), /✓ subagent_wait\s+… subagent_wait/u);
+      assert.match(view.render(), /… subagent_wait\s+✓ subagent_wait/u);
     }, waitOptions);
     view.key("\u001b");
     await callTool(session, "subagent_send", { to: first, message: "FINISH_CHILD" });
