@@ -145,8 +145,8 @@ test("before the first main turn, preserve shell context and execute only declar
   await writeFile(file, "original contents");
 
   faux.setResponses([
-    reply([fauxText("Checking."), call("ls", { path: "notes" })], { stopReason: "toolUse" }),
-    reply([fauxText("  \n  "), read("notes/first.txt")], { stopReason: "toolUse" }),
+    tools(call("ls", { path: "notes" })),
+    tools(read("notes/first.txt")),
     tools(
       call("write", { path: "notes/first.txt", content: "changed" }),
       call("bash", { command: "echo changed > notes/first.txt" }),
@@ -154,7 +154,7 @@ test("before the first main turn, preserve shell context and execute only declar
     reply("Finished checking."),
   ]);
   const panel = session.prompt("/btw Inspect notes");
-  await waitFor(/Checking\.\n\nFinished checking\./u);
+  await waitFor(/Finished checking\./u);
   const messages = lastRequest();
   assert.deepEqual(
     messages.slice(0, 3).map((m) => m.role),
@@ -226,17 +226,24 @@ for (const change of ["deactivated", "overridden", "hidden"] as const) {
   });
 }
 
-test("a follow-up applies current image blocking to replay and new tool results", async (t) => {
+test("the image policy covers replay and only charges for what the next request sends", async (t) => {
   const { cwd, session, view, faux, waitFor, lastRequest, follow } = await harness(t, {
     blockImages: false,
+    contextWindow: 8192,
   });
   const png = Buffer.from(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
     "base64",
   );
   await writeFile(join(cwd, "dot.png"), png);
-  const picture = () => tools(read("dot.png"));
-  faux.setResponses([picture(), reply("Saw image."), picture(), reply("Blocked.")]);
+  // These images exceed the window as attachments but fit as disabled-image notices.
+  const photos = Array.from({ length: 8 }, () => read("dot.png"));
+  faux.setResponses([
+    tools(read("dot.png")),
+    reply("Saw image."),
+    tools(...photos),
+    reply("Blocked."),
+  ]);
   const panel = session.prompt("/btw Check image");
   await waitFor(/Saw image/u);
   assert.ok(results(lastRequest())[0]?.content.some((b) => b.type === "image"));
@@ -247,9 +254,10 @@ test("a follow-up applies current image blocking to replay and new tool results"
   await waitFor(/1 topic/u);
   view.key("\r");
   follow("Check again");
-  await waitFor(/Blocked\./u);
+  await waitFor(/follow up/u);
+  assert.match(view.render(), /Blocked\./u);
   const output = results(lastRequest());
-  assert.equal(output.length, 2);
+  assert.equal(output.length, 1 + photos.length);
   for (const m of output) {
     assert.ok(!m.isError);
     assert.ok(m.content.every((block) => block.type === "text"));
@@ -291,42 +299,23 @@ test("only a clean turn on the same model replays tools, all other follow-ups us
   const first = faux.getModel();
   const other = faux.getModel("alt");
   assert.ok(other);
-  for (const outcome of ["stop", "length", "empty-length", "error", "aborted", "switch"] as const) {
+  // Faux streams a pending message's content, then ends it with an empty error.
+  for (const outcome of ["stop", "switch", "length", "pending", "aborted"] as const) {
+    await session.setModel(first);
     const question = `Explain ${outcome}`;
-    const stopReason =
-      outcome === "switch" ? "stop" : outcome === "empty-length" ? "length" : outcome;
     faux.setResponses([
-      tools(read("token.txt")),
-      reply(
-        outcome === "empty-length"
-          ? [fauxThinking("exhausted budget in thinking")]
-          : [fauxThinking("private reasoning"), fauxText("Visible text")],
-        { stopReason },
-      ),
+      reply([fauxText("Checking."), read("token.txt")], { stopReason: "toolUse" }),
+      reply([fauxText("  \n  "), read("token.txt")], { stopReason: "toolUse" }),
+      reply([fauxThinking("private reasoning"), fauxText("Visible text")], {
+        stopReason: outcome === "switch" ? "stop" : outcome,
+      }),
       reply("Continued."),
     ]);
     const panel = session.prompt(`/btw ${question}`);
-    if (outcome === "empty-length") {
-      await waitFor(/truncated[\s\S]*\(Truncated\)[\s\S]*follow up/u);
-      view.key(esc);
-      await panel;
-      const list = session.prompt("/btw");
-      await waitFor(/› Explain empty-length +truncated\n {4}\(Truncated\)/u);
-      view.key("\r");
-      follow("Continue");
-      await waitFor(/Continued\./u);
-      const history = lastRequest().slice(1, -1);
-      assert.deepEqual(
-        history.map((m) => [m.role, contentText(m.content)]),
-        [["user", question]],
-      );
-      view.key(esc);
-      view.key(esc);
-      await list;
-      continue;
-    }
-    await waitFor(/Visible text[\s\S]*follow up/u);
+    await waitFor(/follow up/u);
+    assert.match(view.render(), /Visible text/u);
     if (outcome === "length") assert.match(view.render(), /truncated/u);
+    if (outcome === "pending") assert.match(view.render(), /error/u);
     if (outcome === "switch") await session.setModel(other);
     follow("Continue");
     await waitFor(/Continued\./u);
@@ -335,15 +324,13 @@ test("only a clean turn on the same model replays tools, all other follow-ups us
     if (outcome === "stop") {
       assert.equal(contentText(results(messages)[0]?.content ?? []), "lookup result");
     } else {
-      const history = messages.slice(1, -1);
       assert.deepEqual(
-        history.map((m) => [m.role, contentText(m.content)]),
+        messages.slice(1, -1).map((m) => [m.role, m.content]),
         [
-          ["user", question],
-          ["assistant", "Visible text"],
+          ["user", [fauxText(question)]],
+          ["assistant", [fauxText("Checking.\n\nVisible text")]],
         ],
       );
-      assert.doesNotMatch(JSON.stringify(history), /private reasoning|lookup result/u);
     }
     view.key(esc);
     await panel;
@@ -360,19 +347,24 @@ test("cancelling the inspector keeps the main stream running and discards the st
       const text = pending.shift();
       if (!text) return;
       const stream = createAssistantMessageEventStream();
-      const partial = { ...reply(text), provider: model.provider, model: model.id, api: model.api };
-      stream.push({ type: "start", partial: { ...partial, content: [] } });
-      stream.push({ type: "text_start", contentIndex: 0, partial });
-      stream.push({ type: "text_delta", contentIndex: 0, delta: text, partial });
-      if (text !== mainText) {
-        // Interleaved reasoning deltas after text_start must not revert the header to Thinking….
-        stream.push({ type: "thinking_delta", contentIndex: 1, delta: "late", partial });
-      }
+      const start = { ...reply([]), provider: model.provider, model: model.id, api: model.api };
+      stream.push({ type: "start", partial: start });
+      const thinking = { ...start, content: [fauxThinking("")] };
+      stream.push({ type: "thinking_start", contentIndex: 0, partial: thinking });
+      const writing = { ...start, content: [fauxThinking(""), fauxText("")] };
+      stream.push({ type: "text_start", contentIndex: 1, partial: writing });
+      const partial = { ...start, content: [fauxThinking(""), fauxText(text)] };
+      stream.push({ type: "text_delta", contentIndex: 1, delta: text, partial });
       if (text === mainText) {
         finishMain = () => {
-          stream.push({ type: "text_end", contentIndex: 0, content: text, partial });
+          stream.push({ type: "thinking_end", contentIndex: 0, content: "", partial });
+          stream.push({ type: "text_end", contentIndex: 1, content: text, partial });
           stream.push({ type: "done", reason: "stop", message: partial });
         };
+      } else {
+        // Late reasoning in an earlier block must not change the active phase.
+        partial.content[0] = fauxThinking("late");
+        stream.push({ type: "thinking_delta", contentIndex: 0, delta: "late", partial });
       }
       options?.signal?.addEventListener(
         "abort",
@@ -436,34 +428,44 @@ test("the inspector and input share remapped keys, focus and history until sessi
   const bindings = new KeybindingsManager(TUI_KEYBINDINGS, {
     "tui.select.down": "j",
     "tui.select.confirm": "v",
-    "tui.select.cancel": "q",
+    "tui.select.cancel": "f",
   });
   const { session, runtime, view, faux, waitFor, uiContext, lastRequest } = await harness(t, {
     bindings,
   });
-  faux.setResponses([reply("First answer"), reply("Second answer"), reply("More detail")]);
+  faux.setResponses([
+    reply([fauxThinking("private")], { stopReason: "length" }),
+    reply("Second answer"),
+    reply("More detail"),
+  ]);
   for (const title of ["First", "Second"]) {
     const panel = session.prompt(`/btw ${title} topic`);
-    await waitFor(new RegExp(`${title} answer`, "u"));
-    view.key("q");
+    await waitFor(/follow up/u);
+    view.key("f");
     await panel;
   }
   const history = session.prompt("/btw");
   await waitFor(/2 topics/u);
-  assert.match(view.render(), /› Second topic[\s\S]*First topic/u);
+  assert.match(view.render(), /› Second topic[\s\S]*First topic\s+truncated\s+\(Truncated\)/u);
   view.key("j");
   view.key("v");
-  assert.match(view.render(), /First answer[\s\S]*q back · f\/v follow up/u);
+  assert.match(view.render(), /truncated[\s\S]*\(Truncated\)[\s\S]*f back · v follow up/u);
   view.key("v");
   assert.ok(view.panel()?.render(80).join("\n").includes(CURSOR_MARKER));
-  view.key("q");
-  assert.match(view.render(), /q back · f\/v follow up/u);
   view.key("f");
+  assert.match(view.render(), /f back · v follow up/u);
+  view.key("v");
   for (const ch of "Explain") view.key(ch);
   view.key("\r");
   await waitFor(/More detail/u);
+  assert.deepEqual(
+    lastRequest()
+      .slice(1, -1)
+      .map((m) => [m.role, m.content]),
+    [["user", [fauxText("First topic")]]],
+  );
   assert.match(JSON.stringify(lastRequest().at(-1)), /Explain/u);
-  view.key("q");
+  view.key("f");
   assert.match(view.render(), /› First topic +2 turns/u);
 
   await runtime.newSession();

@@ -3,15 +3,7 @@ import {
   getMarkdownTheme,
   type Theme,
 } from "@earendil-works/pi-coding-agent";
-import {
-  type Component,
-  Input,
-  type KeybindingsManager,
-  Markdown,
-  matchesKey,
-  Spacer,
-  Text,
-} from "@earendil-works/pi-tui";
+import { type Component, Input, Markdown, matchesKey, Spacer, Text } from "@earendil-works/pi-tui";
 import { formatDuration, singleLine } from "../../../shared/agents/text.ts";
 import { sanitizeToolText } from "../../../shared/ui/inline.ts";
 import {
@@ -33,10 +25,6 @@ const SELECT_ACTIONS = [
   "tui.select.pageDown",
 ] as const;
 
-function isClaimedBySelect(keys: KeybindingsManager, data: string): boolean {
-  return SELECT_ACTIONS.some((action) => keys.matches(data, action));
-}
-
 function statusLabel(turn: BtwTurn): string {
   if (turn.status === "running") {
     if (turn.phase === "reading") return "Reading…";
@@ -47,15 +35,18 @@ function statusLabel(turn: BtwTurn): string {
   return formatDuration(Math.max(0, (turn.finishedAt ?? Date.now()) - turn.startedAt));
 }
 
-function topicPreview(topic: BtwTopic): string {
-  const turn = latestTurn(topic);
-  const answer = turn.answer.trim();
-  if (answer) return singleLine(answer, 120);
-  if (turn.status === "running") return statusLabel(turn);
-  if (turn.status === "error") return singleLine(turn.error ?? "Request failed.", 120);
+function turnNotice(turn: BtwTurn): string {
+  if (turn.status === "error") return turn.error ?? "Request failed.";
+  if (turn.answer) return "";
   if (turn.status === "cancelled") return "(Cancelled)";
   if (turn.status === "truncated") return "(Truncated)";
   return "";
+}
+
+function topicPreview(topic: BtwTopic): string {
+  const turn = latestTurn(topic);
+  if (!turn.answer && turn.status === "running") return statusLabel(turn);
+  return singleLine(turn.answer || turnNotice(turn), 120);
 }
 
 function topicMetadata(topic: BtwTopic): string {
@@ -78,6 +69,8 @@ export async function inspectBtw(
   await showPanel(ctx, (tui, theme, keys, close) => {
     const cancel = keys.getKeys("tui.select.cancel")[0];
     const confirm = keys.getKeys("tui.select.confirm")[0];
+    const shortcut = SELECT_ACTIONS.some((action) => keys.matches("f", action)) ? undefined : "f";
+    const followKeys = [shortcut, confirm].filter(Boolean).join("/");
     const up = keys.getKeys("tui.select.up")[0];
     const down = keys.getKeys("tui.select.down")[0];
     const arrows = [up, down].filter(Boolean).join("/");
@@ -149,7 +142,7 @@ export async function inspectBtw(
           }
           result.push(spacer);
         }
-        const answer = turn.answer.trim();
+        const { answer } = turn;
         const key = `${turn.question}\0${answer}\0${turn.status}\0${turn.error ?? ""}`;
         let cached = turnCache[index];
         if (cached?.key !== key) {
@@ -163,18 +156,10 @@ export async function inspectBtw(
           if (answer) {
             items.push(new Markdown(sanitizeToolText(answer), 0, 0, getMarkdownTheme()));
           }
-          if (turn.status === "error") {
-            items.push(
-              new Text(
-                currentTheme.fg("error", sanitizeToolText(turn.error ?? "Request failed.")),
-                0,
-                0,
-              ),
-            );
-          } else if (!answer && turn.status === "cancelled") {
-            items.push(new Text(currentTheme.fg("muted", "(Cancelled)"), 0, 0));
-          } else if (!answer && turn.status === "truncated") {
-            items.push(new Text(currentTheme.fg("muted", "(Truncated)"), 0, 0));
+          const notice = turnNotice(turn);
+          if (notice) {
+            const color = turn.status === "error" ? "error" : "muted";
+            items.push(new Text(currentTheme.fg(color, sanitizeToolText(notice)), 0, 0));
           }
           cached = { key, items };
           turnCache[index] = cached;
@@ -212,8 +197,8 @@ export async function inspectBtw(
         if (position && arrows) hints.push(`${arrows} scroll`);
         if (position) hints.push(position);
       } else {
-        const followKey = confirm && confirm !== "f" ? `f/${confirm}` : "f";
-        hints = [`${cancel ?? "escape"} ${fromList ? "back" : "close"}`, `${followKey} follow up`];
+        hints = [`${cancel ?? "escape"} ${fromList ? "back" : "close"}`];
+        if (followKeys) hints.push(`${followKeys} follow up`);
         if (position && arrows) hints.push(`${arrows} scroll`);
         if (position) hints.push(position);
       }
@@ -302,8 +287,7 @@ export async function inspectBtw(
           }
           if (
             latest.status !== "running" &&
-            (keys.matches(data, "tui.select.confirm") ||
-              (!isClaimedBySelect(keys, data) && matchesKey(data, "f")))
+            (keys.matches(data, "tui.select.confirm") || (shortcut && matchesKey(data, shortcut)))
           ) {
             composing = true;
             input.setValue("");

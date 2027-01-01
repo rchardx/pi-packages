@@ -71,8 +71,10 @@ export function projectSessionPrefix(
   });
 }
 
-function blockImages(message: Message): Message {
+/** Apply the same image policy when counting and sending messages. Keep replay data intact. */
+export function projectRequestMessage(message: Message, settings: SettingsManager): Message {
   if (
+    !settings.getBlockImages() ||
     (message.role !== "user" && message.role !== "toolResult") ||
     typeof message.content === "string" ||
     !message.content.some((block) => block.type === "image")
@@ -117,7 +119,7 @@ export function streamRequest(
   };
   return ctx.modelRegistry.streamSimple(
     model,
-    { messages: settings.getBlockImages() ? messages.map(blockImages) : messages },
+    { messages: messages.map((message) => projectRequestMessage(message, settings)) },
     options,
   );
 }

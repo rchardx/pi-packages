@@ -17,7 +17,11 @@ import {
   estimateTokens,
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
-import { projectSessionPrefix, streamRequest } from "../../../shared/agents/request.ts";
+import {
+  projectRequestMessage,
+  projectSessionPrefix,
+  streamRequest,
+} from "../../../shared/agents/request.ts";
 import {
   type BtwPhase,
   type BtwStatus,
@@ -147,6 +151,8 @@ export function createBtwRunner(
       { role: "user", content: [{ type: "text", text }], timestamp: turn.startedAt },
     ];
 
+    const estimate = (message: Message) => estimateTokens(projectRequestMessage(message, settings));
+
     function setPhase(phase: BtwPhase) {
       if (turn.phase === phase) return;
       turn.phase = phase;
@@ -158,8 +164,12 @@ export function createBtwRunner(
         signal.throwIfAborted();
         setPhase("thinking");
         const stream = streamRequest(ctx, model, messages, settings, signal);
-        const base = turn.answer.trim();
-        const prior = base ? `${base}\n\n` : "";
+        const prior = turn.answer;
+        // Each event describes the whole round so far. An empty error can follow visible text.
+        function updateAnswer(message: AssistantMessage) {
+          const text = contentText(message.content).trim();
+          if (text) turn.answer = prior ? `${prior}\n\n${text}` : text;
+        }
         for await (const event of stream) {
           if (signal.aborted) break;
           if (event.type === "thinking_start") {
@@ -167,7 +177,7 @@ export function createBtwRunner(
           } else if (event.type === "text_start") {
             setPhase("responding");
           } else if (event.type === "text_delta") {
-            turn.answer = prior + contentText(event.partial.content);
+            updateAnswer(event.partial);
             store.notify();
           } else if (event.type === "toolcall_start") {
             setPhase("reading");
@@ -175,13 +185,9 @@ export function createBtwRunner(
         }
         const response = await stream.result();
         recordUsage(response);
-        if (signal.aborted || response.stopReason === "aborted") {
-          turn.answer = turn.answer.trim();
-          return "cancelled";
-        }
+        if (signal.aborted || response.stopReason === "aborted") return "cancelled";
+        updateAnswer(response);
 
-        const finalText = contentText(response.content).trim();
-        turn.answer = finalText ? prior + finalText : base;
         const contextWindow =
           model.api === "pi-virtual"
             ? ctx.modelRegistry.find(response.provider, response.model)?.contextWindow
@@ -204,13 +210,13 @@ export function createBtwRunner(
         // Usage covers the full request and response. Only fresh tool results are uncounted.
         let tokens =
           calculateContextTokens(response.usage) ||
-          messages.reduce((total, message) => total + estimateTokens(message), 0);
+          messages.reduce((total, message) => total + estimate(message), 0);
         for (const call of calls) {
           signal.throwIfAborted();
           const result = await lookup(call, signal);
           signal.throwIfAborted();
           messages.push(result);
-          tokens += estimateTokens(result);
+          tokens += estimate(result);
           if (contextWindow && tokens >= contextWindow) {
             throw new Error("Side-question tool output exceeded the model context window.");
           }

@@ -7,6 +7,7 @@ export type BtwPhase = "thinking" | "reading" | "responding";
 
 export interface BtwTurn {
   question: string;
+  /** Visible text so far, with one blank line between nonempty rounds. */
   answer: string;
   status: BtwStatus;
   phase?: BtwPhase;
@@ -46,11 +47,10 @@ export function topicHistory(topic: BtwTopic, model: Model<string>): Message[] {
       content: [{ type: "text", text: turn.question }],
       timestamp: turn.startedAt,
     });
-    const text = turn.answer.trim();
-    if (!text) continue;
+    if (!turn.answer) continue;
     messages.push({
       role: "assistant",
-      content: [{ type: "text", text }],
+      content: [{ type: "text", text: turn.answer }],
       api: model.api,
       provider: model.provider,
       model: model.id,
