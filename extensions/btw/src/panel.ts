@@ -9,6 +9,7 @@ import { sanitizeToolText } from "../../../shared/ui/inline.ts";
 import {
   panelItem,
   panelList,
+  panelNavigation,
   panelScroll,
   renderPanel,
   showPanel,
@@ -32,7 +33,7 @@ function statusLabel(turn: BtwTurn): string {
     return "Thinking…";
   }
   if (turn.status !== "complete") return turn.status;
-  return formatDuration(Math.max(0, (turn.finishedAt ?? Date.now()) - turn.startedAt));
+  return formatDuration((turn.finishedAt ?? Date.now()) - turn.startedAt);
 }
 
 function turnNotice(turn: BtwTurn): string {
@@ -67,13 +68,9 @@ export async function inspectBtw(
   initialQuestion?: string,
 ): Promise<void> {
   await showPanel(ctx, (tui, theme, keys, close) => {
-    const cancel = keys.getKeys("tui.select.cancel")[0];
-    const confirm = keys.getKeys("tui.select.confirm")[0];
+    const nav = panelNavigation(keys);
     const shortcut = SELECT_ACTIONS.some((action) => keys.matches("f", action)) ? undefined : "f";
-    const followKeys = [shortcut, confirm].filter(Boolean).join("/");
-    const up = keys.getKeys("tui.select.up")[0];
-    const down = keys.getKeys("tui.select.down")[0];
-    const arrows = [up, down].filter(Boolean).join("/");
+    const followKeys = [shortcut, nav.confirm].filter(Boolean).join("/");
     const picker = panelList(keys, 2, "wrap");
     const scroll = panelScroll(tui, keys, "end");
 
@@ -158,7 +155,7 @@ export async function inspectBtw(
           }
           const notice = turnNotice(turn);
           if (notice) {
-            const color = turn.status === "error" ? "error" : "muted";
+            const color = turn.status === "error" ? "error" : "warning";
             items.push(new Text(currentTheme.fg(color, sanitizeToolText(notice)), 0, 0));
           }
           cached = { key, items };
@@ -186,21 +183,12 @@ export async function inspectBtw(
             ? [...bodyLines, ...input.render(width)]
             : bodyLines;
 
-      let hints: string[];
-      if (composing) {
-        hints = [
-          `${keys.getKeys("tui.input.submit")[0] ?? "enter"} ask`,
-          `${cancel ?? "escape"} cancel`,
-        ];
-      } else if (running) {
-        hints = [`${cancel ?? "escape"} cancel`];
-        if (position && arrows) hints.push(`${arrows} scroll`);
-        if (position) hints.push(position);
-      } else {
-        hints = [`${cancel ?? "escape"} ${fromList ? "back" : "close"}`];
-        if (followKeys) hints.push(`${followKeys} follow up`);
-        if (position && arrows) hints.push(`${arrows} scroll`);
-        if (position) hints.push(position);
+      const hints = composing
+        ? [`${keys.getKeys("tui.input.submit")[0] ?? "enter"} ask`, nav.cancel]
+        : [running ? nav.cancel : fromList ? nav.back : nav.close];
+      if (!composing) {
+        if (!running && followKeys) hints.push(`${followKeys} follow up`);
+        hints.push(...nav.scrollHints(position));
       }
       return {
         title: "BTW",
@@ -223,17 +211,12 @@ export async function inspectBtw(
       const { rows, index } = listSelection();
       const { lines, position } = picker.render(rows, index, height, (topic, current) => {
         const question = singleLine(topic.turns[0]?.question ?? "", 100);
-        const metadata = topicMetadata(topic);
-        const compact = width < metadata.length + 20;
         return [
-          panelItem(theme, width, current, question, compact ? "" : metadata),
+          panelItem(theme, width, current, question, topicMetadata(topic)),
           theme.fg("muted", topicPreview(topic)),
         ];
       });
-      const hints = [`${cancel ?? "escape"} close`];
-      if (confirm && rows.length) hints.push(`${confirm} view`);
-      if (arrows && rows.length > 1) hints.push(`${arrows} select`);
-      if (position) hints.push(position);
+      const hints = nav.list(rows.length, position);
       return {
         title: "BTW",
         status: `${rows.length} topic${rows.length === 1 ? "" : "s"}`,
@@ -267,8 +250,7 @@ export async function inspectBtw(
           tui.requestRender();
           return;
         }
-        const isCancel =
-          keys.matches(data, "tui.select.cancel") || (!cancel && matchesKey(data, "escape"));
+        const isCancel = nav.isCancel(data);
         if (detail && selected) {
           const latest = latestTurn(selected);
           if (isCancel) {

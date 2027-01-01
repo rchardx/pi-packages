@@ -2,6 +2,7 @@ import { getMarkdownTheme, type MessageRenderer } from "@earendil-works/pi-codin
 import { Markdown } from "@earendil-works/pi-tui";
 import { boundedUtf8 } from "../../../shared/agents/payload.ts";
 import { singleLine } from "../../../shared/agents/text.ts";
+import { agentUsage } from "../../../shared/ui/agent.ts";
 import { compactMessage } from "../../../shared/ui/compact.ts";
 import { sanitizeToolText } from "../../../shared/ui/inline.ts";
 import type { Result, Status } from "./bridge.ts";
@@ -65,11 +66,10 @@ function markdown(value: string) {
 export const renderNotification: MessageRenderer<ResultDetails> = ({ details }, options, theme) => {
   if (!details) return undefined;
   const { expanded } = options;
-  const { status, durationMs, requests, tokens } = details;
+  const { status, durationMs } = details;
   const id = sanitizeToolText(details.id);
   const role = details.role ? ` (${sanitizeToolText(details.role)})` : "";
   const task = sanitizeToolText(details.task);
-  const usage = `${requests} request${requests === 1 ? "" : "s"} · ${tokens} tokens`;
   return compactMessage(
     {
       label: "subagent",
@@ -80,7 +80,7 @@ export const renderNotification: MessageRenderer<ResultDetails> = ({ details }, 
       durationMs,
       ...(expanded
         ? {
-            meta: theme.fg("dim", sanitizeToolText(usage)),
+            meta: theme.fg("dim", sanitizeToolText(agentUsage(details))),
             ...markdown(details.report),
           }
         : {}),

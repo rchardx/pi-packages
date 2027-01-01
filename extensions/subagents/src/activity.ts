@@ -164,9 +164,8 @@ export function formatActivity(progress?: Pick<Progress, "phase" | "activity">):
 export function formatActivityLines(progress?: Pick<Progress, "phase" | "activity">): string[] {
   const { phase, activity } = progress ?? {};
   const entries = activity?.entries ?? [];
-  if (!entries.length) return [`  ${formatActivity(progress)}`];
   const lines = entries.map((entry) => `  ${formatCall(entry)}`);
-  if (phase && !activity?.running) lines.push(`  … ${phaseLabel(phase)}`);
+  if (!entries.length || (phase && !activity?.running)) lines.push(`  ${formatActivity(progress)}`);
   return lines;
 }
 

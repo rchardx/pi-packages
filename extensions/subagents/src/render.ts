@@ -6,6 +6,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { Markdown, Text } from "@earendil-works/pi-tui";
 import { formatDuration } from "../../../shared/agents/text.ts";
+import { agentUsage } from "../../../shared/ui/agent.ts";
 import {
   type CompactContext,
   type CompactResult,
@@ -114,16 +115,15 @@ export const cancelRenderer = compactTool<{ id?: string }, Result & { id: string
     return { label: "subagent_cancel", target: id && theme.fg("accent", id) };
   },
   result: terminal(
-    ({ id, status, requests, tokens, report }, { expanded }) => {
+    (result, { expanded }) => {
+      const { id, status, report } = result;
       const phrase = clean(statusPhrase(status));
       const warning = status !== "completed" && status !== "cancelled";
       const summary = expanded ? `${clean(id)} · ${phrase}` : phrase;
       return {
         ...markdown(summary, report, expanded),
         ...(warning ? { status: "warning" } : status === "cancelled" ? { status } : {}),
-        ...(expanded
-          ? { meta: `${requests} request${requests === 1 ? "" : "s"} · ${tokens} tokens` }
-          : {}),
+        ...(expanded ? { meta: agentUsage(result) } : {}),
       };
     },
     (args) => [args?.id],

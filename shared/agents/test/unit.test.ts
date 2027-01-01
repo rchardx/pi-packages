@@ -100,7 +100,10 @@ test("agent summaries strip terminal controls and keep character and byte limits
     "red nextok",
   );
   assert.equal(singleLine(`Task ${"🚀".repeat(20)}`, 10), "Task 🚀🚀🚀🚀…");
-  assert.equal(formatDuration(259_200_000), "72h0m");
+  assert.equal(formatDuration(45_000), "45s");
+  assert.equal(formatDuration(72_000), "1m12s");
+  assert.equal(formatDuration(271_503_000), "75h25m");
+  assert.equal(formatDuration(271_503_000, "result"), "75h25m3s");
   const capped = boundedUtf8("中文😀".repeat(200), 100);
   assert.ok(Buffer.byteLength(capped) <= 100 && !capped.includes("\uFFFD"));
   assert.ok(capped.endsWith("\n[truncated]"));

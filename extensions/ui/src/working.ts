@@ -1,4 +1,5 @@
 import type { ExtensionAPI, ExtensionUIContext } from "@earendil-works/pi-coding-agent";
+import { formatDuration } from "../../../shared/agents/text.ts";
 
 type Phase = "Working" | "Waiting for response" | "Thinking" | "Responding" | "Running tools";
 
@@ -18,9 +19,7 @@ export function trackWorkingPhase(pi: ExtensionAPI, ui: ExtensionUIContext) {
 
     const start = performance.now();
     function refresh() {
-      const seconds = Math.round((performance.now() - start) / 1000);
-      const minutes = seconds >= 60 ? `${Math.floor(seconds / 60)}m ` : "";
-      ui.setWorkingMessage(`${next} · ${minutes}${seconds % 60}s`);
+      ui.setWorkingMessage(`${next} · ${formatDuration(performance.now() - start)}`);
     }
     refresh();
     timer = setInterval(refresh, 1000);

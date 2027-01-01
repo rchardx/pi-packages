@@ -13,17 +13,17 @@ import {
 import { type AutocompleteItem, Container } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { createRootDelivery } from "../../shared/agents/session.ts";
+import { formatDuration } from "../../shared/agents/text.ts";
 import { createNotifications } from "../../shared/ui/notification.ts";
 import { type JobRecord, SessionJobs } from "./src/jobs.ts";
 import {
   buildNotification,
   type CancelDetails,
-  formatDuration,
+  cancelRenderer,
   isStartDetails,
   NOTIFICATION_TYPE,
   type NotificationDetails,
   oneLine,
-  cancelRenderer,
   renderNotification,
   renderStartResult,
   type StartDetails,

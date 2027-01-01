@@ -56,7 +56,7 @@ test("trace uses recorded responses on the current branch, not the retained wind
   const leaf = sm.getLeafId();
   const view = open(sm);
   const snapshot = view.render();
-  assert.match(snapshot, /2\/2 recent/u);
+  assert.match(snapshot, /2\/2 recent[\s\S]*q close · v view · k\/j select/u);
   assert.match(snapshot, /Time +Duration +Prompt +Cache +Out +tok\/s/u);
   assert.match(snapshot, /2\.1s +10k +70\.0% +420 +200\.0/u);
   assert.match(snapshot, /Compaction · 10k before[\s\S]*model-b\n› +\d+:\d+:\d+ +4\.2s .*100\.0/u);
@@ -75,7 +75,7 @@ test("trace uses recorded responses on the current branch, not the retained wind
   view.terminal.rows = 13;
   view.render(41);
   view.key("\u001b[F");
-  assert.match(view.render(41), /read ×2 · bash/u);
+  assert.match(view.render(41), /read ×2 · bash[\s\S]*q back · k\/j scroll/u);
   view.key("q");
   view.key("j");
   for (const rows of [2, 8, 24, 40]) {

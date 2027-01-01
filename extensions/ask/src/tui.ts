@@ -158,7 +158,7 @@ export function createAskComponent(
   let finished = false;
 
   const input = new Input({
-    prompt: "> ",
+    prompt: "› ",
     placeholder: "Type your answer…",
     placeholderStyle: (text) => theme.fg("dim", text),
   });
@@ -444,7 +444,7 @@ export function createAskComponent(
     pushPrefixedWrapped(lines, " ", theme.fg("text", theme.bold(question.question)), safeWidth);
     lines.push("");
 
-    const pointer = (focused: boolean) => (focused ? ` ${theme.fg("accent", ">")} ` : "   ");
+    const pointer = (focused: boolean) => (focused ? ` ${theme.fg("accent", "›")} ` : "   ");
     const marker = (checked: boolean) => {
       if (question.multiSelect) return checked ? "[✓] " : "[ ] ";
       return checked ? "✓ " : "";

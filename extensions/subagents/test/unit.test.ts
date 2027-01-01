@@ -356,7 +356,7 @@ test("live diagnostics stay out of reports and unfinished calls remain unconfirm
   assert.deepEqual(formatActivityLines(next), [
     "  ✓ grep TODO in src",
     "  ✗ read src a.ts — ENOENT: missing",
-    "  … Thinking…",
+    "  Thinking…",
   ]);
   assert.equal(
     formatPartialProgress(next),
@@ -525,11 +525,11 @@ test("result notifications show the terminal outcome and expand to usage and the
       const hint = icon === "✗" ? " · alt+o to expand" : "";
       assert.equal(
         wide,
-        `${" ".repeat(pad)}${icon} subagent ebb6911b (reviewer) · ${phrase} · Review changes Line 2 · 1m 12s${hint}`,
+        `${" ".repeat(pad)}${icon} subagent ebb6911b (reviewer) · ${phrase} · Review changes Line 2 · 1m12s${hint}`,
       );
       assert.ok(collapsed(40).includes(phrase));
       assert.ok(full.includes(CHILD_ID));
-      assert.match(full, /1 request · 95 tokens/u);
+      assert.match(full, /1 turn · 95 tokens/u);
       assert.ok(full.includes(status === "completed" ? "Clean pass." : "Recent activity"));
     }
   }
@@ -632,7 +632,7 @@ const toolCases = [
     cancelled,
     "- subagent_cancel ebb6911b",
     "cancelled",
-    "1 request · 42 tokens",
+    "1 turn · 42 tokens",
   ],
 ] as const;
 
@@ -753,7 +753,7 @@ test("waits distinguish scope, updates, idle and timeout, with one actual wait d
       { outcome: "timeout", ids, waitedMs: 2000 },
       "any ebb6911b, 11111111 · timeout · 2.0s",
     ],
-    [scoped, timeout, "all ebb6911b, 11111111  limit 300s · timeout · 1 still active · 5m 0s"],
+    [scoped, timeout, "all ebb6911b, 11111111  limit 300s · timeout · 1 still active · 5m0s"],
   ] as const) {
     assert.equal(toolRow(waitRenderer, args, details).compose()(), `✓ subagent_wait ${text}`);
   }

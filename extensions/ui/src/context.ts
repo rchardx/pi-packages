@@ -5,15 +5,15 @@ import {
 } from "@earendil-works/pi-ai";
 import {
   type ContextUsage,
-  estimateTokens,
   type ExtensionAPI,
   type ExtensionContext,
+  estimateTokens,
   type SessionProjection,
   SettingsManager,
   type Theme,
 } from "@earendil-works/pi-coding-agent";
-import { matchesKey, truncateToWidth } from "@earendil-works/pi-tui";
-import { panelScroll, renderPanel, showPanel } from "../../../shared/ui/panel.ts";
+import { truncateToWidth } from "@earendil-works/pi-tui";
+import { panelNavigation, panelScroll, renderPanel, showPanel } from "../../../shared/ui/panel.ts";
 import { formatTokens } from "./footer.ts";
 
 interface TokenRow {
@@ -277,13 +277,11 @@ export async function inspectContext(pi: ExtensionAPI, ctx: ExtensionContext) {
         return lines.join("\n");
       };
       const scroll = panelScroll(tui, keys);
-      const cancel = keys.getKeys("tui.select.cancel")[0];
-      const tab = keys.getKeys("tui.input.tab")[0];
+      const nav = panelNavigation(keys);
       return {
         invalidate: scroll.invalidate,
         handleInput(data) {
-          if (keys.matches(data, "tui.select.cancel") || (!cancel && matchesKey(data, "escape")))
-            close();
+          if (nav.isCancel(data)) close();
           else if (keys.matches(data, "tui.input.tab")) {
             showTools = !showTools;
             scroll.reset();
@@ -292,10 +290,9 @@ export async function inspectContext(pi: ExtensionAPI, ctx: ExtensionContext) {
         render(width) {
           return renderPanel(theme, width, tui.terminal.rows, (inner, height) => {
             const { lines, position } = scroll.render(inner, height, formatSnapshot(inner));
-            const hints = [];
-            if (tab) hints.push(`${tab} ${showTools ? "back" : "tools"}`);
-            hints.push(`${cancel ?? "escape"} close`);
-            if (position) hints.push(position);
+            const hints = [nav.close];
+            if (nav.tab) hints.push(`${nav.tab} ${showTools ? "back" : "tools"}`);
+            hints.push(...nav.scrollHints(position));
             return {
               title: "Context",
               lines,

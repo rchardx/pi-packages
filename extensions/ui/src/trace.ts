@@ -1,7 +1,13 @@
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type { ExtensionContext, SessionEntry, Theme } from "@earendil-works/pi-coding-agent";
-import { matchesKey } from "@earendil-works/pi-tui";
-import { panelScroll, panelSelection, renderPanel, showPanel } from "../../../shared/ui/panel.ts";
+import { statusGlyph } from "../../../shared/ui/compact.ts";
+import {
+  panelNavigation,
+  panelScroll,
+  panelSelection,
+  renderPanel,
+  showPanel,
+} from "../../../shared/ui/panel.ts";
 import { formatTokens, promptStats, sanitizeIdentifier } from "./footer.ts";
 
 const limit = 12;
@@ -14,7 +20,6 @@ function elapsed(ms: number) {
 function describe(message: AssistantMessage) {
   const { usage, durationMs, stopReason } = message;
   const { tokens, hitRate } = promptStats(usage);
-  const failed = stopReason === "error" || stopReason === "aborted";
   const complete = ["stop", "length", "toolUse"].includes(stopReason);
   const speed =
     complete && durationMs && usage.output
@@ -29,7 +34,6 @@ function describe(message: AssistantMessage) {
     model: sanitizeIdentifier(`${message.provider}/${message.responseModel ?? message.model}`),
     thinking: message.thinkingLevel,
     stopReason,
-    failed,
     duration: durationMs === undefined ? unknown : elapsed(durationMs),
     speed,
     prompt: tokens,
@@ -110,10 +114,13 @@ function table(theme: Theme, width: number) {
     heading: theme.fg("dim", `    ${row()}`),
     render(item: Request | string, selected: boolean) {
       if (typeof item === "string") return theme.fg("muted", `    ── ${item}`);
-      const marker = item.failed
-        ? theme.fg("error", item.stopReason === "error" ? "✗ " : "- ")
-        : "  ";
-      return (selected ? theme.fg("accent", "› ") : "  ") + marker + row(item);
+      const marker =
+        item.stopReason === "error"
+          ? statusGlyph("error", theme)
+          : item.stopReason === "aborted"
+            ? statusGlyph("cancelled", theme)
+            : " ";
+      return (selected ? theme.fg("accent", "› ") : "  ") + marker + " " + row(item);
     },
   };
 }
@@ -121,8 +128,7 @@ function table(theme: Theme, width: number) {
 export function inspectTrace(ctx: ExtensionContext) {
   const { rows, positions } = timeline(ctx.sessionManager.getBranch());
   return showPanel(ctx, (tui, theme, keys, close) => {
-    const cancel = keys.getKeys("tui.select.cancel")[0];
-    const confirm = keys.getKeys("tui.select.confirm")[0];
+    const nav = panelNavigation(keys);
     let selected = positions.length - 1;
     let detail: Request | undefined;
     let page = 1;
@@ -130,7 +136,7 @@ export function inspectTrace(ctx: ExtensionContext) {
     return {
       invalidate: scroll.invalidate,
       handleInput(data) {
-        if (keys.matches(data, "tui.select.cancel") || (!cancel && matchesKey(data, "escape"))) {
+        if (nav.isCancel(data)) {
           if (!detail) return close();
           detail = undefined;
         } else if (detail) {
@@ -149,15 +155,14 @@ export function inspectTrace(ctx: ExtensionContext) {
       },
       render(width) {
         return renderPanel(theme, width, tui.terminal.rows, (w, height) => {
-          const hints = [`${cancel ?? "escape"} ${detail ? "back" : "close"}`];
           if (detail) {
             const { lines, position } = scroll.render(w, height, details(detail).join("\n"));
-            if (position) hints.push(position);
+            const hints = [nav.back, ...nav.scrollHints(position)];
             return { title: `Trace · ${detail.time}`, lines, hints };
           }
           const title = "Trace";
+          const hints = nav.list(positions.length);
           if (!positions.length) return { title, lines: ["No requests on this branch."], hints };
-          if (confirm) hints.push(`${confirm} details`);
           const { heading, render } = table(theme, w);
           const lines = height > 1 ? [heading] : [];
           page = height - lines.length;
