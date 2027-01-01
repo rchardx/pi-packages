@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { access, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { type TestContext, test } from "node:test";
@@ -58,6 +58,7 @@ async function harness(
   t.after(() => rm(cwd, { recursive: true, force: true }));
   const keys = [
     "HOME",
+    "TMPDIR",
     "USERPROFILE",
     "PI_OFFLINE",
     "PI_CODING_AGENT_DIR",
@@ -111,7 +112,10 @@ async function harness(
         settingsManager: SettingsManager.inMemory({
           compaction: { enabled: true, reserveTokens: 6000, keepRecentTokens: 800 },
           images: { blockImages: true, autoResize: false },
-          retry: { enabled: false },
+          retry: {
+            enabled: false,
+            provider: { timeoutMs: 12_345, maxRetries: 1, maxRetryDelayMs: 6789 },
+          },
         }),
         resourceLoaderOptions: {
           additionalExtensionPaths: [suite],
@@ -164,6 +168,9 @@ function assertPrefix(calls: Calls) {
   assert.equal(side.options?.toolChoice, live.options?.toolChoice);
   assert.equal(side.options?.sessionId, live.options?.sessionId);
   assert.equal(side.options?.reasoning, live.options?.reasoning);
+  assert.equal(side.options?.timeoutMs, live.options?.timeoutMs);
+  assert.equal(side.options?.maxRetries, live.options?.maxRetries);
+  assert.equal(side.options?.maxRetryDelayMs, live.options?.maxRetryDelayMs);
   assert.equal(side.options?.disableContinuation, true);
   assert.equal(side.options?.transport, "sse");
   return getCurrentTools(side.context.messages).map((tool) => tool.name);
@@ -344,6 +351,7 @@ test("boundary edits fit Pi's recovery band and point to private, recoverable or
   assert.equal(resumed.getBranch().filter((e) => e.type === "context_edit").length, 2);
   const path = /recover: (.+\.log) \(region 1\)/.exec(results[0] ?? "")?.[1];
   assert.ok(path);
+  assert.equal(dirname(path), file.replace(/\.jsonl$/, "-artifacts"));
   const stored = await readFile(path, "utf8");
   for (const [i, [, data]] of files.slice(0, 2).entries()) {
     assert.ok(stored.includes(data));
@@ -400,41 +408,80 @@ test("cached history stays intact when a later turn triggers automatic compactio
   assert.ok((latest()?.usage?.cacheRead ?? 0) > 10_000);
 });
 
-test("overflow uses Pi's standalone summary with protected instructions and a durable recovery link", async (t) => {
-  const { cwd, session, manager, runtime, calls, faux, latest } = await harness(t);
-  await writeFile(join(cwd, "SKILL.md"), log("rule", 55));
-  await writeFile(join(cwd, "verbose"), log("output", 210).split("\n").slice(0, 200).join("\n"));
+test("in-memory recovery follows the routed window and survives cloning and reload", async (t) => {
+  const { cwd, session, manager, runtime, calls, faux, latest } = await harness(t, {
+    contextWindow: 24_000,
+  });
+  session.modelRuntime.registerVirtualModel({
+    provider: "router",
+    id: "auto",
+    name: "Auto",
+    contextWindow: 80_000,
+    route: () => ({ model: faux.getModel(), thinkingLevel: "off" }),
+  });
+  const selection = session.modelRuntime.getModel("router", "auto");
+  assert.ok(selection);
+  await session.setModel(selection);
+  process.env.TMPDIR = cwd;
+  const data = log("record");
+  await writeFile(join(cwd, "log"), data);
   faux.setResponses([
-    tools(read("SKILL.md"), read("verbose")),
+    tools(read("log"), read("log")),
+    reply("Reviewed."),
+    tail,
+    reply("Native summary"),
+    reply("Turn context"),
+  ]);
+  await session.prompt("Read twice.");
+  assert.equal(calls.length, 2);
+  const leaf = manager.getLeafId();
+  assert.ok(leaf);
+  const result = manager.buildSessionProjection().messages.find((m) => m.role === "toolResult");
+  assert.ok(result);
+  const path = /recover: (.+\.log) \(region 1\)/.exec(contentText(result.content))?.[1];
+  assert.ok(path);
+  assert.equal(dirname(path), tmpdir());
+  assert.equal((await stat(path)).mode & 0o777, 0o600);
+
+  await session.prompt("Next.");
+  await session.compact();
+  assert.equal(latest()?.fromHook, false);
+  assert.equal(calls[3]?.options?.cacheRetention, "none");
+
+  runtime.setRebindSession(async (next) => next.bindExtensions({ mode: "json" }));
+  await runtime.fork(leaf, { position: "at" });
+  await runtime.session.reload();
+  const cloned = runtime.session.sessionManager.buildSessionProjection();
+  assert.ok(
+    cloned.messages.some((m) => m.role === "toolResult" && contentText(m.content).includes(path)),
+  );
+  assert.ok((await readFile(path, "utf8")).includes(data));
+});
+
+test("overflow leaves the original history and the retry budget to Pi", async (t) => {
+  const { cwd, session, calls, faux, latest } = await harness(t);
+  await writeFile(join(cwd, "verbose"), log("output"));
+  faux.setResponses([
+    tools(read("verbose")),
     reply("Done."),
     tail,
     reply("", {
       stopReason: "error",
       errorMessage: "prompt is too long: 55000 tokens > 50000 maximum",
     }),
-    reply("Recovered."),
-    reply("Retried."),
+    reply("History summary."),
+    reply("", { stopReason: "error", errorMessage: "403 Forbidden" }),
   ]);
-  await session.prompt("Read both.");
+  await session.prompt("Read.");
   await session.prompt("Tail.");
   await session.prompt("Next.");
-  const input = JSON.stringify(calls[4]?.context.messages);
-  assert.match(input, /rule 11 /);
-  assert.doesNotMatch(input, /output 80 /);
-  const path = /recover: (.+?\.log) \(region 1\)/.exec(input)?.[1];
-  assert.ok(path);
-  assert.equal(calls[4]?.options?.cacheRetention, "none");
-  assert.ok(latest()?.summary.includes(path));
-  assert.equal(
-    manager.getBranch().some((e) => e.type === "context_edit" && e.replacement !== null),
-    false,
-  );
-  assert.match(JSON.stringify(calls.at(-1)?.context.messages), /Recovered/);
-  assert.match(await readFile(path, "utf8"), /output 80 /);
-  assert.equal((await stat(dirname(path))).mode & 0o777, 0o700);
-  assert.equal((await stat(path)).mode & 0o777, 0o600);
-  await runtime.dispose();
-  await assert.rejects(access(path));
+  const summaries = calls.slice(4);
+  assert.equal(summaries.length, 2);
+  assert.ok(summaries.every((call) => call.options?.cacheRetention === "none"));
+  const history = JSON.stringify(summaries[0]?.context.messages);
+  assert.match(history, /output 10 /);
+  assert.doesNotMatch(history, /recover: /);
+  assert.equal(latest(), null);
 });
 
 test("uncached reduction uses reported usage for triggering and the complete projection for acceptance", async (t) => {
@@ -475,27 +522,14 @@ test("uncached reduction uses reported usage for triggering and the complete pro
       canContinue: false,
     },
   } as const;
-  assert.equal(session.getContextUsage()?.tokens, 22_920);
-  assert.ok(session.model);
-  const advertised = {
-    getContextUsage: () => session.getContextUsage(),
-    sessionManager: manager,
-    model: { ...session.model, promptCache: { short: 300, long: 3600 } },
-  };
-  const attempt = (threshold: number) => shake(event, advertised, threshold);
+  const usage = session.getContextUsage();
+  assert.equal(usage?.tokens, 22_920);
+  const attempt = (threshold: number, response = message) =>
+    shake({ ...event, message: response }, session, usage.contextWindow - threshold);
   assert.equal(await attempt(23_000), undefined);
   assert.equal(await attempt(16_000), undefined);
-  assert.equal(
-    await shake(
-      {
-        ...event,
-        message: { ...message, usage: { ...message.usage, cacheWrite: 1 } },
-      },
-      session,
-      20_000,
-    ),
-    undefined,
-  );
+  const cached = { ...message, usage: { ...message.usage, cacheWrite: 1 } };
+  assert.equal(await attempt(20_000, cached), undefined);
   const result = await attempt(20_000);
   assert.ok(result);
   assert.equal(result.entries.length, 1);

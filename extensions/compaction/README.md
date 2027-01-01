@@ -10,6 +10,8 @@ when automatic compaction is disabled.
 
 After a completed turn, Pi's context usage must exceed
 `contextWindow - reserveTokens` before the extension considers a reduction.
+Pi reports the window of the model that answered the turn and resolves
+the reserve for the selected model, including virtual selections.
 If the response reports cache reads or writes, only the current batch of tool
 results is eligible. These results have yet to enter a request. Otherwise
 earlier results in the active projection are also eligible, oldest first.
@@ -30,26 +32,24 @@ local policy thresholds. Provider token counts can differ from estimates.
 ## Handoff and fallback
 
 For manual and threshold compaction, the extension appends a handoff request
-to the active session projection. It uses Pi's resolved hidden tool list,
-image blocking setting, session ID, thinking settings and default tool choice.
+to the active session projection. It uses Pi's hidden tool list at the start of
+the run, image blocking setting, session ID, thinking settings, provider
+timeout and retry limits, and default tool choice.
 It uses SSE with continuation disabled so the side request leaves the live
 provider thread alone. Prefix reuse depends on the provider. Other extensions'
-request-time transformations are outside the session projection.
+request-time transformations and changes to visibility that leave the active
+tool names unchanged are outside the session projection.
 
 Only a completed text response with a populated `## Goal` and no tool calls
 becomes a handoff. Pi retains the recent tail according to `keepRecentTokens`.
 The checkpoint carries cumulative read and modified file lists and replays as
 `<handoff>` working memory. Native summaries keep Pi's usual framing.
 
-Pi generates its own summary when there is no current prompt loadout (for
+Pi handles overflow recovery and compaction for virtual models. It also
+generates its own summary when there is no current prompt loadout (for
 example, immediately after resume or after an in-run tool-set change), a
 forced prompt replaces the transcript prompt, space is insufficient, or the
 handoff fails. Cancellation ends the attempt without another request.
-
-For overflow recovery the extension applies the same digest rules to the
-history and split-turn prefix Pi has selected for summarization. Pi's
-`compact()` generates the summary and the extension appends the recovery path.
-Pi's own summary input limits still apply.
 
 ## Recovery logs
 
@@ -57,10 +57,12 @@ Use `read` or `grep` with the path in the digest to inspect the original text.
 Each successful reduction writes one private, uniquely named `.log` file
 containing numbered regions. A failed write leaves the original input intact.
 
-- Persistent sessions keep logs beside the session file under
-  `<sessionFileStem>-artifacts/`. Keep this directory with the session.
-- In-memory sessions use a private temporary directory, removed at session
-  shutdown or process exit. Reload preserves access to existing logs.
+- Persistent sessions keep logs beside the session file. For example,
+  `abc.jsonl` uses `abc-artifacts/`. Forks can still reference that directory.
+  Pi does not remove it when deleting the session file.
+- Sessions without a file write `pi-compaction-<uuid>.log` directly in the
+  system temporary directory. Links survive cloning and reload until the
+  files are removed by the user or the system.
 
 Logs can contain sensitive tool output. New directories use owner-only access
 and files use mode `0600` on POSIX systems.

@@ -1,11 +1,10 @@
 import {
-  DEFAULT_COMPACTION_SETTINGS,
   type ExtensionAPI,
   getLatestCompactionEntry,
   type NormalizedBuildSystemPromptOptions,
+  SettingsManager,
 } from "@earendil-works/pi-coding-agent";
-import { cleanupArtifacts } from "./src/artifacts.ts";
-import { carryFiles, handoff, overflow, replay } from "./src/handoff.ts";
+import { carryFiles, handoff, replay } from "./src/handoff.ts";
 import { shake } from "./src/shake.ts";
 
 function sameTools(a: readonly string[], b: readonly string[]) {
@@ -14,6 +13,7 @@ function sameTools(a: readonly string[], b: readonly string[]) {
 
 export default function compactionExtension(pi: ExtensionAPI) {
   let prompt: NormalizedBuildSystemPromptOptions | undefined;
+  const settings = () => SettingsManager.inMemory(pi.getSettings());
 
   pi.on("before_agent_start", (event) => {
     prompt = event.systemPromptOptions;
@@ -26,30 +26,21 @@ export default function compactionExtension(pi: ExtensionAPI) {
   });
 
   pi.on("turn_end", (event, ctx) => {
-    const model = ctx.model;
-    if (!model || event.outcome !== "completed") return;
-    const { compaction } = pi.getSettings();
-    if (compaction?.enabled === false) return;
-    const override = compaction?.modelOverrides?.[`${model.provider}/${model.id}`];
-    const reserve =
-      override?.reserveTokens ??
-      compaction?.reserveTokens ??
-      DEFAULT_COMPACTION_SETTINGS.reserveTokens;
-    return shake(event, ctx, model.contextWindow - reserve);
+    if (event.outcome !== "completed") return;
+    const { enabled, reserveTokens } = settings().getCompactionSettings(ctx.model);
+    if (enabled) return shake(event, ctx, reserveTokens);
   });
 
   pi.on("session_before_compact", async (event, ctx) => {
+    if (event.signal.aborted) return { cancel: true };
     const previous = getLatestCompactionEntry(event.branchEntries);
     carryFiles(event.preparation.fileOps, previous);
-    if (event.signal.aborted) return { cancel: true };
+    if (event.reason === "overflow" || !prompt) return;
     try {
-      const compaction =
-        event.reason === "overflow"
-          ? await overflow(event, ctx, pi.getSettings())
-          : prompt && (await handoff(event, ctx, previous, prompt, pi.getSettings()));
+      const compaction = await handoff(event, ctx, previous, prompt, settings());
       if (compaction) return { compaction };
     } catch {
-      // A failed optimization leaves Pi's original summary input available.
+      // Leave Pi's original summary input available if the handoff fails.
     }
     return event.signal.aborted ? { cancel: true } : undefined;
   });
@@ -60,10 +51,5 @@ export default function compactionExtension(pi: ExtensionAPI) {
       getLatestCompactionEntry(ctx.sessionManager.getBranch()),
     );
     if (messages !== event.messages) return { messages };
-  });
-
-  pi.on("session_shutdown", async (event, ctx) => {
-    prompt = undefined;
-    if (event.reason !== "reload") await cleanupArtifacts(ctx.sessionManager);
   });
 }

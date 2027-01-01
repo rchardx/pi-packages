@@ -1,4 +1,3 @@
-import { rm } from "node:fs/promises";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import {
   contentText,
@@ -8,25 +7,20 @@ import {
   type TextContent,
 } from "@earendil-works/pi-ai";
 import {
-  compact,
   type CompactionEntry,
   type CompactionResult,
   convertToLlm,
   estimateTokens,
-  type ExtensionAPI,
   type ExtensionContext,
   type FileOperations,
   type NormalizedBuildSystemPromptOptions,
   type SessionBeforeCompactEvent,
-  SettingsManager,
+  type SettingsManager,
   VERSION,
 } from "@earendil-works/pi-coding-agent";
 import { record } from "../../../shared/agents/payload.ts";
-import { spill } from "./artifacts.ts";
 import { renderHandoffPrompt, renderHandoffSummaryContext } from "./prompts.ts";
-import { createReducer } from "./shake.ts";
 
-type Settings = ReturnType<ExtensionAPI["getSettings"]>;
 const identity = {
   userAgent: "detailed",
   version: VERSION,
@@ -38,12 +32,7 @@ const identity = {
  * including when the next summary falls back to Pi. */
 export function carryFiles(files: FileOperations, previous: CompactionEntry | null) {
   const details = previous?.details;
-  if (
-    !previous?.fromHook ||
-    !record(details) ||
-    (details.method !== "handoff" && details.method !== "overflow")
-  )
-    return;
+  if (!previous?.fromHook || !record(details) || details.method !== "handoff") return;
   if (Array.isArray(details.readFiles)) for (const file of details.readFiles) files.read.add(file);
   if (Array.isArray(details.modifiedFiles))
     for (const file of details.modifiedFiles) files.edited.add(file);
@@ -104,11 +93,12 @@ export async function handoff(
   ctx: ExtensionContext,
   previous: CompactionEntry | null,
   prompt: NormalizedBuildSystemPromptOptions,
-  settings: Settings,
+  settings: SettingsManager,
 ): Promise<CompactionResult | undefined> {
   const { model, thinkingLevel, sessionManager } = ctx;
   const { signal, preparation } = event;
-  if (!model || prompt.forceSystemPrompt !== undefined) return;
+  // Only Pi can route a virtual selection before sizing the summary request.
+  if (!model || model.api === "pi-virtual" || prompt.forceSystemPrompt !== undefined) return;
   const instruction: AgentMessage = {
     role: "user",
     content: [{ type: "text", text: renderHandoffPrompt(event.customInstructions) }],
@@ -120,10 +110,16 @@ export async function handoff(
   const messages = requestMessages(
     [...transcript, instruction],
     prompt.hiddenTools,
-    settings.images?.blockImages === true,
+    settings.getBlockImages(),
   );
+  const thinkingBudgets = settings.getThinkingBudgets();
+  const provider = settings.getProviderRetrySettings();
+  // Pi's SDK maps a disabled HTTP idle timeout to the largest Node timer delay.
+  const timeoutMs = provider.timeoutMs ?? (settings.getHttpIdleTimeoutMs() || 2_147_483_647);
   const response = await ctx.modelRegistry
     .streamSimple(model, normalizeContext({ messages }), {
+      ...provider,
+      timeoutMs,
       sessionId: sessionManager.getSessionId(),
       transport: "sse",
       disableContinuation: true,
@@ -132,7 +128,7 @@ export async function handoff(
       ...(model.reasoning && thinkingLevel && thinkingLevel !== "off"
         ? { reasoning: thinkingLevel }
         : {}),
-      ...(settings.thinkingBudgets ? { thinkingBudgets: settings.thinkingBudgets } : {}),
+      ...(thinkingBudgets ? { thinkingBudgets } : {}),
     })
     .result();
   signal.throwIfAborted();
@@ -156,53 +152,4 @@ export async function handoff(
     usage: response.usage,
     details: { method: "handoff", readFiles, modifiedFiles },
   };
-}
-
-/** Let Pi handle split turns, prompts, retries, file lists and usage accounting. */
-export async function overflow(
-  event: SessionBeforeCompactEvent,
-  ctx: ExtensionContext,
-  settings: Settings,
-) {
-  const { model, sessionManager } = ctx;
-  if (!model) return;
-  const { preparation, signal, customInstructions } = event;
-  const saved = await spill(sessionManager, (path, regions) => {
-    const reduce = createReducer(sessionManager.buildSessionProjection().entries, path, regions);
-    return {
-      ...preparation,
-      messagesToSummarize: preparation.messagesToSummarize.map(reduce),
-      turnPrefixMessages: preparation.turnPrefixMessages.map(reduce),
-    };
-  });
-  if (!saved) return;
-  try {
-    signal.throwIfAborted();
-    const result = await compact(
-      saved.value,
-      model,
-      undefined,
-      undefined,
-      customInstructions,
-      signal,
-      ctx.thinkingLevel,
-      (target, context, options) =>
-        ctx.modelRegistry.streamSimple(target, context, {
-          ...options,
-          identity,
-          disableContinuation: true,
-        }),
-      undefined,
-      SettingsManager.inMemory(settings).getRetrySettings(),
-    );
-    signal.throwIfAborted();
-    return {
-      ...result,
-      details: { ...(record(result.details) ? result.details : {}), method: "overflow" },
-      summary: `${result.summary}\n\nFull tool outputs: ${saved.path}`,
-    };
-  } catch (error) {
-    await rm(saved.path, { force: true });
-    throw error;
-  }
 }
