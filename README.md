@@ -8,7 +8,7 @@
 [![License](https://img.shields.io/github/license/rchardx/pi-packages?style=flat-square&label=License&color=0969da)](LICENSE)
 
 `@rchardx/pi-packages` is one private [Pi coding agent](https://github.com/earendil-works/pi)
-package with six [extensions](extensions/README.md) and two [workflow skills](skills/README.md).
+package with seven [extensions](extensions/README.md) and two [workflow skills](skills/README.md).
 Install it from Git with Pi, from a local checkout, or from the rolling
 [Nightly prerelease](https://github.com/rchardx/pi-packages/releases/tag/nightly).
 It is not published to npm.
@@ -19,6 +19,7 @@ It is not published to npm.
 | --- | --- | --- |
 | [ask](extensions/ask/README.md) | `ask` | Ask 1–4 multiple-choice questions in TUI or RPC sessions |
 | [background](extensions/background/README.md) | `bash` (override), `bash_cancel`, `/background` | Run and cancel background commands, inspect output tails, and receive completion notifications |
+| [compaction](extensions/compaction/README.md) | Automatic context maintenance (`/compact` upgrade) | Compact via cache-friendly warm-prefix handoff and trim heavy tool outputs into recoverable local logs |
 | [subagents](extensions/subagents/README.md) | `subagent`, `subagent_cancel`, `subagent_list`, `subagent_send`, `subagent_wait`, `/subagents` | Delegate tasks to child Pi agents with fresh context, role presets, and live messaging |
 | [swarm](extensions/swarm/README.md) | `swarm`, `/swarm` | Coordinate persistent workers through a shared board with `@` routing |
 | [ui](extensions/ui/README.md) | Interactive TUI presentation | Summarize activity between messages and show extension statuses in a two-line footer |
