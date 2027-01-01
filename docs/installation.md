@@ -1,7 +1,7 @@
 # Installation and Nightly Snapshots
 
 `@rchardx/pi-packages` is a private Pi package, not published to npm. Register
-**one source** for all seven [extensions](../extensions/README.md) and both
+**one source** for all eight [extensions](../extensions/README.md) and both
 [skills](../skills/README.md): a Pi-managed Git source, a local checkout, or an
 extracted nightly snapshot. If replacing an installation, follow
 [Migration and rollback](#migration-and-rollback) before running `pi install`.

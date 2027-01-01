@@ -23,6 +23,7 @@ should maintain, delegate to Pi, hold, or reject (see
 | Domain | Signal | Pi `1.12.0` host | `pi-packages` stance |
 | --- | --- | --- | --- |
 | Pre-execution clarification | `Strengthening` | `ctx.ui` dialogs + OSC 7501; no model tool | **`Maintain`** in [`ask`](../extensions/ask/README.md) (`tui`/`rpc`, hidden in `print`/`json`) |
+| Ephemeral side questions | `Strengthening` | Slash commands run during active turns + `pi.appendUsage()`; no built-in `/btw` | **`Maintain`** in [`btw`](../extensions/btw/README.md) (`tui` `/btw` inspector with warm-prefix reuse, read-only lookups, and in-memory topic follow-ups) |
 | Hosted web search & fetch | `Strengthening` | None | **`Maintain`** in [`web-access`](../extensions/web-access/README.md) for opt-in text search and page extraction (Exa, Parallel, DeepSeek; no image search or chat-model wrappers) |
 | Async shell & reactive wakeup | `Strengthening` | Foreground `bash`/`powershell` only; native Bash definition owns foreground execution and timeout diagnostics | **`Maintain`** in [`background`](../extensions/background/README.md) (extend Pi's Bash schema with `background: true`; provide `bash_cancel` and completion wakeup) |
 | Steerable subagents | `Strengthening` | `pi.appendUsage()` (counted in `/session`, `/export`, `/share`), `ModelRuntime.dispose()`; no built-in subagent | **`Maintain`** in [`subagents`](../extensions/subagents/README.md) (isolated child sessions, live messaging, role overrides, usage attribution) |

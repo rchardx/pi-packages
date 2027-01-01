@@ -15,12 +15,3 @@ Keep exact paths, symbols, errors and recovery links needed to continue.
 ## Next Steps
 Give concrete next actions for the task. Omit the handoff itself from the plan.${focus ? `\n\nAdditional focus: ${focus}` : ""}`;
 }
-
-export function renderHandoffSummaryContext(summary: string): string {
-  return `The following handoff records your prior work. Check it against the latest user
-instructions and the retained messages before continuing. Resume the task from there.
-
-<handoff>
-${summary}
-</handoff>`;
-}

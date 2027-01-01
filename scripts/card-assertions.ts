@@ -5,6 +5,7 @@ import {
   type Component,
   CURSOR_MARKER,
   getKeybindings,
+  isFocusable,
   type KeyId,
   KeybindingsManager,
   setKeybindings,
@@ -62,7 +63,9 @@ export function mockInspector(bindings: KeybindingsManager = getKeybindings(), r
     addInputListener: () => () => {},
     getFocusedComponent: () => focus,
     setFocus: (target: Component | null) => {
+      if (isFocusable(focus)) focus.focused = false;
       focus = target;
+      if (isFocusable(target)) target.focused = true;
     },
   } as unknown as TUI;
   const setWidget: ExtensionUIContext["setWidget"] = (key, content, options) => {

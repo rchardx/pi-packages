@@ -4,6 +4,7 @@ import {
   Container,
   getKeybindings,
   getSelectPageIndex,
+  isFocusable,
   type KeybindingsManager,
   matchesKey,
   ScrollView,
@@ -17,7 +18,7 @@ import {
 
 const INSPECTOR = "pi-ui:inspector";
 
-type Inspector = Component & { dispose?(): void };
+type Inspector = Component & { dispose?(): void; focused?: boolean };
 
 /** Share one above-editor slot. Pi dispatches keys to the focused component. */
 export function showPanel(
@@ -37,7 +38,11 @@ export function showPanel(
         if (screen.getFocusedComponent() === editor) screen.setFocus(widget);
         return undefined;
       }
-      const widget = {
+      const widget: Component & {
+        capturesViewportInput: true;
+        dispose(): void;
+        focused?: boolean;
+      } = {
         capturesViewportInput: true,
         handleInput: (data: string) => panel.handleInput?.(data),
         invalidate: () => panel.invalidate(),
@@ -52,6 +57,15 @@ export function showPanel(
           resolve();
         },
       };
+      if (isFocusable(panel)) {
+        Object.defineProperty(widget, "focused", {
+          enumerable: true,
+          get: () => Boolean(panel.focused),
+          set: (value: boolean) => {
+            panel.focused = value;
+          },
+        });
+      }
       const stopWatching = tui.addInputListener(resume);
       screen.setFocus(widget);
       return widget;
@@ -134,10 +148,10 @@ export function panelList(keys: KeybindingsManager, itemHeight: number, arrows: 
 }
 
 /** One scrollable detail viewport. Keeps a Container child so Pi preserves scroll anchors on resize. */
-export function panelScroll(tui: TUI, keys: KeybindingsManager) {
+export function panelScroll(tui: TUI, keys: KeybindingsManager, follow: "none" | "end" = "none") {
   const body = new Container();
   const text = new Text("", 0, 0);
-  const createView = () => new ScrollView(body, { scrollbar: "hidden" });
+  const createView = () => new ScrollView(body, { scrollbar: "hidden", follow });
   let view = createView();
 
   function setChildren(children: readonly Component[]) {
@@ -156,6 +170,7 @@ export function panelScroll(tui: TUI, keys: KeybindingsManager) {
       // A resize can leave a reading anchor even at row zero. Keep it only within one detail.
       view = createView();
     },
+    scrollToEnd: () => view.scrollToEnd(),
     invalidate: () => view.invalidate(),
     handleInput(data: string) {
       if (keys.matches(data, "tui.select.up")) view.scrollBy(-1);
