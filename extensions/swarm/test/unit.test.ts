@@ -20,6 +20,7 @@ import type {
   DeliveryCallback,
   ManagedChildHandle,
   ManagedSpawnRequest,
+  Progress,
 } from "../../subagents/src/bridge.ts";
 import { completeSwarmArgs } from "../index.ts";
 import { formatRosterSection, formatStatusReport, SwarmBoard } from "../src/board.ts";
@@ -60,6 +61,9 @@ function fixture(onCoordinatorWake = () => {}) {
       footer = formatStatusBarText(board, true);
       viewer?.("update");
     },
+    onProgress() {
+      viewer?.("update");
+    },
     onCoordinatorWake,
   });
 
@@ -86,8 +90,10 @@ function fixture(onCoordinatorWake = () => {}) {
     let request!: ManagedSpawnRequest;
     const deliveries: string[] = [];
     let pending: DeliveryCallback | undefined;
+    let currentProgress: Progress | undefined;
     const handle: ManagedChildHandle = {
       id: name,
+      progress: () => currentProgress,
       deliver(message, onAck) {
         assert.equal(pending, undefined, "only one batch may be in flight");
         deliveries.push(message);
@@ -121,7 +127,12 @@ function fixture(onCoordinatorWake = () => {}) {
         reply(result);
       },
       settle(report: string) {
+        currentProgress = undefined;
         request.onIdle?.({ status: "completed", report, requests: 1, tokens: 10 });
+      },
+      setProgress(progress: Progress | undefined) {
+        currentProgress = progress;
+        request.onProgress?.();
       },
       async post(to: readonly string[], message: string) {
         return (await request.onExtensionCall?.({ type: "post", to, message })) as SwarmPostOutput;
@@ -758,6 +769,7 @@ test("worker messages follow sender and recipients only for the selected assignm
 });
 
 test("Workers follows the selected assignment across roster changes, eviction and name reuse", async (t) => {
+  initTheme("dark");
   t.mock.timers.enable({ apis: ["Date", "setInterval"] });
   const { board, add, inspect } = fixture();
   const view = inspect(
@@ -776,11 +788,38 @@ test("Workers follows the selected assignment across roster changes, eviction an
   assert.ok(view.renders() > 0);
   assert.match(view.render(), /q close · tab Board · v view · k\/j select/u);
   view.key("j");
-  assert.match(view.render(), /\n {4}Task first\n\n› @second · starting · explorer/u);
+  assert.match(
+    view.render(),
+    /\n {4}Task first\n {4}Processing…\n\n› @second · starting · explorer/u,
+  );
   startup.release();
   const second = await pending;
   await board.kill("first");
-  assert.match(view.render(), /› @second · working · explorer/u);
+  second.setProgress({
+    requests: 2,
+    tokens: 34,
+    phase: "thinking",
+    partial: "**Draft** notes.",
+    activity: {
+      total: 1,
+      running: 0,
+      entries: [{ summary: "bash test — exit 1", state: "error" }],
+    },
+  });
+  assert.match(view.render(), /› @second · working · explorer[\s\S]*Thinking…/u);
+  assert.match(
+    formatStatusReport(board.inspectorWorkers(), [], true, true),
+    /- second \[working, role: explorer, Thinking…\]:/u,
+  );
+  assert.doesNotMatch(board.consumeStatus().text, /Thinking…/u);
+  view.key("v");
+  assert.match(view.render(), /Turns {2}2 · 34 tokens\nBrief\nInspect/u);
+  view.key("\u001b[F");
+  assert.match(
+    view.render(),
+    /Recent activity\n {2}✗ bash test — exit 1\n {2}… Thinking…\nLatest output\nDraft notes\./u,
+  );
+  view.key("q");
   const renders = view.renders();
   t.mock.timers.tick(2000);
   assert.ok(view.renders() > renders);

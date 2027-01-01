@@ -1,6 +1,11 @@
-import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
-import { matchesKey } from "@earendil-works/pi-tui";
+import {
+  type ExtensionContext,
+  getMarkdownTheme,
+  type Theme,
+} from "@earendil-works/pi-coding-agent";
+import { type Component, Markdown, matchesKey, Text } from "@earendil-works/pi-tui";
 import { formatDuration } from "../../../shared/agents/text.ts";
+import { sanitizeToolText } from "../../../shared/ui/inline.ts";
 import {
   panelItem,
   panelList,
@@ -8,7 +13,7 @@ import {
   renderPanel,
   showPanel,
 } from "../../../shared/ui/panel.ts";
-import { activitySummary, formatActivity } from "./activity.ts";
+import { activitySummary, formatActivity, formatActivityLines } from "./activity.ts";
 import { statusPhrase } from "./notify.ts";
 import type { Task, Tasks } from "./tasks.ts";
 
@@ -26,12 +31,12 @@ function describe(task: Task) {
     tokens,
     elapsed: formatDuration(elapsedMs),
     task: activitySummary(task.task),
-    activity: progress?.activity,
+    progress,
     status: statusOf(task),
   };
 }
 
-function detailLines(task: Task, theme: Theme) {
+function detailSummary(task: Task, theme: Theme) {
   const info = describe(task);
   const lines = [
     `Turns  ${info.turns}`,
@@ -40,16 +45,16 @@ function detailLines(task: Task, theme: Theme) {
     task.role ? `${activitySummary(task.role)} · ${task.id}` : task.id,
     `${theme.fg("accent", "Task")}  ${info.task}`,
   ];
-  if (info.status) return lines;
-
-  lines.push(theme.fg("accent", "Recent activity"));
-  const entries = info.activity?.entries ?? [];
-  if (!entries.length) lines.push("  Processing…");
-  for (const { state, summary } of entries) {
-    const mark = state === "running" ? "…" : state === "ok" ? "✓" : "✗";
-    lines.push(`  ${mark} ${summary}`);
+  if (info.status) {
+    const report = task.result?.report.trim();
+    return { meta: lines.join("\n"), ...(report ? { heading: "Report", body: report } : {}) };
   }
-  return lines;
+  lines.push(theme.fg("accent", "Recent activity"), ...formatActivityLines(info.progress));
+  const latest = info.progress?.partial?.trim();
+  return {
+    meta: lines.join("\n"),
+    ...(latest ? { heading: "Latest output", body: latest } : {}),
+  };
 }
 
 export async function inspectSubagents(ctx: ExtensionContext, tasks: Tasks, first: Task) {
@@ -66,6 +71,9 @@ export async function inspectSubagents(ctx: ExtensionContext, tasks: Tasks, firs
       let selected = first;
       let detail = false;
       const scroll = panelScroll(tui, keys);
+      const metaView = new Text("", 0, 0);
+      let metaValue = "";
+      let outputView: { key: string; heading: Text; body: Markdown } | undefined;
       const unwatch = tasks.watch((event) => {
         if (event === "shutdown") close();
         else tui.requestRender();
@@ -80,12 +88,29 @@ export async function inspectSubagents(ctx: ExtensionContext, tasks: Tasks, firs
         return { rows, running, index: Math.max(0, index) };
       }
 
+      function detailComponents(task: Task): readonly Component[] {
+        const { meta, heading, body } = detailSummary(task, theme);
+        if (meta !== metaValue) {
+          metaValue = meta;
+          metaView.setText(meta);
+        }
+        if (!heading || !body) {
+          outputView = undefined;
+          return [metaView];
+        }
+        const key = `${heading}\0${body}`;
+        if (outputView?.key !== key) {
+          outputView = {
+            key,
+            heading: new Text(theme.fg("accent", heading), 0, 0),
+            body: new Markdown(sanitizeToolText(body), 0, 0, getMarkdownTheme()),
+          };
+        }
+        return [metaView, outputView.heading, outputView.body];
+      }
+
       function renderDetail(width: number, height: number) {
-        const { lines, position } = scroll.render(
-          width,
-          height,
-          detailLines(selected, theme).join("\n"),
-        );
+        const { lines, position } = scroll.render(width, height, detailComponents(selected));
         const hints = [`${cancel ?? "escape"} back`];
         if (position) {
           if (arrows) hints.push(`${arrows} scroll`);
@@ -116,7 +141,7 @@ export async function inspectSubagents(ctx: ExtensionContext, tasks: Tasks, firs
               compact ? "" : metadata,
             ),
             info.task,
-            theme.fg("muted", info.status ?? formatActivity(info.activity)),
+            theme.fg("muted", info.status ?? formatActivity(info.progress)),
           ];
         });
         const hints = [`${cancel ?? "escape"} close`];
@@ -127,8 +152,15 @@ export async function inspectSubagents(ctx: ExtensionContext, tasks: Tasks, firs
       }
 
       return {
-        dispose: unwatch,
-        invalidate: scroll.invalidate,
+        dispose() {
+          outputView = undefined;
+          unwatch();
+        },
+        invalidate() {
+          metaValue = "";
+          outputView = undefined;
+          scroll.invalidate();
+        },
         handleInput(data) {
           if (keys.matches(data, "tui.select.cancel") || (!cancel && matchesKey(data, "escape"))) {
             if (!detail) return close();

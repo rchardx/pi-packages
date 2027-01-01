@@ -20,6 +20,7 @@ import {
   CHILD_ENV,
   COMMUNICATION_TOOLS,
   type DeliveryAck,
+  formatActivity,
   MANAGEMENT_TOOLS,
   MAX_TASK_BYTES,
   type ManagedSpawnRequest,
@@ -497,7 +498,8 @@ export default function subagents(pi: ExtensionAPI) {
         const rows = running.map((child) => {
           const role = child.role ? `  ${child.role}` : "";
           const elapsed = formatDuration(now - child.startedAt);
-          const header = `${child.id}${role}  running  ${elapsed}`;
+          const activity = formatActivity(child.execution?.progress);
+          const header = `${child.id}${role}  running  ${elapsed} · ${activity}`;
           const body = sanitizeToolText(boundedUtf8(child.task.trim(), 512))
             .split("\n")
             .map((line) => `  ${line}`)

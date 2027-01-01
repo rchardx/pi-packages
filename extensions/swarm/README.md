@@ -49,10 +49,13 @@ In the TUI, `/swarm` opens a live panel above the editor. Use Tab to switch
 between **Workers** and **Board**.
 
 - **Workers** shows each worker's state, role (if set), cycle time (including
-  time in `waiting`), and brief preview. Press Enter for the full brief and
-  previews of recent posts sent or received during this assignment. A selected
-  worker that exits stays marked `left` with its original brief until you move
-  the selection, even if another worker joins under the same name.
+  time in `waiting`), brief preview, and—while `working`—its current tool call,
+  generation phase (`Thinking…` / `Responding…`), or last tool outcome. Press
+  Enter for the full brief, live cycle turns/tokens, recent tool activity and
+  latest completed assistant output while `working`, and previews of recent
+  posts sent or received during this assignment. A selected worker that exits
+  stays marked `left` with its original brief until you move the selection, even
+  if another worker joins under the same name.
 - **Board** shows the latest 16 posts, including assignments, with the newest
   selected initially. Each preview shows the sender, recipients, and message.
   Press Enter to read the full post as Markdown. New posts don't move your

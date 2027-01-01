@@ -20,6 +20,7 @@ import {
   type ExtensionAPI,
   type ExtensionUIContext,
   type InlineExtension,
+  initTheme,
   ModelRuntime,
   SessionManager,
   SettingsManager,
@@ -719,7 +720,10 @@ test(
     await session.prompt("/subagents");
     assert.match(
       notices.at(-1) ?? "",
-      new RegExp(`^Subagents · 1 running\\n\\n${ask}  running  \\d+s\\n  ASK_MAIN_PORT$`, "u"),
+      new RegExp(
+        `^Subagents · 1 running\\n\\n${ask}  running  \\d+s · … subagent_wait\\n  ASK_MAIN_PORT$`,
+        "u",
+      ),
     );
     assert.deepEqual(
       await callTool(session, "subagent_send", { to: ask, message: "PORT_IS_9090" }),
@@ -743,9 +747,11 @@ test(
   "/subagents follows live activity and selection without waking or stopping children",
   childTest,
   async (t) => {
+    initTheme("dark");
     const { dir, requests, callTool, delegate } = await setupServer(t, ({ toolCount }) => ({
       name: "bash",
       arguments: { command: ["true", "false"][toolCount] ?? "sleep 30" },
+      ...(toolCount === 1 ? { text: "**Checking** retry path." } : {}),
     }));
     const view = mockInspector(
       new TuiBindings(TUI_KEYBINDINGS, {
@@ -792,6 +798,7 @@ test(
     view.key("\r");
     assert.ok(!view.render().includes(second));
     view.key("v");
+    view.terminal.rows = 35;
     await t.waitFor(() => assert.match(view.render(), /… bash sleep 30/u), waitOptions);
     const detail = view.render();
     assert.ok(detail.includes(second) && !detail.includes("First sleeper"));
@@ -801,8 +808,9 @@ test(
     assert.match(view.render(20), /Turns +3\nTime +1m\d+s\n45 tokens/u);
     clock.mock.restore();
     assert.match(detail, /Second 行 é\uFFFD sleeper/u);
-    assert.ok(
-      detail.includes("Recent activity\n  ✓ bash true\n  ✗ bash false\n  … bash sleep 30\nq back"),
+    assert.match(
+      detail,
+      /Recent activity\n {2}✓ bash true\n {2}✗ bash false — Command exited with code 1\n {2}… bash sleep 30\nLatest output\nChecking retry path\./u,
     );
     view.terminal.rows = 15;
     for (const width of [1, 20, 120]) view.render(width);
@@ -810,11 +818,11 @@ test(
     assert.ok(view.render().includes("Subagent ·"));
     assert.doesNotMatch(view.render(), /Turns/u);
     view.key("\u001b[F");
-    assert.match(view.render(), /… bash sleep 30/u);
+    assert.match(view.render(), /Checking retry path\./u);
     view.key("\u001b[5~");
-    assert.doesNotMatch(view.render(), /… bash sleep 30/u);
+    assert.doesNotMatch(view.render(), /Checking retry path\./u);
     view.key("\u001b[6~");
-    assert.match(view.render(), /… bash sleep 30/u);
+    assert.match(view.render(), /Checking retry path\./u);
     view.key("\u001b[H");
     assert.ok(view.render().includes(second));
     view.key("q");
@@ -878,7 +886,8 @@ test(
     assert.ok(finished.includes(first) && !finished.includes(second));
     assert.match(finished, /completed/u);
     assert.match(finished, /Turns +3\nTime +\d+s\n45 tokens/u);
-    assert.doesNotMatch(finished, /Final report|Processing/u);
+    assert.match(finished, /Report\nFinal report\./u);
+    assert.doesNotMatch(finished, /Recent activity|Processing/u);
     const later = Date.now() + 60_000;
     const clock = t.mock.method(Date, "now", () => later);
     assert.equal(view.render(), finished);

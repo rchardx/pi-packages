@@ -2,9 +2,11 @@ import { boundedUtf8, record } from "../../../shared/agents/payload.ts";
 import { SWARM_TOOL_NAME } from "../../../shared/agents/session.ts";
 import { singleLine } from "../../../shared/agents/text.ts";
 import {
+  formatActivity,
   MAX_MESSAGE_BYTES,
   type ManagedChildHandle,
   type ManagedSpawnRequest,
+  type Progress,
   type Result,
 } from "../../subagents/src/bridge.ts";
 import {
@@ -46,6 +48,7 @@ export interface SwarmBoardOptions {
   swarmExtensionPath: string;
   maxConcurrent?: number;
   onUpdate: () => void;
+  onProgress?: () => void;
   onCoordinatorWake: () => void;
 }
 
@@ -121,6 +124,7 @@ export class SwarmBoard {
     return [...this.workers.values()].map((worker) => ({
       ...snapshot(worker, now),
       brief: worker.briefPost,
+      progress: worker.state === "working" ? worker.handle?.progress?.() : undefined,
     }));
   }
 
@@ -246,6 +250,7 @@ export class SwarmBoard {
           env: { [SWARM_WORKER_ENV]: name },
           usageKind: "swarm",
           usageNote: roleHint ? `${name} (${roleHint})` : name,
+          ...(this.options.onProgress ? { onProgress: this.options.onProgress } : {}),
           onIdle: (result) => this.handleWorkerIdle(worker, result),
           onExit: (result) => this.handleWorkerExit(worker, result),
           onExtensionCall: (payload) => this.handleWorkerCall(worker, payload),
@@ -658,9 +663,10 @@ export class SwarmBoard {
 }
 
 export function formatStatusReport(
-  snapshots: readonly WorkerSnapshot[],
+  snapshots: readonly (WorkerSnapshot & { progress?: Progress | undefined })[],
   posts: readonly BoardPost[],
   active = false,
+  includeActivity = false,
 ): string {
   if (snapshots.length === 0 && posts.length === 0) {
     return active
@@ -673,7 +679,9 @@ export function formatStatusReport(
   } else {
     const workerLines = snapshots.map((item) => {
       const roleTag = item.role ? `, role: ${item.role}` : "";
-      return `- ${item.name} [${item.state}${roleTag}]: ${item.briefSummary}`;
+      const activityTag =
+        includeActivity && item.state === "working" ? `, ${formatActivity(item.progress)}` : "";
+      return `- ${item.name} [${item.state}${roleTag}${activityTag}]: ${item.briefSummary}`;
     });
     sections.push(`Workers:\n${workerLines.join("\n")}`);
   }

@@ -185,6 +185,7 @@ export default function swarm(pi: ExtensionAPI) {
       board = new SwarmBoard({
         swarmExtensionPath: SWARM_EXTENSION_PATH,
         onUpdate: () => updateStatus(),
+        onProgress: () => viewer?.("update"),
         onCoordinatorWake: () => delivery.wakeIdle(),
       });
     }
@@ -289,7 +290,12 @@ export default function swarm(pi: ExtensionAPI) {
           );
         }
         ctx.ui.notify(
-          formatStatusReport(board?.snapshots() ?? [], board?.recentPosts() ?? [], isSwarmActive()),
+          formatStatusReport(
+            board?.inspectorWorkers() ?? [],
+            board?.recentPosts() ?? [],
+            isSwarmActive(),
+            true,
+          ),
           "info",
         );
         return;

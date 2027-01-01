@@ -73,7 +73,7 @@ test("startChild handles IPC handshake, stdout draining, startup timeout, cancel
   const cooperative = startChild(launch, {
     args: script(
       `process.on('SIGTERM', () => {
-         process.send({type:'progress', progress:{requests:3, tokens:90, partial:'Last assistant message:\\nHalfway done.'}});
+         process.send({type:'progress', progress:{requests:3, tokens:90, partial:'Halfway done.'}});
          process.send({type:'result', result:{status:'cancelled', report:'aborted', requests:3, tokens:95}}, () => process.exit(143));
        });
        process.send({type:'ready'});`,

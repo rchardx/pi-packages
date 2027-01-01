@@ -6,6 +6,7 @@ import {
   MAX_ACTIVITY_SUMMARY_BYTES,
   MAX_PROGRESS_BYTES,
   MAX_REPORT_BYTES,
+  PHASES,
   type Progress,
   type ToolActivity,
 } from "./activity.ts";
@@ -133,10 +134,11 @@ export function isProgress(value: unknown): value is Progress {
   return (
     record(value) &&
     Object.keys(value).every((key) =>
-      ["requests", "tokens", "partial", "activity"].includes(key),
+      ["requests", "tokens", "phase", "partial", "activity"].includes(key),
     ) &&
     isNonNegativeNumber(value.requests) &&
     isNonNegativeNumber(value.tokens) &&
+    (value.phase === undefined || PHASES.some((phase) => phase === value.phase)) &&
     (value.partial === undefined ||
       (typeof value.partial === "string" &&
         value.partial.trim().length > 0 &&

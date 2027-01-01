@@ -13,6 +13,8 @@ export const MAX_PROGRESS_BYTES = 16 * 1024;
 export const MAX_HEADLINE_BYTES = 8 * 1024;
 export const MAX_ACTIVITY_ENTRIES = 8;
 export const MAX_ACTIVITY_SUMMARY_BYTES = 768;
+export const PHASES = ["thinking", "responding"] as const;
+export type Phase = (typeof PHASES)[number];
 
 interface ActivityEntry {
   summary: string;
@@ -29,9 +31,14 @@ export interface ToolActivity {
 export interface Progress {
   requests: number;
   tokens: number;
-  /** Opaque report text; tool lines are rendered from activity only on interruption. */
+  phase?: Phase;
+  /** Latest completed assistant text; tool lines are rendered from activity on interruption. */
   partial?: string;
   activity?: ToolActivity;
+}
+
+export function phaseLabel(phase: Phase): string {
+  return phase === "thinking" ? "Thinking…" : "Responding…";
 }
 
 export function activitySummary(text: string): string {
@@ -69,6 +76,28 @@ function summarizeToolCall(toolName: string, args: unknown): string {
   return name;
 }
 
+function summarizeToolError(result: unknown): string {
+  const raw =
+    typeof result === "string"
+      ? result
+      : record(result) && Array.isArray(result.content)
+        ? result.content
+            .map((block) =>
+              record(block) && block.type === "text" && typeof block.text === "string"
+                ? block.text
+                : "",
+            )
+            .join("\n")
+        : "";
+  const first = sanitizeToolText(raw)
+    .split("\n")
+    .find((line) => {
+      const trimmed = line.trim();
+      return trimmed.length > 0 && trimmed !== "(no output)";
+    });
+  return first ? singleLine(first, 160) : "";
+}
+
 /** Match concurrent calls locally. Completion order, not start order, determines recency. */
 export class ActivityWindow {
   private readonly entries: (ActivityEntry & { id?: string })[] = [];
@@ -87,11 +116,13 @@ export class ActivityWindow {
     }
     if (start) this.total++;
     this.running += start ? 1 : -1;
+    const base =
+      previous?.summary ??
+      activitySummary(summarizeToolCall(toolName, start ? event.args : undefined));
+    const reason = !start && event.isError ? summarizeToolError(event.result) : "";
     this.entries.push({
       ...(start ? { id: toolCallId } : {}),
-      summary:
-        previous?.summary ??
-        activitySummary(summarizeToolCall(toolName, start ? event.args : undefined)),
+      summary: reason ? activitySummary(`${base} — ${reason}`) : base,
       state: start ? "running" : event.isError ? "error" : "ok",
     });
   }
@@ -120,20 +151,35 @@ export function partialText(text: string): string {
   );
 }
 
-export function formatActivity(activity?: ToolActivity): string {
-  const last = activity?.entries.at(-1);
-  if (!activity || !last) return "Processing…";
-  if (activity.running > 0) {
+export function formatActivity(progress?: Pick<Progress, "phase" | "activity">): string {
+  const { phase, activity } = progress ?? {};
+  if (activity && activity.running > 0) {
     const call = activity.entries.findLast((entry) => entry.state === "running");
     if (!call) return `… ${activity.running} tool${activity.running === 1 ? "" : "s"} running`;
     return `… ${call.summary}${activity.running > 1 ? ` (+${activity.running - 1} more)` : ""}`;
   }
+  if (phase) return phaseLabel(phase);
+  const last = activity?.entries.at(-1);
+  if (!last) return "Processing…";
   return `${last.state === "error" ? "✗" : "✓"} ${last.summary}`;
+}
+
+export function formatActivityLines(progress?: Pick<Progress, "phase" | "activity">): string[] {
+  const { phase, activity } = progress ?? {};
+  const entries = activity?.entries ?? [];
+  if (!entries.length) return [`  ${formatActivity(progress)}`];
+  const lines = entries.map(({ state, summary }) => {
+    const mark = state === "running" ? "…" : state === "ok" ? "✓" : "✗";
+    return `  ${mark} ${summary}`;
+  });
+  if (phase && !activity?.running) lines.push(`  … ${phaseLabel(phase)}`);
+  return lines;
 }
 
 export function formatPartialProgress(progress?: Progress): string | undefined {
   const { partial, activity } = progress ?? {};
-  if (!activity?.entries.length) return partial;
+  const message = partial ? `Last assistant message:\n${partial}` : undefined;
+  if (!activity?.entries.length) return message;
   const { total, entries } = activity;
   const heading =
     total > entries.length
@@ -145,5 +191,5 @@ export function formatPartialProgress(progress?: Progress): string | undefined {
       state === "error" ? " (error)" : state === "running" ? " (completion unconfirmed)" : "";
     return `- ${summary}${suffix}`;
   });
-  return `${partial ? `${partial}\n\n` : ""}${heading}\n${lines.join("\n")}`;
+  return `${message ? `${message}\n\n` : ""}${heading}\n${lines.join("\n")}`;
 }
